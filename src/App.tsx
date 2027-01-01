@@ -205,7 +205,7 @@ export default function App() {
   const [goBanner, setGoBanner] = useState(false);
   const [raceResult, setRaceResult] = useState<RaceResultSummary | null>(null);
 
-  const [carColor, setCarColor] = useState(profile.customization.paintHex || '#d4af37');
+  const [carColor, setCarColor] = useState(profile.customization.paintHex || '#e1111e');
   const [activeCar, setActiveCar] = useState<CarModelSpec | null>(null);
   const [loadingCar, setLoadingCar] = useState(false);
   const [carLoadProgress, setCarLoadProgress] = useState<number | null>(null);
@@ -319,6 +319,9 @@ export default function App() {
         setActiveCar(null);
         setAvailableNodes([]);
         setWheelMapping({ fl: '', fr: '', rl: '', rr: '' });
+        if (profileRef.current.selectedCarId) {
+          updateProfile((p) => ({ ...p, selectedCarId: null }));
+        }
         return;
       }
 
@@ -1011,6 +1014,14 @@ export default function App() {
         track?: TrackDefinition;
       }
     ) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      if (!activeCarRef.current) {
+        setActiveTab('cars');
+        setCarError('Import at least one GLB car model in the Garage before driving.');
+        return;
+      }
+
       if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
       setRaceResult(null);
       setActiveMode(mode);
@@ -1019,14 +1030,6 @@ export default function App() {
       setActiveTab('drive');
       setWeatherDrawerOpen(false);
       setSettingsDrawerOpen(false);
-
-      const engine = engineRef.current;
-      if (!engine) return;
-      if (!activeCarRef.current) {
-        setActiveTab('cars');
-        setCarError('Import at least one GLB car model in the Garage before driving.');
-        return;
-      }
 
       const trackToPlay =
         options?.track ||

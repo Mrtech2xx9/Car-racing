@@ -25,7 +25,13 @@ import {
   getWetRoadFallbackTexture,
   WetRoadUniforms,
 } from './wetRoadShader';
-import { AiRivalState, VehiclePhysics, computeAiControls } from './physics';
+import { AiRivalState, VehiclePhysics, computeWeatherPhysics } from './physics';
+import {
+  AiDriverState,
+  computeProfessionalAiControls,
+  createAiDriverState,
+  pickPersonalityForSlot,
+} from './racingAi';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import { TrackSampler, buildTrackSampler } from './trackGeometry';
 import { ImportedCarTemplate, TrafficSystem } from './trafficSystem';
@@ -56,7 +62,6 @@ import {
 import {
   AudioSettings,
   BIOME_META,
-  BUILTIN_GT_CAR,
   CameraMode,
   CarControls,
   CarCustomization,
@@ -132,8 +137,8 @@ function intersectCameraRayAabb(
   return tMin >= 0 && tMin <= 1 ? tMin : 2;
 }
 
-const AI_COLORS = ['#2563eb', '#f97316', '#16a34a', '#eab308', '#a855f7'];
-const AI_NAMES = ['L. Moreau', 'K. Tanaka', 'M. Rossi', 'E. Lindqvist', 'D. Carter'];
+const AI_COLORS = ['#1d4ed8', '#f97316', '#16a34a', '#eab308', '#9333ea'];
+const AI_NAMES = ['Racer', 'SpeedPro', 'Legend', 'TurboMax', 'DreamRacer'];
 
 // Internal flat coordinate frame used only when no GLB map is loaded yet
 const EMPTY_STAGE_TRACK: TrackDefinition = {
@@ -220,11 +225,18 @@ export class RacingSceneEngine {
   private activeLoadToken = 0;
 
   private playerRig: CarRig | null = null;
-  private activeCarSpec: CarModelSpec = BUILTIN_GT_CAR;
+  private activeCarSpec: CarModelSpec | null = null;
   private carLoadToken = 0;
   private showcaseCloseUp = false;
   private playerPhysics = new VehiclePhysics();
-  private aiRigs: Array<{ rig: CarRig; physics: VehiclePhysics; name: string; color: string; skill: number }> = [];
+  private aiRigs: Array<{
+    rig: CarRig;
+    physics: VehiclePhysics;
+    name: string;
+    color: string;
+    skill: number;
+    state: AiDriverState;
+  }> = [];
   private aiRivalsBuffer: AiRivalState[] = [];
   private remoteRigs = new Map<string, { rig: CarRig; state: RemoteRacerState; rx: number; ry: number; rz: number; ryaw: number; rpitch: number; rroll: number }>();
 
@@ -412,7 +424,18 @@ export class RacingSceneEngine {
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     container.appendChild(this.renderer.domElement);
 
-    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost, false);
+    const canvasEl = this.renderer.domElement;
+    canvasEl.style.touchAction = 'none';
+    canvasEl.style.userSelect = 'none';
+    (canvasEl.style as CSSStyleDeclaration & { webkitTapHighlightColor?: string }).webkitTapHighlightColor = 'transparent';
+    canvasEl.addEventListener('webglcontextlost', this.handleContextLost, false);
+    canvasEl.addEventListener('pointerdown', this.handleCanvasPrevent, { passive: false });
+    canvasEl.addEventListener('touchstart', this.handleCanvasPrevent, { passive: false });
+    canvasEl.addEventListener('touchmove', this.handleCanvasPrevent, { passive: false });
+    canvasEl.addEventListener('touchend', this.handleCanvasPrevent, { passive: false });
+    canvasEl.addEventListener('touchcancel', this.handleCanvasPrevent, { passive: false });
+    canvasEl.addEventListener('contextmenu', this.handleCanvasPrevent);
+    canvasEl.addEventListener('selectstart', this.handleCanvasPrevent);
     this.maxAnisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
 
     this.scene = new THREE.Scene();
@@ -514,6 +537,10 @@ export class RacingSceneEngine {
     e.preventDefault();
   };
 
+  private handleCanvasPrevent = (e: Event) => {
+    e.preventDefault();
+  };
+
   private handleWindowBlur = () => {
     this.keys.clear();
     this.touchControls = {};
@@ -577,7 +604,9 @@ export class RacingSceneEngine {
   }
 
   public applyWheelMapping(mapping: WheelMapping): void {
-    this.activeCarSpec = { ...this.activeCarSpec, wheelMapping: { ...mapping } };
+    if (this.activeCarSpec) {
+      this.activeCarSpec = { ...this.activeCarSpec, wheelMapping: { ...mapping } };
+    }
     this.playerRig?.applyWheelMapping(mapping);
     this.callbacks.onCarMetaChange?.(
       this.playerRig?.availableNodeNames || [],
@@ -838,7 +867,9 @@ export class RacingSceneEngine {
   }
 
   public updateCustomCarTransform(yawOffsetDeg: number, scale: number): void {
-    this.activeCarSpec = { ...this.activeCarSpec, yawOffsetDeg, scale };
+    if (this.activeCarSpec) {
+      this.activeCarSpec = { ...this.activeCarSpec, yawOffsetDeg, scale };
+    }
     this.playerRig?.updateTransform?.(yawOffsetDeg, scale);
   }
 
@@ -855,8 +886,7 @@ export class RacingSceneEngine {
       this.isSoftwareGl,
       (pct) => {
         if (this.carLoadToken === token) this.callbacks.onCarLoadProgress?.(pct);
-      },
-      this.textures
+      }
     );
     if (this.disposed || this.carLoadToken !== token) {
       nextRig.dispose();
@@ -872,9 +902,6 @@ export class RacingSceneEngine {
     this.playerPhysics.setPerformance(spec.topSpeed ?? 7, spec.acceleration ?? 7, spec.handling ?? 7);
     this.playerPhysics.setUpgrades(this.upgrades);
     this.playerRig = nextRig;
-    if (spec.format === 'builtin') {
-      nextRig.setCustomization(this.customization);
-    }
     const p = this.playerPhysics;
     nextRig.root.position.set(p.x, p.y, p.z);
     nextRig.root.rotation.y = p.yaw;
@@ -894,8 +921,8 @@ export class RacingSceneEngine {
     if (valid.length === 0) {
       this.importedTemplates = [];
       this.clearAiCars();
-      this.traffic.clear();
       this.clearRemoteRacers();
+      this.traffic.clear();
       return;
     }
 
@@ -943,7 +970,7 @@ export class RacingSceneEngine {
       this.playerRig.dispose();
       this.playerRig = null;
     }
-    this.activeCarSpec = { ...BUILTIN_GT_CAR };
+    this.activeCarSpec = null;
   }
 
   public setPlayerName(name: string): void {
@@ -1165,14 +1192,14 @@ export class RacingSceneEngine {
       let entry = this.remoteRigs.get(r.id);
       if (!entry) {
         if (!hasTemplates) continue;
+        const tex = this.textures?.contactShadow || this.getFallbackShadow();
         let hash = 0;
         for (let c = 0; c < r.id.length; c++) hash = (hash * 31 + r.id.charCodeAt(c)) >>> 0;
         const tpl = this.importedTemplates[hash % this.importedTemplates.length];
-        const tex = this.textures?.contactShadow || this.getFallbackShadow();
         const rig = instantiateCarRigFromTemplate(
           tpl.spec,
           tpl.object,
-          r.color || tpl.spec.defaultColor || '#e11d2a',
+          r.color || tpl.spec.defaultColor || '#2563eb',
           tex,
           this.isSoftwareGl,
           false
@@ -1377,12 +1404,12 @@ export class RacingSceneEngine {
     const aoEnabled = this.graphics.ambientOcclusion ?? true;
     const terrainSegs =
       this.graphics.quality === 'low'
-        ? 48
+        ? 64
         : this.graphics.quality === 'medium'
-          ? 68
+          ? 80
           : this.graphics.quality === 'high'
-            ? 96
-            : 120;
+            ? 104
+            : 128;
     let terSeed = 42;
     for (let ci = 0; ci < track.name.length; ci++) {
       terSeed = (terSeed * 31 + track.name.charCodeAt(ci)) % 9973;
@@ -1405,25 +1432,25 @@ export class RacingSceneEngine {
     // Distant multi-ridge mountain horizon ring framing every circuit naturally (LOD-scaled by quality)
     const mtnSegs = this.graphics.quality === 'low' ? 64 : this.graphics.quality === 'medium' ? 96 : 128;
     this.trackMountains = createDistantMountainRing(
-      Math.max(580, s.bounds.radius * 1.45),
-      Math.max(920, s.bounds.radius * 2.15),
-      track.biome === 'alpine' ? 210 : track.biome === 'desert' ? 145 : 135,
+      Math.max(540, s.bounds.radius * 1.38),
+      Math.max(920, s.bounds.radius * 2.18),
+      track.biome === 'alpine' ? 245 : track.biome === 'desert' ? 148 : 168,
       track.biome,
       this.textures,
       mtnSegs
     );
     const mtnMat = this.trackMountains.mesh.material as THREE.MeshStandardMaterial;
-    if ('aoMapIntensity' in mtnMat) mtnMat.aoMapIntensity = aoEnabled ? 0.68 : 0;
+    if ('aoMapIntensity' in mtnMat) mtnMat.aoMapIntensity = aoEnabled ? 0.62 : 0;
     this.trackMountains.mesh.position.set(s.bounds.centerX, 0, s.bounds.centerZ);
     this.trackGroup.add(this.trackMountains.mesh);
 
-    // Animated coastal ocean or meandering valley river with moving wave normals & sky/sun reflection
+    // Animated coastal ocean or bright cerulean alpine lake with sky/sun reflection
     if (track.biome === 'coastal' && biome.waterColor) {
       this.trackOcean = createAnimatedWaterSurface(
         terrainSize * 1.35,
         terrainSize * 1.35,
         0.95,
-        0x1d7080,
+        0x1d88b8,
         new THREE.Color(biome.waterColor).getHex()
       );
       this.trackOcean.mesh.position.set(s.bounds.centerX + s.bounds.radius * 0.95, -0.16, s.bounds.centerZ);
@@ -1431,7 +1458,7 @@ export class RacingSceneEngine {
     }
     if (this.trackTerrain.riverCenter) {
       const rc = this.trackTerrain.riverCenter;
-      this.trackRiver = createAnimatedWaterSurface(rc.width, rc.length, 0.72, 0x257fb8, 0x0e3f6e);
+      this.trackRiver = createAnimatedWaterSurface(rc.width, rc.length, 0.72, 0x269de6, 0x0b5299);
       this.trackRiver.mesh.position.set(rc.x, rc.waterY, rc.z);
       this.trackRiver.mesh.rotation.y = rc.angle;
       this.trackGroup.add(this.trackRiver.mesh);
@@ -1692,20 +1719,22 @@ export class RacingSceneEngine {
       const maxTunnels = track.biome === 'alpine' || track.biome === 'forest' || track.biome === 'coastal' ? 2 : 1;
       const archRadius = Math.max(hw + 4.8, 12.0);
       const tunnelConcreteMat = new THREE.MeshStandardMaterial({
-        color: 0x555963,
+        color: 0x626770,
+        map: this.textures.stoneTunnelMap,
         normalMap: this.textures.terrainNormalMap,
-        normalScale: new THREE.Vector2(0.45, 0.45),
-        roughness: 0.88,
-        metalness: 0.06,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.9,
+        metalness: 0.04,
         side: THREE.DoubleSide,
       });
       const portalRingMat = new THREE.MeshStandardMaterial({
-        color: 0x8b929d,
-        roughness: 0.72,
-        metalness: 0.14,
+        color: 0x9aa0aa,
+        map: this.textures.stoneTunnelMap,
+        roughness: 0.78,
+        metalness: 0.06,
       });
       const tunnelHillMat = new THREE.MeshStandardMaterial({
-        color: track.biome === 'desert' ? 0x8f6140 : 0x62666d,
+        color: track.biome === 'desert' ? 0x8f6140 : 0x666a70,
         normalMap: this.textures.terrainNormalMap,
         roughness: 0.94,
         metalness: 0.02,
@@ -1713,7 +1742,7 @@ export class RacingSceneEngine {
       const tunnelLampMat = new THREE.MeshStandardMaterial({
         color: 0xffe4a8,
         emissive: 0xffa826,
-        emissiveIntensity: 2.4,
+        emissiveIntensity: 2.3,
         toneMapped: false,
       });
 
@@ -1737,7 +1766,7 @@ export class RacingSceneEngine {
             for (let j = 0; j < n; j += 2) {
               if (Math.abs(j - mid) < 12) continue;
               const d = Math.hypot(spMid.x - samples[j].x, spMid.z - samples[j].z);
-              if (d < archRadius + 16) {
+              if (d < archRadius + 24) {
                 tooClose = true;
                 break;
               }
@@ -1801,11 +1830,11 @@ export class RacingSceneEngine {
             segGrp.add(portal);
           }
 
-          // Flanking rock shoulders well outside archRadius so interior stays unobstructed
+          // Flanking rock shoulders kept cleanly outside the tunnel vault so road stays unobstructed
           for (const side of [-1, 1]) {
             const mound = new THREE.Mesh(new THREE.DodecahedronGeometry(archRadius * 0.58, 1), tunnelHillMat);
-            mound.position.set(side * (archRadius * 1.48), archRadius * 0.34, 0);
-            mound.scale.set(1.3, 1.15, segLen * 0.085);
+            mound.position.set(side * (archRadius * 1.92), archRadius * 0.34, 0);
+            mound.scale.set(1.0, 1.05, segLen * 0.08);
             segGrp.add(mound);
           }
 
@@ -2031,17 +2060,17 @@ export class RacingSceneEngine {
       this.trackGroup.add(posts, plates);
     }
 
-    // 5d. Tall Red & Checkered "RACING" Feather Banners flanking road shoulders
+    // 5d. Tall Red & Yellow/Black Checkered "RACING" Feather Banners (favoring left lakeside)
     const bannerCoords: Array<{ x: number; y: number; z: number; yaw: number }> = [];
-    const banStride = Math.max(7, Math.floor(n / 22));
-    for (let i = 4; i < n - 3; i += banStride) {
+    const banStride = Math.max(6, Math.floor(n / 26));
+    for (let i = 2; i < n - 3; i += banStride) {
       if (tunnelSampleSet.has(i)) continue;
       const sp = samples[i];
-      const side = (i / banStride) % 2 === 0 ? -1 : 1;
-      const dist = railOff + 0.95;
+      const side = i < 20 ? -1 : (Math.floor(i / banStride) % 3 === 0 ? 1 : -1);
+      const dist = railOff + 0.92;
       const bx = sp.x + sp.rx * side * dist;
       const bz = sp.z + sp.rz * side * dist;
-      if (s.queryClosest(bx, bz).absOffset < s.barrierHalfWidth + 0.4) continue;
+      if (s.queryClosest(bx, bz).absOffset < s.barrierHalfWidth + 0.35) continue;
       bannerCoords.push({
         x: bx,
         y: sp.y,
@@ -2334,12 +2363,14 @@ export class RacingSceneEngine {
         _dummy.updateMatrix();
         rockMatrices.push(_dummy.matrix.clone());
       } else if (isDesert) {
-        const sc = 4.5 + rand() * 19;
-        _dummy.position.set(px, py + sc * 0.38 - 0.3, pz);
-        _dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-        _dummy.scale.set(sc * 1.45, sc * (0.9 + rand() * 1.3), sc * 1.15);
-        _dummy.updateMatrix();
-        rockMatrices.push(_dummy.matrix.clone());
+        const sc = 4.5 + rand() * 14;
+        if (check.absOffset >= s.barrierHalfWidth + sc * 1.65 + 4.0) {
+          _dummy.position.set(px, py + sc * 0.38 - 0.3, pz);
+          _dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+          _dummy.scale.set(sc * 1.45, sc * (0.9 + rand() * 1.2), sc * 1.15);
+          _dummy.updateMatrix();
+          rockMatrices.push(_dummy.matrix.clone());
+        }
         if (i % 7 === 0 && treeList.length < 36) {
           treeList.push({
             x: px,
@@ -2388,15 +2419,17 @@ export class RacingSceneEngine {
           });
         }
         if (isAlpine && i % 4 === 0) {
-          const rs = 7 + rand() * 20;
+          const rs = 6 + rand() * 14;
           const rxp = px + (rand() - 0.5) * 18;
           const rzp = pz + (rand() - 0.5) * 18;
-          const ryp = getHeightAt(rxp, rzp);
-          _dummy.position.set(rxp, ryp + rs * 0.38 - 0.3, rzp);
-          _dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
-          _dummy.scale.set(rs * 1.45, rs * 1.65, rs * 1.3);
-          _dummy.updateMatrix();
-          rockMatrices.push(_dummy.matrix.clone());
+          if (s.queryClosest(rxp, rzp).absOffset >= s.barrierHalfWidth + rs * 1.65 + 4.0) {
+            const ryp = getHeightAt(rxp, rzp);
+            _dummy.position.set(rxp, ryp + rs * 0.38 - 0.3, rzp);
+            _dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
+            _dummy.scale.set(rs * 1.45, rs * 1.55, rs * 1.3);
+            _dummy.updateMatrix();
+            rockMatrices.push(_dummy.matrix.clone());
+          }
         }
       }
     }
@@ -2475,6 +2508,7 @@ export class RacingSceneEngine {
           const dist = s.roadHalfWidth + s.shoulderWidth + 0.9 + rand() * 3.5;
           const gx = sp.x + sp.rx * side * dist;
           const gz = sp.z + sp.rz * side * dist;
+          if (s.queryClosest(gx, gz).absOffset < s.roadHalfWidth + s.shoulderWidth + 0.6) continue;
           grassList.push({
             x: gx,
             z: gz,
@@ -2488,20 +2522,22 @@ export class RacingSceneEngine {
 
     // Add craggy PBR boulders & cliff outcrops seated on terrain height
     if (!isMetro) {
-      const boulderCount = isAlpine || isDesert ? (q === 'low' ? 40 : 85) : q === 'low' ? 28 : 56;
+      const boulderCount = isAlpine || isDesert ? (q === 'low' ? 48 : 96) : q === 'low' ? 32 : 64;
       for (let bi = 0; bi < boulderCount; bi++) {
-        const sp = samples[Math.floor(rand() * samples.length)];
-        const side = rand() > 0.5 ? 1 : -1;
-        const dist = s.barrierHalfWidth + 7.5 + rand() * 40;
+        const idx = bi < boulderCount * 0.45 ? Math.floor(rand() * Math.min(28, samples.length)) : Math.floor(rand() * samples.length);
+        const sp = samples[idx];
+        // Weight cliff boulders prominently onto the right hillside outside the guard rail
+        const side = bi < boulderCount * 0.55 ? 1 : rand() > 0.5 ? 1 : -1;
+        const dist = s.barrierHalfWidth + 6.5 + rand() * 34;
         const bx = sp.x + sp.rx * side * dist;
         const bz = sp.z + sp.rz * side * dist;
+        const rs = (isAlpine || isDesert ? 2.1 : 1.3) + rand() * (isAlpine ? 4.4 : 2.6);
         const check = s.queryClosest(bx, bz);
-        if (check.absOffset < s.barrierHalfWidth + 5.0) continue;
+        if (check.absOffset < s.barrierHalfWidth + rs * 1.65 + 3.5) continue;
         const by = getHeightAt(bx, bz);
-        const rs = (isAlpine || isDesert ? 1.8 : 1.1) + rand() * (isAlpine ? 4.4 : 2.6);
         _dummy.position.set(bx, by + rs * 0.25 - 0.2, bz);
         _dummy.rotation.set(rand() * Math.PI, rand() * Math.PI, rand() * Math.PI);
-        _dummy.scale.set(rs * (1.1 + rand() * 0.55), rs * (0.65 + rand() * 0.45), rs * (0.95 + rand() * 0.5));
+        _dummy.scale.set(rs * (1.1 + rand() * 0.5), rs * (0.72 + rand() * 0.45), rs * (0.95 + rand() * 0.45));
         _dummy.updateMatrix();
         rockMatrices.push(_dummy.matrix.clone());
       }
@@ -2684,13 +2720,13 @@ export class RacingSceneEngine {
     const wetness = Math.min(1, w.rain * 1.15);
     const reflEnabled = this.graphics.reflections && this.graphics.quality !== 'low';
     if (this.roadMat) {
-      const reflScale = reflEnabled ? 1.0 : 0.12;
-      this.roadMat.roughness = THREE.MathUtils.lerp(0.72, reflEnabled ? 0.12 : 0.52, wetness);
-      this.roadMat.metalness = THREE.MathUtils.lerp(0.08, 0.44 * reflScale, wetness);
-      this.roadMat.clearcoat = THREE.MathUtils.lerp(0.14 * reflScale, 0.96 * reflScale, wetness);
-      this.roadMat.clearcoatRoughness = THREE.MathUtils.lerp(0.24, 0.04, wetness);
-      this.roadMat.envMapIntensity = THREE.MathUtils.lerp(1.15, 2.2, wetness) * reflScale;
-      this.roadMat.color.setScalar(THREE.MathUtils.lerp(1.0, 0.64, wetness));
+      const reflScale = reflEnabled ? 1.0 : 0.28;
+      this.roadMat.roughness = THREE.MathUtils.lerp(0.46, reflEnabled ? 0.14 : 0.44, wetness);
+      this.roadMat.metalness = THREE.MathUtils.lerp(0.14, 0.44 * reflScale, wetness);
+      this.roadMat.clearcoat = THREE.MathUtils.lerp(0.42 * reflScale, 0.96 * reflScale, wetness);
+      this.roadMat.clearcoatRoughness = THREE.MathUtils.lerp(0.18, 0.04, wetness);
+      this.roadMat.envMapIntensity = THREE.MathUtils.lerp(1.45, 2.25, wetness) * Math.max(0.65, reflScale);
+      this.roadMat.color.setScalar(THREE.MathUtils.lerp(0.92, 0.64, wetness));
       if (this.roadShaderUniforms) {
         this.roadShaderUniforms.uWetness.value = wetness;
         this.roadShaderUniforms.uRain.value = w.rain;
@@ -2793,22 +2829,22 @@ export class RacingSceneEngine {
   private rebuildAiCars(): void {
     this.clearAiCars();
     if (this.isMultiplayer || !this.isRacing) return;
-    // Strictly spawn ONLY user-imported GLB car models as AI racing opponents
-    if (this.importedTemplates.length === 0) return;
     const count = Math.max(0, Math.min(5, this.assists.aiOpponents));
     const shadowTex = this.textures?.contactShadow || this.getFallbackShadow();
 
     const diffOffset =
       this.graphics.aiDifficulty === 'easy' ? -0.45 : this.graphics.aiDifficulty === 'hard' ? 0.55 : 0;
 
+    if (this.importedTemplates.length === 0) return;
     for (let i = 0; i < count; i++) {
-      const tpl = this.importedTemplates[i % this.importedTemplates.length];
       const color = AI_COLORS[i % AI_COLORS.length];
       const name = `${AI_NAMES[i % AI_NAMES.length]}`;
+      const tpl = this.importedTemplates[i % this.importedTemplates.length];
+      const rigColor = tpl.spec.defaultColor || color;
       const rig = instantiateCarRigFromTemplate(
         tpl.spec,
         tpl.object,
-        tpl.spec.defaultColor || color,
+        rigColor,
         shadowTex,
         this.isSoftwareGl,
         false
@@ -2819,16 +2855,19 @@ export class RacingSceneEngine {
         tpl.spec.acceleration ?? 7,
         tpl.spec.handling ?? 7
       );
+      physics.isAiDriver = true;
       physics.resetToGrid(this.sampler, i + 1);
       rig.root.position.set(physics.x, physics.y, physics.z);
       rig.root.rotation.y = physics.yaw;
       this.scene.add(rig.root);
+      const personality = pickPersonalityForSlot(i, this.graphics.aiDifficulty ?? 'medium');
       this.aiRigs.push({
         rig,
         physics,
         name,
-        color: tpl.spec.defaultColor || color,
+        color: rigColor,
         skill: Math.max(-1.0, Math.min(1.5, -0.5 + (i / Math.max(1, count - 1)) * 1.1 + diffOffset)),
+        state: createAiDriverState(personality, i),
       });
     }
   }
@@ -3155,7 +3194,9 @@ export class RacingSceneEngine {
           }
         }
 
-        // AI step with pooled rival context (overtaking, collision avoidance, racing lines, difficulty) + AI-vs-AI & player-vs-AI collisions
+        // Professional AI step: spline racing lines, PID steering, backward-pass braking,
+        // committed overtaking, collision avoidance, distinct personalities, non-teleport recovery,
+        // and distance-based AI update frequency (60Hz near / 30Hz mid / 15Hz far for smooth mobile FPS)
         const aiCount = this.aiRigs.length;
         if (aiCount > 0) {
           const trackLen = this.sampler.totalLength;
@@ -3207,23 +3248,39 @@ export class RacingSceneEngine {
           }
 
           const aiDiff = this.graphics.aiDifficulty ?? 'medium';
-          const aiCtx = {
-            difficulty: aiDiff,
-            rivals: this.aiRivalsBuffer,
-            roadHalfWidth: this.sampler.roadHalfWidth,
-            playerProgress: pProgress,
-            trackLength: trackLen,
-          };
+          const weatherGrip = computeWeatherPhysics(this.weather).asphaltGrip;
 
           for (let i = 0; i < aiCount; i++) {
             const ai = this.aiRigs[i];
-            const aiCtrl = computeAiControls(
-              ai.physics,
-              this.sampler,
-              this.weather,
-              ai.skill,
-              aiCtx
-            );
+            const st = ai.state;
+            st.tickCounter++;
+
+            // Distance-based AI decision cadence (controls remain applied to physics every tick)
+            const dxP = ai.physics.x - p.x;
+            const dzP = ai.physics.z - p.z;
+            const distSq = dxP * dxP + dzP * dzP;
+            const interval = distSq < 75 * 75 ? 1 : distSq < 180 * 180 ? 2 : 4;
+
+            const aiCtrl =
+              this.lockedOnGrid || st.tickCounter % interval !== 0
+                ? st.lastControls
+                : computeProfessionalAiControls(
+                    ai.physics,
+                    this.sampler,
+                    weatherGrip,
+                    ai.skill,
+                    st,
+                    {
+                      difficulty: aiDiff,
+                      rivals: this.aiRivalsBuffer,
+                      roadHalfWidth: this.sampler.roadHalfWidth,
+                      playerProgress: pProgress,
+                      trackLength: trackLen,
+                      weatherGrip,
+                      dt: FIXED_DT * interval,
+                    }
+                  );
+
             ai.physics.step(
               FIXED_DT,
               aiCtrl,
@@ -3232,6 +3289,7 @@ export class RacingSceneEngine {
               this.aiAssists,
               this.lockedOnGrid
             );
+
             const hitAi = p.resolveCircleCollision(
               ai.physics.x,
               ai.physics.z,
@@ -3249,12 +3307,38 @@ export class RacingSceneEngine {
             }
           }
 
-          // AI-vs-AI collision separation so rivals never pass through each other
+          // Symmetric AI-vs-AI collision separation so rivals never pass through each other
           for (let i = 0; i < aiCount; i++) {
             const a = this.aiRigs[i].physics;
             for (let j = i + 1; j < aiCount; j++) {
               const b = this.aiRigs[j].physics;
-              a.resolveCircleCollision(b.x, b.z, 1.75, b.vx, b.vz, 1.75);
+              const dx = b.x - a.x;
+              const dz = b.z - a.z;
+              const minD = 3.5;
+              const dSq = dx * dx + dz * dz;
+              if (dSq >= minD * minD || dSq < 0.0001) continue;
+              const d = Math.sqrt(dSq);
+              const nx = dx / d;
+              const nz = dz / d;
+              const halfPen = (minD - d) * 0.5;
+              a.x -= nx * halfPen;
+              a.z -= nz * halfPen;
+              b.x += nx * halfPen;
+              b.z += nz * halfPen;
+              const rvx = b.vx - a.vx;
+              const rvz = b.vz - a.vz;
+              const vn = rvx * nx + rvz * nz;
+              if (vn < 0) {
+                const jImp = -vn * 0.6;
+                a.vx -= nx * jImp;
+                a.vz -= nz * jImp;
+                b.vx += nx * jImp;
+                b.vz += nz * jImp;
+                a.vx *= 0.94;
+                a.vz *= 0.94;
+                b.vx *= 0.94;
+                b.vz *= 0.94;
+              }
             }
           }
         }
@@ -3319,7 +3403,7 @@ export class RacingSceneEngine {
       this.playerRig.root.position.set(this.renderPlayerX, this.renderPlayerY, this.renderPlayerZ);
       this.playerRig.root.rotation.y = this.renderPlayerYaw;
       this.playerRig.bodyGroup.rotation.x = this.renderPlayerPitch;
-      this.playerRig.bodyGroup.rotation.z = this.renderPlayerRoll + (p.damage > 55 ? 0.025 : 0);
+      this.playerRig.bodyGroup.rotation.z = this.renderPlayerRoll;
       this.playerRig.setWheelState(p.steerAngle, p.wheelSpin, p.wheelTravel, p.tireLoad);
       this.playerRig.setDamage(p.damage);
       this.playerRig.setLights(activeHeadlightStrength, p.braking);
@@ -3491,48 +3575,31 @@ export class RacingSceneEngine {
         }
       }
 
-      // 4) Engine overheat steam & damage billowing dark hood smoke
-      const heatRatio = Math.max(0, (p.engineTemp - 101) / 22);
-      const dmgRatio = Math.max(0, (p.damage - 26) / 74);
-      const hoodSeverity = Math.max(heatRatio, dmgRatio);
-      if (hoodSeverity > 0.04) {
-        this.hoodSmokeAcc += (5 + hoodSeverity * 18) * emitScale * dt;
+      // 4) Subtle radiator steam only after extreme repeated major crashes (zero fire, zero dark burning smoke)
+      if (this.allowDamage && p.damage > 90) {
+        const steamSeverity = Math.min(0.65, (p.damage - 90) / 10);
+        this.hoodSmokeAcc += (2.5 + steamSeverity * 4.5) * emitScale * dt;
         const nHood = Math.floor(this.hoodSmokeAcc);
         if (nHood > 0) {
           this.hoodSmokeAcc -= nHood;
-          const hoodKind: SmokeKind = p.damage > 54 && Math.random() < 0.72 ? 'engineDark' : 'engineSteam';
-          const hx = p.x + fx * 1.48 + (Math.random() - 0.5) * 0.45;
-          const hz = p.z + fz * 1.48 + (Math.random() - 0.5) * 0.45;
+          const hx = p.x + fx * 1.48 + (Math.random() - 0.5) * 0.35;
+          const hz = p.z + fz * 1.48 + (Math.random() - 0.5) * 0.35;
           this.smoke.spawn(
-            hoodKind,
+            'engineSteam',
             hx,
             p.y + 0.92,
             hz,
             p.vx * 0.35,
-            1.4 + hoodSeverity * 1.6,
+            1.1 + steamSeverity * 0.8,
             p.vz * 0.35,
-            0.6 + hoodSeverity * 0.85
+            0.35 + steamSeverity * 0.35
           );
         }
+      } else {
+        this.hoodSmokeAcc = 0;
       }
 
-      // 4b) Engine fire flames, glowing embers & flickering orange light at critical damage/overheat
-      const fireSeverity =
-        p.damage > 70
-          ? Math.min(1, (p.damage - 70) / 30)
-          : p.engineTemp > 117
-            ? Math.min(0.65, (p.engineTemp - 117) / 14)
-            : 0;
-      this.vfx.updateEngineFire(
-        dt,
-        fireSeverity > 0.04,
-        fireSeverity,
-        p.x + fx * 1.48,
-        p.y + 0.92,
-        p.z + fz * 1.48,
-        p.vx,
-        p.vz
-      );
+      // Engine fire/flames permanently disabled — cars never catch fire or explode during racing.
 
       // 4c) Off-road gravel/grass/sand, wet puddle water splashes & snow tire spray
       const isSnowSpray = (this.weather.snow > 0.35 || p.surface === 'snow') && speedKmh > 24;
@@ -4389,6 +4456,13 @@ export class RacingSceneEngine {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('pointerdown', this.handleCanvasPrevent);
+    this.renderer.domElement.removeEventListener('touchstart', this.handleCanvasPrevent);
+    this.renderer.domElement.removeEventListener('touchmove', this.handleCanvasPrevent);
+    this.renderer.domElement.removeEventListener('touchend', this.handleCanvasPrevent);
+    this.renderer.domElement.removeEventListener('touchcancel', this.handleCanvasPrevent);
+    this.renderer.domElement.removeEventListener('contextmenu', this.handleCanvasPrevent);
+    this.renderer.domElement.removeEventListener('selectstart', this.handleCanvasPrevent);
 
     this.clearAiCars();
     this.clearRemoteRacers();

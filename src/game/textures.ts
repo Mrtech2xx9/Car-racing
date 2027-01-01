@@ -35,6 +35,7 @@ export interface ProceduralTextureSet {
   chevronSignMap: THREE.CanvasTexture;
   racingBannerMap: THREE.CanvasTexture;
   guardrailNormalMap: THREE.CanvasTexture;
+  stoneTunnelMap: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -237,9 +238,9 @@ export function createProceduralTextures(
       const i = y * pbrSize + x;
       aspHeight[i] = h;
 
-      // Lower roughness in rubber grooves & specular aggregate tips (wet sheen catches sky/lights!)
-      const rough = Math.max(70, Math.min(245, Math.round(218 - groove * 76 - pebble * 32)));
-      const ao = Math.max(150, Math.min(255, Math.round(205 + h * 50 - (u < 0.05 || u > 0.95 ? 36 : 0))));
+      // Sleek glossy asphalt sheen in driving lanes catches bright blue sky & glowing red tail lights
+      const rough = Math.max(48, Math.min(205, Math.round(166 - groove * 72 - pebble * 26)));
+      const ao = Math.max(155, Math.min(255, Math.round(205 + h * 50 - (u < 0.05 || u > 0.95 ? 36 : 0))));
       const p = i * 4;
       arImg.data[p] = arImg.data[p + 1] = arImg.data[p + 2] = rough;
       arImg.data[p + 3] = 255;
@@ -772,25 +773,28 @@ export function createProceduralTextures(
   banCanvas.height = 512;
   const bnCtx = banCanvas.getContext('2d')!;
   const banGrad = bnCtx.createLinearGradient(0, 0, 128, 380);
-  banGrad.addColorStop(0, '#dc2626');
-  banGrad.addColorStop(0.5, '#b91c1c');
-  banGrad.addColorStop(1, '#991b1b');
+  banGrad.addColorStop(0, '#ef2323');
+  banGrad.addColorStop(0.55, '#dc2626');
+  banGrad.addColorStop(1, '#b91c1c');
   bnCtx.fillStyle = banGrad;
   bnCtx.fillRect(0, 0, 128, 512);
-  // Checkered amber/black flag skirt at bottom quarter
+  // Crisp white top trim stripe
+  bnCtx.fillStyle = 'rgba(255,255,255,0.22)';
+  bnCtx.fillRect(6, 0, 12, 384);
+  // Checkered bright yellow/black flag skirt at bottom quarter
   const cSz = 32;
   for (let row = 0; row < 4; row++) {
     for (let col = 0; col < 4; col++) {
-      bnCtx.fillStyle = (row + col) % 2 === 0 ? '#111827' : '#f59e0b';
+      bnCtx.fillStyle = (row + col) % 2 === 0 ? '#0b0f17' : '#facc15';
       bnCtx.fillRect(col * cSz, 384 + row * cSz, cSz, cSz);
     }
   }
   // Vertical crisp white "RACING" text
   bnCtx.save();
-  bnCtx.translate(68, 200);
+  bnCtx.translate(68, 198);
   bnCtx.rotate(-Math.PI / 2);
   bnCtx.fillStyle = '#ffffff';
-  bnCtx.font = '900 54px Oxanium, sans-serif';
+  bnCtx.font = '900 58px Oxanium, Arial Black, sans-serif';
   bnCtx.textAlign = 'center';
   bnCtx.textBaseline = 'middle';
   bnCtx.fillText('RACING', 0, 0);
@@ -814,6 +818,37 @@ export function createProceduralTextures(
     }
   }
   const guardrailNormalMap = finalizeTex(heightToNormalCanvas(grH, grSize, 3.8), maxAnisotropy);
+
+  // 14e. LIGHTWEIGHT STONE MASONRY TUNNEL TEXTURE (ashlar stone blocks + mortar joints)
+  const stSize = 256;
+  const stCanvas = document.createElement('canvas');
+  stCanvas.width = stSize;
+  stCanvas.height = stSize;
+  const stCtx = stCanvas.getContext('2d')!;
+  stCtx.fillStyle = '#333842';
+  stCtx.fillRect(0, 0, stSize, stSize);
+  const stoneRows = 8;
+  const stoneRowH = stSize / stoneRows;
+  for (let r = 0; r < stoneRows; r++) {
+    const cols = 4 + (r % 2);
+    const colW = stSize / cols;
+    const xOff = (r % 2) * (colW * 0.48);
+    for (let c = -1; c <= cols; c++) {
+      const bx = c * colW + xOff;
+      const by = r * stoneRowH;
+      const tone = 88 + Math.floor(rand() * 44);
+      const warm = Math.floor(rand() * 12);
+      stCtx.fillStyle = `rgb(${tone + warm},${tone + Math.floor(warm * 0.6)},${tone - 4})`;
+      stCtx.fillRect(bx + 2, by + 2, colW - 4, stoneRowH - 4);
+      // Subtle top stone highlight bevel
+      stCtx.fillStyle = 'rgba(255,255,255,0.12)';
+      stCtx.fillRect(bx + 2, by + 2, colW - 4, 4);
+      // Lower shadow ledge
+      stCtx.fillStyle = 'rgba(0,0,0,0.22)';
+      stCtx.fillRect(bx + 2, by + stoneRowH - 6, colW - 4, 4);
+    }
+  }
+  const stoneTunnelMap = finalizeTex(stCanvas, maxAnisotropy, { srgb: true, repeat: [2, 2] });
 
   // 15. Radial soft contact shadow for cars
   const shCanvas = document.createElement('canvas');
@@ -863,6 +898,7 @@ export function createProceduralTextures(
     chevronSignMap,
     racingBannerMap,
     guardrailNormalMap,
+    stoneTunnelMap,
     contactShadow,
   ];
 
@@ -901,6 +937,7 @@ export function createProceduralTextures(
     chevronSignMap,
     racingBannerMap,
     guardrailNormalMap,
+    stoneTunnelMap,
     contactShadow,
     dispose: () => {
       for (const t of allTex) t.dispose();

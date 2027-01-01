@@ -616,9 +616,9 @@ export function createDistantMountainRing(
   const lowCol = new THREE.Color(
     theme === 'desert' ? 0xb58657 : theme === 'alpine' || theme === 'forest' ? 0x2c4f2b : 0x3f5b3a
   );
-  const rockCol = new THREE.Color(theme === 'desert' ? 0x8f5b38 : 0x4b5563);
+  const rockCol = new THREE.Color(theme === 'desert' ? 0x8f5b38 : 0x3b495d);
   const peakCol = new THREE.Color(
-    theme === 'desert' ? 0xdcb07d : theme === 'metro' ? 0x64748b : 0xf4f9ff
+    theme === 'desert' ? 0xdcb07d : theme === 'metro' ? 0x64748b : 0xf8fbff
   );
   const _c = new THREE.Color();
 
@@ -629,22 +629,23 @@ export function createDistantMountainRing(
     const t = Math.max(0, Math.min(1, (r - innerRadius) / (outerRadius - innerRadius)));
     const ang = Math.atan2(z, x);
 
-    // Multi-harmonic alpine ridge profile (tapers cleanly to y=-2.5 at inner base)
+    // Multi-harmonic alpine ridge profile with dramatic jagged snow-capped peak
     const ridge1 = Math.abs(Math.sin(ang * 5.0 + 0.4));
-    const ridge2 = Math.abs(Math.cos(ang * 11.0 - 0.9)) * 0.58;
-    const ridge3 = Math.sin(ang * 23.0 + t * 5.0) * 0.25;
-    const ridge4 = Math.cos(ang * 39.0 - t * 3.5) * 0.12;
+    const ridge2 = Math.abs(Math.cos(ang * 11.0 - 0.9)) * 0.62;
+    const ridge3 = Math.sin(ang * 23.0 + t * 5.0) * 0.28;
+    const ridge4 = Math.cos(ang * 39.0 - t * 3.5) * 0.14;
     const env = Math.sin(t * Math.PI);
-    const h = Math.pow(Math.max(0, ridge1 + ridge2 + ridge3 + ridge4), 1.52) * maxHeight * env - 2.5;
+    const h = Math.pow(Math.max(0, ridge1 + ridge2 + ridge3 + ridge4), 1.48) * maxHeight * env - 2.5;
 
     pos.setY(i, Math.max(-2.5, h));
 
-    const hNorm = Math.max(0, Math.min(1, h / (maxHeight * 0.82)));
-    const snowStart = theme === 'alpine' ? 0.36 : theme === 'forest' || theme === 'grandprix' || theme === 'coastal' ? 0.56 : 0.72;
+    const hNorm = Math.max(0, Math.min(1, h / (maxHeight * 0.78)));
+    const snowStart =
+      theme === 'alpine' ? 0.28 : theme === 'forest' || theme === 'grandprix' || theme === 'coastal' ? 0.42 : 0.72;
     if (hNorm < snowStart) {
       _c.copy(lowCol).lerp(rockCol, hNorm / snowStart);
     } else {
-      const st = Math.pow((hNorm - snowStart) / (1 - snowStart), 0.72);
+      const st = Math.pow((hNorm - snowStart) / (1 - snowStart), 0.58);
       _c.copy(rockCol).lerp(peakCol, st);
     }
     colors[i * 3] = _c.r;
@@ -792,21 +793,21 @@ export function createMovingCloudDome(): MovingCloudDome {
           sky += vec3(0.88, 0.93, 1.0) * starMask * twinkle * night * (1.0 - uCloudCover * 0.85) * 1.1;
         }
 
-        // 4. Drifting layered crisp cumulus clouds with bright sunlit tops
+        // 4. Crisp fluffy sunlit white cumulus clouds against vibrant blue sky
         float safeElev = max(0.03, dir.y);
-        vec2 uv = dir.xz / (safeElev + 0.18) * 1.45;
-        uv += vec2(uTime * 0.025, uTime * 0.011);
+        vec2 uv = dir.xz / (safeElev + 0.16) * 1.38;
+        uv += vec2(uTime * 0.022, uTime * 0.009);
 
         float n = fbm(uv);
-        float thresh = mix(0.64, 0.25, clamp(uCloudCover, 0.0, 1.0));
-        float cov = smoothstep(thresh, thresh + 0.22, n);
-        float horizonFade = smoothstep(0.025, 0.2, dir.y);
-        float cloudAlpha = cov * horizonFade * 0.92;
+        float thresh = mix(0.56, 0.24, clamp(uCloudCover, 0.0, 1.0));
+        float cov = smoothstep(thresh, thresh + 0.18, n);
+        float horizonFade = smoothstep(0.02, 0.18, dir.y);
+        float cloudAlpha = cov * horizonFade * 0.96;
 
-        float shade = smoothstep(thresh, thresh + 0.36, n);
-        vec3 cloudCol = mix(uShadowColor, uLitColor, shade * 0.82 + 0.18);
-        // Silver/gold forward scattering near sun along cloud edges
-        cloudCol += uSunColor * pow(sunCos, 4.0) * (1.0 - shade * 0.5) * 0.38 * (0.3 + uDay * 0.7);
+        float shade = smoothstep(thresh, thresh + 0.3, n);
+        vec3 cloudCol = mix(uShadowColor, uLitColor, shade * 0.88 + 0.12);
+        // Bright sunlit rim around cloud edges
+        cloudCol += uSunColor * pow(sunCos, 4.0) * (1.0 - shade * 0.45) * 0.35 * (0.35 + uDay * 0.65);
         sky = mix(sky, cloudCol, cloudAlpha);
 
         gl_FragColor = vec4(sky, 1.0);
@@ -825,7 +826,7 @@ export function createMovingCloudDome(): MovingCloudDome {
   const _lit = new THREE.Color();
   const _sh = new THREE.Color();
   const _zen = new THREE.Color();
-  const _dayCloud = new THREE.Color(0xf8fafc);
+  const _dayCloud = new THREE.Color(0xffffff);
 
   return {
     mesh,
@@ -839,12 +840,12 @@ export function createMovingCloudDome(): MovingCloudDome {
       if (sunDir) mat.uniforms.uSunDir.value.copy(sunDir).normalize();
       mat.uniforms.uSunColor.value.copy(sunColor);
       mat.uniforms.uHorizonColor.value.copy(skyColor);
-      _zen.copy(skyColor).offsetHSL(0.01, 0.08, dayAmount > 0.2 ? -0.18 : -0.04);
+      _zen.copy(skyColor).offsetHSL(0.015, 0.14, dayAmount > 0.2 ? -0.24 : -0.04);
       mat.uniforms.uZenithColor.value.copy(_zen);
 
       _lit.set(0x1e283b).lerp(_dayCloud, dayAmount);
       if (duskAmount > 0.05) _lit.lerp(sunColor, duskAmount * 0.68);
-      _sh.copy(skyColor).multiplyScalar(0.55 + dayAmount * 0.18);
+      _sh.set(0x7fb4e8).lerp(skyColor, 0.35).multiplyScalar(0.72 + dayAmount * 0.22);
       mat.uniforms.uLitColor.value.copy(_lit);
       mat.uniforms.uShadowColor.value.copy(_sh);
     },
@@ -913,7 +914,8 @@ export function buildProceduralTrackTerrain(opts: {
   const { samples, bounds, barrierHalfWidth, biome, textures, aoEnabled, segments } = opts;
   const seed = opts.seed ?? 42;
   const terrainSize = Math.max(2200, bounds.radius * 4.4);
-  const seg = Math.max(40, Math.min(168, segments));
+  const seg = Math.max(64, Math.min(168, segments));
+  const cellSizeWorld = terrainSize / seg;
 
   // Pre-compute spatial buckets for track samples so 20k vertex distance queries run in ~4ms
   const cellSize = 42;
@@ -972,52 +974,79 @@ export function buildProceduralTrackTerrain(opts: {
     return { dist: Math.sqrt(bestSq), roadY: bestY };
   };
 
-  // Scenic cerulean lake / river basin positioned cleanly along the outside flank of natural circuits
+  // Bright cerulean alpine lake flanking the LEFT side of the starting straight vista
+  const sp0 = samples[0];
+  const sp1 = samples[Math.min(1, samples.length - 1)];
+  const rawDx = sp1.x - sp0.x;
+  const rawDz = sp1.z - sp0.z;
+  const rawLen = Math.hypot(rawDx, rawDz) || 1;
+  const spFwdX = rawDx / rawLen;
+  const spFwdZ = rawDz / rawLen;
+  const spRightX = -spFwdZ;
+  const spRightZ = spFwdX;
+  const spLeftX = -spRightX;
+  const spLeftZ = -spRightZ;
   const hasRiver = biome === 'forest' || biome === 'alpine' || biome === 'grandprix';
-  const riverAngle = (seed % 7) * 0.45 - 0.5;
-  const riverOffset = bounds.radius * 0.82 + 40;
+  const riverAngle = Math.atan2(spLeftZ, spLeftX);
+  const lakeDist = barrierHalfWidth + 62;
   const riverCenter = hasRiver
     ? {
-        x: bounds.centerX + Math.cos(riverAngle) * riverOffset,
-        z: bounds.centerZ + Math.sin(riverAngle) * riverOffset,
+        x: sp0.x + spLeftX * lakeDist + spFwdX * 110,
+        z: sp0.z + spLeftZ * lakeDist + spFwdZ * 110,
         angle: riverAngle + Math.PI * 0.5,
-        width: biome === 'alpine' ? 68 : 74,
-        length: terrainSize * 0.95,
-        waterY: minSampleY - 1.35,
+        width: biome === 'alpine' ? 105 : 88,
+        length: terrainSize * 0.85,
+        waterY: Math.min(sp0.y, minSampleY) - 1.5,
       }
     : null;
 
   const amp =
     biome === 'alpine'
-      ? 42
+      ? 48
       : biome === 'forest'
-        ? 22
+        ? 26
         : biome === 'desert'
           ? 24
           : biome === 'coastal'
             ? 17
             : biome === 'grandprix'
-              ? 14
+              ? 18
               : 4.5;
+
+  const flatR = Math.max(barrierHalfWidth + 12.0, cellSizeWorld * 0.9);
+  const blendR = flatR + Math.max(38.0, cellSizeWorld * 1.45);
 
   const getHeightAt = (wx: number, wz: number): number => {
     const prox = queryTrackProximity(wx, wz);
-    const flatR = barrierHalfWidth + 4.5;
-    const blendR = barrierHalfWidth + 34.0;
-    const trackBaseY = prox.roadY - 0.36;
+    const trackBaseY = prox.roadY - 0.92;
 
     // Multi-octave rolling hills + ridgelines
-    const scale = biome === 'alpine' ? 0.0052 : 0.0044;
+    const scale = biome === 'alpine' ? 0.0054 : 0.0044;
     const nBase = terrainFbm(wx * scale + 11.3, wz * scale - 7.1, seed, 4);
     const ridge = 1.0 - Math.abs(terrainFbm(wx * scale * 1.45 - 3.7, wz * scale * 1.45 + 9.2, seed + 41, 3) * 2 - 1);
     const valley = (terrainNoise(wx * 0.0022 + 2.1, wz * 0.0022 + 4.9, seed + 83) - 0.46) * 2.0;
 
     let rawH =
       biome === 'alpine'
-        ? (nBase - 0.32) * amp + Math.pow(ridge, 1.8) * (amp * 0.72) + valley * 8.0
+        ? (nBase - 0.3) * amp + Math.pow(ridge, 1.75) * (amp * 0.78) + valley * 8.0
         : biome === 'desert'
           ? (nBase - 0.42) * amp + Math.pow(ridge, 2.2) * (amp * 0.55)
-          : (nBase - 0.42) * amp + ridge * (amp * 0.32) + valley * (amp * 0.25);
+          : (nBase - 0.42) * amp + ridge * (amp * 0.35) + valley * (amp * 0.25);
+
+    // Raise dramatic rocky cliff wall safely outside the flattened road corridor
+    if (hasRiver && prox.dist > flatR + 10) {
+      const dx0 = wx - sp0.x;
+      const dz0 = wz - sp0.z;
+      const rightSide = dx0 * spRightX + dz0 * spRightZ;
+      const forwardAlong = dx0 * spFwdX + dz0 * spFwdZ;
+      if (rightSide > barrierHalfWidth + 24 && forwardAlong > -80 && forwardAlong < 380) {
+        const cliffRamp = THREE.MathUtils.smoothstep(rightSide, barrierHalfWidth + 24, barrierHalfWidth + 88);
+        const alongMask =
+          THREE.MathUtils.smoothstep(forwardAlong, -80, -10) *
+          (1 - THREE.MathUtils.smoothstep(forwardAlong, 280, 380));
+        rawH = Math.max(rawH, cliffRamp * alongMask * (biome === 'alpine' ? 56 : 36));
+      }
+    }
 
     // Coastal biome slopes gracefully toward the ocean side (+X)
     if (biome === 'coastal') {
@@ -1027,10 +1056,10 @@ export function buildProceduralTrackTerrain(opts: {
       }
     }
 
-    // Carve natural riverbed channel if river is active and outside track corridor
+    // Carve lake basin cleanly along the left vista outside track corridor
     let riverFlatten = 0;
     let riverFloorY = trackBaseY;
-    if (riverCenter && prox.dist > flatR + 14) {
+    if (riverCenter && prox.dist > flatR + 8) {
       const rx = wx - riverCenter.x;
       const rz = wz - riverCenter.z;
       const perpX = Math.cos(riverAngle);
@@ -1038,13 +1067,13 @@ export function buildProceduralTrackTerrain(opts: {
       const alongX = -perpZ;
       const alongZ = perpX;
       const along = rx * alongX + rz * alongZ;
-      const meander = Math.sin(along * 0.0065 + seed) * 28 + Math.cos(along * 0.015) * 11;
+      const meander = Math.sin(along * 0.0055 + seed) * 18 + Math.cos(along * 0.013) * 8;
       const distToRiver = Math.abs(rx * perpX + rz * perpZ - meander);
-      const halfRiver = riverCenter.width * 0.55;
-      if (distToRiver < halfRiver + 26) {
-        const t = THREE.MathUtils.smoothstep(distToRiver, halfRiver * 0.6, halfRiver + 26);
+      const halfRiver = riverCenter.width * 0.56;
+      if (distToRiver < halfRiver + 24) {
+        const t = THREE.MathUtils.smoothstep(distToRiver, halfRiver * 0.65, halfRiver + 24);
         riverFlatten = 1 - t;
-        riverFloorY = riverCenter.waterY - (1 - t) * 2.2;
+        riverFloorY = riverCenter.waterY - (1 - t) * 2.6;
       }
     }
 
@@ -1081,6 +1110,27 @@ export function buildProceduralTrackTerrain(opts: {
     const wz = bounds.centerZ + lz;
     const h = getHeightAt(wx, wz);
     pos.setY(i, h);
+  }
+
+  // Exact quad-corner depression pass: guarantee every terrain triangle touching
+  // the road corridor sits strictly below the asphalt ribbon at every quality level.
+  const cols = seg + 1;
+  const halfSize = terrainSize * 0.5;
+  const clearWorld = barrierHalfWidth + 10.5;
+  for (let i = 0; i < samples.length; i++) {
+    const sp = samples[i];
+    const minCol = Math.max(0, Math.floor((sp.x - bounds.centerX - clearWorld + halfSize) / cellSizeWorld));
+    const maxCol = Math.min(seg, Math.ceil((sp.x - bounds.centerX + clearWorld + halfSize) / cellSizeWorld));
+    const minRow = Math.max(0, Math.floor((sp.z - bounds.centerZ - clearWorld + halfSize) / cellSizeWorld));
+    const maxRow = Math.min(seg, Math.ceil((sp.z - bounds.centerZ + clearWorld + halfSize) / cellSizeWorld));
+    const floorY = sp.y - 0.95;
+    for (let r = minRow; r <= maxRow; r++) {
+      const rowOff = r * cols;
+      for (let c = minCol; c <= maxCol; c++) {
+        const idx = rowOff + c;
+        if (pos.getY(idx) > floorY) pos.setY(idx, floorY);
+      }
+    }
   }
   geo.computeVertexNormals();
 

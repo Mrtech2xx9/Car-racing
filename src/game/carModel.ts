@@ -166,64 +166,73 @@ export function createGtCarRig(
     return m;
   };
 
+  // Glossy vivid red sports car paint (low metalness keeps red bright & saturated in sunlight)
   const paintMaterial = trackMat(
     new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(colorHex),
-      metalness: 0.78,
-      roughness: 0.14,
+      metalness: 0.24,
+      roughness: 0.16,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.035,
+      clearcoatRoughness: 0.045,
       reflectivity: 1.0,
-      envMapIntensity: 2.2,
+      envMapIntensity: 1.85,
     })
   );
 
   const carbonMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x16181d,
-      metalness: 0.28,
-      roughness: textures?.carbonRoughnessMap ? 0.86 : 0.46,
+      color: 0x111318,
+      metalness: 0.25,
+      roughness: textures?.carbonRoughnessMap ? 0.8 : 0.42,
       normalMap: textures?.carbonNormalMap || null,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      normalScale: new THREE.Vector2(0.75, 0.75),
       roughnessMap: textures?.carbonRoughnessMap || null,
+    })
+  );
+
+  const ventMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x090b10,
+      metalness: 0.15,
+      roughness: 0.78,
     })
   );
 
   const glassMat = trackMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0x0b1220,
-      metalness: 0.2,
-      roughness: 0.035,
+      color: 0x0d1a2e,
+      metalness: 0.28,
+      roughness: 0.04,
       clearcoat: 1.0,
       clearcoatRoughness: 0.02,
-      envMapIntensity: 2.4,
+      envMapIntensity: 2.2,
     })
   );
 
   const tireMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x18181b,
-      roughness: textures?.tireRoughnessMap ? 0.96 : 0.88,
+      color: 0x141519,
+      roughness: textures?.tireRoughnessMap ? 0.94 : 0.86,
       metalness: 0.04,
       normalMap: textures?.tireNormalMap || null,
-      normalScale: new THREE.Vector2(0.95, 0.95),
+      normalScale: new THREE.Vector2(0.9, 0.9),
       roughnessMap: textures?.tireRoughnessMap || null,
     })
   );
 
   const rimMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xcbd5e1,
-      metalness: 0.94,
-      roughness: 0.14,
-      envMapIntensity: 1.9,
+      color: 0xdbe3ee,
+      metalness: 0.9,
+      roughness: 0.18,
+      envMapIntensity: 1.7,
     })
   );
 
   const caliperMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xef4444,
-      metalness: 0.45,
+      metalness: 0.4,
       roughness: 0.35,
     })
   );
@@ -240,11 +249,38 @@ export function createGtCarRig(
 
   const brakeLightMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x7f1d1d,
-      emissive: 0xff241c,
-      emissiveIntensity: 0.72,
-      roughness: 0.12,
+      color: 0xb91c1c,
+      emissive: 0xff1620,
+      emissiveIntensity: 2.2,
+      roughness: 0.08,
       toneMapped: false,
+    })
+  );
+
+  // Procedural crisp white "MRTECH" rear license plate texture (zero external image deps)
+  const plateCanvas = document.createElement('canvas');
+  plateCanvas.width = 256;
+  plateCanvas.height = 64;
+  const pCtx = plateCanvas.getContext('2d')!;
+  pCtx.fillStyle = '#f8fafc';
+  pCtx.fillRect(0, 0, 256, 64);
+  pCtx.strokeStyle = '#1e293b';
+  pCtx.lineWidth = 6;
+  pCtx.strokeRect(3, 3, 250, 58);
+  pCtx.fillStyle = '#090d16';
+  pCtx.font = '900 40px Oxanium, Arial Black, sans-serif';
+  pCtx.textAlign = 'center';
+  pCtx.textBaseline = 'middle';
+  pCtx.fillText('MRTECH', 128, 34);
+  const plateTex = new THREE.CanvasTexture(plateCanvas);
+  plateTex.colorSpace = THREE.SRGBColorSpace;
+  plateTex.needsUpdate = true;
+
+  const plateMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: plateTex,
+      roughness: 0.32,
+      metalness: 0.05,
     })
   );
 
@@ -253,41 +289,42 @@ export function createGtCarRig(
       map: contactShadowTex,
       transparent: true,
       depthWrite: false,
-      opacity: 0.8,
+      opacity: 0.88,
     })
   );
-  const shadowPlane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.7, 5.2)), shadowMat);
+  const shadowPlane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.95, 5.45)), shadowMat);
   shadowPlane.rotation.x = -Math.PI / 2;
-  shadowPlane.position.y = 0.04;
+  shadowPlane.position.y = 0.035;
   root.add(shadowPlane);
 
-  const floor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.04, 0.14, 4.46)), carbonMat);
+  const floor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.08, 0.14, 4.46)), carbonMat);
   floor.position.set(0, 0.24, 0.02);
   floor.castShadow = !isSoftwareGl;
   bodyGroup.add(floor);
 
-  const frontSplitter = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.08, 0.06, 0.56)), carbonMat);
+  const frontSplitter = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.12, 0.06, 0.56)), carbonMat);
   frontSplitter.position.set(0, 0.2, 2.24);
   bodyGroup.add(frontSplitter);
 
+  // Low-poly sculpted wedge sports coupe hull (single extruded mesh, low vertex count)
   const hullShape = new THREE.Shape();
   hullShape.moveTo(-2.22, 0.22);
   hullShape.lineTo(2.26, 0.22);
-  hullShape.lineTo(2.24, 0.48);
-  hullShape.lineTo(1.75, 0.72);
-  hullShape.lineTo(0.85, 0.84);
-  hullShape.lineTo(-1.35, 0.88);
-  hullShape.lineTo(-2.16, 0.84);
-  hullShape.lineTo(-2.24, 0.42);
+  hullShape.lineTo(2.24, 0.46);
+  hullShape.lineTo(1.74, 0.7);
+  hullShape.lineTo(0.84, 0.83);
+  hullShape.lineTo(-1.35, 0.9);
+  hullShape.lineTo(-2.14, 0.86);
+  hullShape.lineTo(-2.24, 0.44);
   hullShape.closePath();
 
   const hullGeo = trackGeo(
     new THREE.ExtrudeGeometry(hullShape, {
-      depth: 1.72,
+      depth: 1.78,
       bevelEnabled: true,
-      bevelThickness: 0.14,
-      bevelSize: 0.06,
-      bevelSegments: 2,
+      bevelThickness: 0.13,
+      bevelSize: 0.055,
+      bevelSegments: 1,
     })
   );
   hullGeo.center();
@@ -299,72 +336,128 @@ export function createGtCarRig(
   mainHull.receiveShadow = true;
   bodyGroup.add(mainHull);
 
+  // Flared low-poly rear haunches for aggressive supercar stance
+  const haunchGeo = trackGeo(new THREE.BoxGeometry(0.28, 0.36, 1.55));
+  const hL = new THREE.Mesh(haunchGeo, paintMaterial);
+  hL.position.set(0.95, 0.67, -1.25);
+  const hR = new THREE.Mesh(haunchGeo, paintMaterial);
+  hR.position.set(-0.95, 0.67, -1.25);
+  bodyGroup.add(hL, hR);
+
   const hoodVent = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.76, 0.05, 0.82)), carbonMat);
   hoodVent.position.set(0, 0.86, 1.18);
   hoodVent.rotation.x = 0.14;
   bodyGroup.add(hoodVent);
 
+  // Low-poly fastback canopy glass & painted roof
   const cabinShape = new THREE.Shape();
-  cabinShape.moveTo(-1.12, 0);
-  cabinShape.lineTo(0.95, 0);
-  cabinShape.lineTo(0.32, 0.48);
-  cabinShape.lineTo(-0.74, 0.5);
+  cabinShape.moveTo(-1.18, 0);
+  cabinShape.lineTo(0.96, 0);
+  cabinShape.lineTo(0.32, 0.46);
+  cabinShape.lineTo(-0.78, 0.47);
   cabinShape.closePath();
 
   const cabinGeo = trackGeo(
     new THREE.ExtrudeGeometry(cabinShape, {
-      depth: 1.24,
+      depth: 1.32,
       bevelEnabled: true,
-      bevelThickness: 0.09,
-      bevelSize: 0.04,
-      bevelSegments: 2,
+      bevelThickness: 0.08,
+      bevelSize: 0.035,
+      bevelSegments: 1,
     })
   );
   cabinGeo.center();
   cabinGeo.rotateY(-Math.PI / 2);
   const cabin = new THREE.Mesh(cabinGeo, glassMat);
-  cabin.position.set(0, 1.07, -0.18);
+  cabin.position.set(0, 1.06, -0.2);
   cabin.castShadow = !isSoftwareGl;
   bodyGroup.add(cabin);
 
-  const roof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.16, 0.06, 0.92)), paintMaterial);
-  roof.position.set(0, 1.32, -0.34);
+  const roof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.22, 0.06, 0.96)), paintMaterial);
+  roof.position.set(0, 1.31, -0.36);
   bodyGroup.add(roof);
+
+  // Painted C-pillar buttresses framing rear glass
+  const pillarGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.34, 0.92));
+  const cPL = new THREE.Mesh(pillarGeo, paintMaterial);
+  cPL.position.set(0.68, 1.07, -0.96);
+  cPL.rotation.x = 0.36;
+  const cPR = new THREE.Mesh(pillarGeo, paintMaterial);
+  cPR.position.set(-0.68, 1.07, -0.96);
+  cPR.rotation.x = 0.36;
+  bodyGroup.add(cPL, cPR);
 
   const mirrorGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.08, 0.16));
   const mL = new THREE.Mesh(mirrorGeo, carbonMat);
-  mL.position.set(0.92, 0.98, 0.55);
+  mL.position.set(0.95, 0.98, 0.55);
   const mR = new THREE.Mesh(mirrorGeo, carbonMat);
-  mR.position.set(-0.92, 0.98, 0.55);
+  mR.position.set(-0.95, 0.98, 0.55);
   bodyGroup.add(mL, mR);
 
-  const hlGeo = trackGeo(new THREE.BoxGeometry(0.38, 0.1, 0.1));
+  // Front headlights
+  const hlGeo = trackGeo(new THREE.BoxGeometry(0.4, 0.09, 0.1));
   const hlL = new THREE.Mesh(hlGeo, headlightMat);
-  hlL.position.set(0.68, 0.62, 2.2);
+  hlL.position.set(0.7, 0.62, 2.2);
   const hlR = new THREE.Mesh(hlGeo, headlightMat);
-  hlR.position.set(-0.68, 0.62, 2.2);
+  hlR.position.set(-0.7, 0.62, 2.2);
   bodyGroup.add(hlL, hlR);
 
-  const brakeBar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.66, 0.08, 0.08)), brakeLightMat);
-  brakeBar.position.set(0, 0.72, -2.23);
-  bodyGroup.add(brakeBar);
+  // Rear fascia dark trim bezel + twin glowing red LED tail lights
+  const tailBezel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.76, 0.18, 0.08)), ventMat);
+  tailBezel.position.set(0, 0.74, -2.23);
+  bodyGroup.add(tailBezel);
 
-  const diffuser = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.56, 0.22, 0.18)), carbonMat);
-  diffuser.position.set(0, 0.3, -2.21);
+  const tailLightGeo = trackGeo(new THREE.BoxGeometry(0.62, 0.075, 0.09));
+  const tlL = new THREE.Mesh(tailLightGeo, brakeLightMat);
+  tlL.position.set(0.56, 0.76, -2.255);
+  const tlR = new THREE.Mesh(tailLightGeo, brakeLightMat);
+  tlR.position.set(-0.56, 0.76, -2.255);
+  const tailAccentGeo = trackGeo(new THREE.BoxGeometry(0.52, 0.032, 0.09));
+  const tlBL = new THREE.Mesh(tailAccentGeo, brakeLightMat);
+  tlBL.position.set(0.54, 0.7, -2.255);
+  const tlBR = new THREE.Mesh(tailAccentGeo, brakeLightMat);
+  tlBR.position.set(-0.54, 0.7, -2.255);
+  bodyGroup.add(tlL, tlR, tlBL, tlBR);
+
+  // Rear black corner air intake vents
+  const rearVentGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.25, 0.08));
+  const rvL = new THREE.Mesh(rearVentGeo, ventMat);
+  rvL.position.set(0.74, 0.44, -2.235);
+  const rvR = new THREE.Mesh(rearVentGeo, ventMat);
+  rvR.position.set(-0.74, 0.44, -2.235);
+  bodyGroup.add(rvL, rvR);
+
+  // Crisp white "MRTECH" rear license plate centered above diffuser
+  const plateMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.68, 0.175)), plateMat);
+  plateMesh.position.set(0, 0.5, -2.275);
+  plateMesh.rotation.y = Math.PI;
+  bodyGroup.add(plateMesh);
+
+  // Multi-fin black rear diffuser
+  const diffuser = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.48, 0.21, 0.18)), carbonMat);
+  diffuser.position.set(0, 0.28, -2.22);
   bodyGroup.add(diffuser);
 
-  const pipeGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.06, 0.2, 12));
+  const finGeo = trackGeo(new THREE.BoxGeometry(0.03, 0.2, 0.2));
+  for (const fx of [-0.52, -0.26, 0, 0.26, 0.52]) {
+    const fin = new THREE.Mesh(finGeo, ventMat);
+    fin.position.set(fx, 0.27, -2.26);
+    bodyGroup.add(fin);
+  }
+
+  // Dual exhaust tips
+  const pipeGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 0.18, 10));
   pipeGeo.rotateX(Math.PI / 2);
   const pL = new THREE.Mesh(pipeGeo, rimMat);
-  pL.position.set(0.38, 0.3, -2.28);
+  pL.position.set(0.39, 0.3, -2.29);
   const pR = new THREE.Mesh(pipeGeo, rimMat);
-  pR.position.set(-0.38, 0.3, -2.28);
+  pR.position.set(-0.39, 0.3, -2.29);
   bodyGroup.add(pL, pR);
 
-  // Add customizable spoiler & body kits
+  // Add customizable black rear GT spoiler wing & body kits (always visible on built-in red sports car)
   const kitParts = attachSpoilerAndKit(bodyGroup, textures);
   kitParts.gtWingGroup.visible = true;
-  kitParts.accentMat.color.set(colorHex);
+  kitParts.accentMat.color.set(0x111318);
 
   let headlightBeam: THREE.SpotLight | null = null;
   if (isPlayer) {
@@ -431,11 +524,10 @@ export function createGtCarRig(
     },
     setColor: (hex: string) => {
       paintMaterial.color.set(hex);
-      kitParts.accentMat.color.set(hex);
     },
     setLights: (nightAmount: number, braking: boolean) => {
-      brakeLightMat.emissiveIntensity = braking ? 4.2 : 0.72 + nightAmount * 1.2;
-      headlightMat.emissiveIntensity = 0.85 + nightAmount * 4.0;
+      brakeLightMat.emissiveIntensity = braking ? 4.6 : 1.9 + nightAmount * 1.1;
+      headlightMat.emissiveIntensity = 0.9 + nightAmount * 3.8;
       if (headlightBeam) {
         headlightBeam.intensity = nightAmount * 28;
       }
@@ -471,12 +563,12 @@ export function createGtCarRig(
     },
     setCustomization: (custom: CarCustomization) => {
       paintMaterial.color.set(custom.paintHex);
-      kitParts.accentMat.color.set(custom.paintHex);
+      kitParts.accentMat.color.set(0x111318);
       kitParts.gtWingGroup.visible = custom.spoiler === 'gt_wing';
       kitParts.ducktailGroup.visible = custom.spoiler === 'ducktail';
       kitParts.streetKitGroup.visible = custom.bodyKit === 'street';
       kitParts.widebodyGroup.visible = custom.bodyKit === 'widebody';
-      rimMat.color.set(custom.rimColor || '#cbd5e1');
+      rimMat.color.set(custom.rimColor || '#dbe3ee');
       const ws = custom.wheelStyle === 'deep_dish' ? 1.18 : custom.wheelStyle === 'sport' ? 1.05 : 1.0;
       wFL.spinMesh.scale.set(ws, 1, 1);
       wFR.spinMesh.scale.set(ws, 1, 1);
@@ -485,14 +577,15 @@ export function createGtCarRig(
     },
     setDamage: (damagePct: number) => {
       const d = Math.max(0, Math.min(1, damagePct / 100));
-      glassMat.color.setHex(d > 0.45 ? 0x1e242e : 0x0b1220);
-      paintMaterial.roughness = 0.14 + d * 0.45;
-      paintMaterial.clearcoat = Math.max(0.15, 1.0 - d * 0.75);
+      glassMat.color.setHex(d > 0.45 ? 0x1e242e : 0x0d1a2e);
+      paintMaterial.roughness = 0.16 + d * 0.42;
+      paintMaterial.clearcoat = Math.max(0.18, 1.0 - d * 0.72);
     },
     applyWheelMapping: () => {
       // Built-in chassis already uses wired wheel pivots
     },
     dispose: () => {
+      plateTex.dispose();
       kitParts.dispose();
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
@@ -1076,12 +1169,10 @@ export async function loadCustomCarRig(
   colorHex: string,
   contactShadowTex: THREE.Texture,
   isSoftwareGl: boolean,
-  onProgress?: (pct: number) => void,
-  textures?: ProceduralTextureSet | null
+  onProgress?: (pct: number) => void
 ): Promise<CarRig> {
   if (!spec.url || spec.format === 'builtin') {
-    onProgress?.(100);
-    return createGtCarRig(colorHex, contactShadowTex, true, isSoftwareGl, textures);
+    throw new Error('Only imported 3D car models (GLB/GLTF/OBJ/STL) are supported.');
   }
   const templateObj = await preloadCarTemplate(spec, onProgress);
   onProgress?.(95);

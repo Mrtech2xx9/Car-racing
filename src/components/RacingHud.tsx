@@ -149,8 +149,11 @@ function MultiTouchButton({
       data-pressed={pressed ? 'true' : 'false'}
       style={style}
       onContextMenu={(e) => e.preventDefault()}
+      onSelectCapture={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         e.preventDefault();
+        e.stopPropagation();
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
@@ -160,6 +163,7 @@ function MultiTouchButton({
       }}
       onPointerUp={(e) => {
         e.preventDefault();
+        e.stopPropagation();
         try {
           if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
@@ -169,11 +173,14 @@ function MultiTouchButton({
         }
         onUnbindPointer(action, e.pointerId);
       }}
-      onPointerCancel={(e) => onUnbindPointer(action, e.pointerId)}
+      onPointerCancel={(e) => {
+        e.preventDefault();
+        onUnbindPointer(action, e.pointerId);
+      }}
       onLostPointerCapture={(e) => onUnbindPointer(action, e.pointerId)}
       className={`touch-drive-btn ${className}`}
     >
-      {label}
+      <span className="pointer-events-none flex items-center justify-center">{label}</span>
     </button>
   );
 }
@@ -355,20 +362,50 @@ export const RacingHud = memo(function RacingHud({
     }
   }, [flushPointersToControls]);
 
-  // Prevent stuck touch inputs on blur, tab switch, pause, or toggle off
+  // Prevent stuck touch inputs on blur, tab switch, pause, toggle off, or lost pointer release anywhere on window
   useEffect(() => {
+    const releasePointerIdEverywhere = (e: PointerEvent) => {
+      const pid = e.pointerId;
+      let changed = false;
+      const sets = activePointersRef.current;
+      (Object.keys(sets) as TouchAction[]).forEach((k) => {
+        if (sets[k].delete(pid)) {
+          changed = true;
+        }
+      });
+      if (changed) {
+        flushPointersToControls();
+      }
+    };
     const onBlur = () => releaseAllPointers();
     const onVisibility = () => {
       if (document.hidden) releaseAllPointers();
     };
+    const isEditable = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+    const onSelectStart = (e: Event) => {
+      if (!isEditable(e.target)) e.preventDefault();
+    };
+    const onContextMenu = (e: Event) => {
+      if (!isEditable(e.target)) e.preventDefault();
+    };
+    window.addEventListener('pointerup', releasePointerIdEverywhere, true);
+    window.addEventListener('pointercancel', releasePointerIdEverywhere, true);
     window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('selectstart', onSelectStart);
+    document.addEventListener('contextmenu', onContextMenu);
     return () => {
+      window.removeEventListener('pointerup', releasePointerIdEverywhere, true);
+      window.removeEventListener('pointercancel', releasePointerIdEverywhere, true);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('selectstart', onSelectStart);
+      document.removeEventListener('contextmenu', onContextMenu);
       releaseAllPointers();
     };
-  }, [releaseAllPointers]);
+  }, [flushPointersToControls, releaseAllPointers]);
 
   useEffect(() => {
     if (paused || !showMobileControls) {
@@ -456,7 +493,10 @@ export const RacingHud = memo(function RacingHud({
   const clampedBtnOpacity = Math.max(0.35, Math.min(1, buttonOpacity));
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between overflow-hidden">
+    <div
+      className="pointer-events-none fixed inset-0 z-20 flex select-none flex-col justify-between overflow-hidden"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       {/* Impact flash vignette */}
       {telemetry.impactFlash > 0.05 && (
         <div
@@ -531,7 +571,7 @@ export const RacingHud = memo(function RacingHud({
               <button
                 onClick={onTogglePause}
                 aria-label="Pause Race"
-                className="hud-glass-blue flex h-9 w-9 items-center justify-center rounded-lg text-white hover:brightness-125 sm:h-11 sm:w-11"
+                className="hud-glass-blue flex h-9 w-9 items-center justify-center rounded-lg text-white sm:h-11 sm:w-11"
               >
                 <Pause className="h-4 w-4 fill-white sm:h-5 sm:w-5" />
               </button>
@@ -571,7 +611,7 @@ export const RacingHud = memo(function RacingHud({
 
             {/* Transparent White-Outline Track Minimap (Green player dot, Red rival dots) */}
             <div className="hidden h-16 w-24 p-0.5 min-[440px]:block sm:h-24 sm:w-36">
-              <svg viewBox="0 0 100 64" className="h-full w-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
+              <svg viewBox="0 0 100 64" className="h-full w-full">
                 {inOpenWorld ? (
                   <>
                     <rect x="8" y="8" width="84" height="48" fill="none" stroke="#ffffff" strokeWidth="3.5" rx="4" />
@@ -617,19 +657,35 @@ export const RacingHud = memo(function RacingHud({
           <div className="relative flex flex-col items-center">
             <div className="relative h-[4.6rem] w-48 sm:h-[6.2rem] sm:w-72">
               <svg viewBox="0 0 280 105" className="h-full w-full overflow-visible">
-                {/* Dark translucent curved gauge canopy */}
+                {/* Dark curved gauge canopy with crisp glowing cyan rim */}
+                <defs>
+                  <linearGradient id="speedoArcGlow" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#0ea5e9" />
+                    <stop offset="48%" stopColor="#38bdf8" />
+                    <stop offset="72%" stopColor="#e0f2fe" />
+                    <stop offset="86%" stopColor="#f59e0b" />
+                    <stop offset="100%" stopColor="#ef4444" />
+                  </linearGradient>
+                </defs>
                 <path
-                  d="M 16 94 A 128 112 0 0 1 264 94 L 240 100 L 40 100 Z"
-                  fill="rgba(5, 12, 26, 0.78)"
-                  stroke="rgba(56, 189, 248, 0.85)"
-                  strokeWidth="2"
+                  d="M 12 96 A 132 114 0 0 1 268 96 L 244 102 L 36 102 Z"
+                  fill="rgba(4, 12, 28, 0.82)"
+                  stroke="url(#speedoArcGlow)"
+                  strokeWidth="2.8"
+                />
+                {/* Outer thin cyan rim accent */}
+                <path
+                  d="M 22 92 A 122 105 0 0 1 258 92"
+                  fill="none"
+                  stroke="rgba(56, 189, 248, 0.35)"
+                  strokeWidth="1.2"
                 />
                 {/* RPM Segmented Tick Bars along outer arc */}
                 {Array.from({ length: segCount }).map((_, idx) => {
                   const t = idx / (segCount - 1);
                   const ang = Math.PI + (0.14 + t * (Math.PI - 0.28)); // left to right across top arc
                   const r1 = 96;
-                  const r2 = 108;
+                  const r2 = 109;
                   const cx = 140;
                   const cy = 104;
                   const x1 = cx + Math.cos(ang) * r1;
@@ -638,7 +694,7 @@ export const RacingHud = memo(function RacingHud({
                   const y2 = cy + Math.sin(ang) * r2 * 0.88;
                   const lit = idx < activeSegs;
                   const color =
-                    idx >= 19 ? '#ef4444' : idx >= 15 ? '#f59e0b' : '#38bdf8';
+                    idx >= 19 ? '#ef4444' : idx >= 15 ? '#f97316' : idx >= 12 ? '#e0f2fe' : '#38bdf8';
                   return (
                     <line
                       key={idx}
@@ -647,7 +703,7 @@ export const RacingHud = memo(function RacingHud({
                       x2={x2}
                       y2={y2}
                       stroke={lit ? color : 'rgba(148,163,184,0.28)'}
-                      strokeWidth="5.2"
+                      strokeWidth="5.4"
                       strokeLinecap="butt"
                     />
                   );
@@ -680,7 +736,7 @@ export const RacingHud = memo(function RacingHud({
               {/* Center Digital Speed + Right-wing GEAR display */}
               <div className="pointer-events-none absolute inset-x-0 bottom-1.5 flex items-end justify-center gap-3 sm:bottom-2 sm:gap-5">
                 <div className="text-center leading-none">
-                  <div className="font-display text-2xl font-extrabold italic tracking-tight text-white tabular-nums drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)] sm:text-4xl">
+                  <div className="font-display text-2xl font-extrabold italic tracking-tight text-white tabular-nums sm:text-4xl">
                     {displaySpeed}
                   </div>
                   <div className="mt-0.5 font-display text-[9px] font-bold tracking-widest text-zinc-200 sm:text-[11px]">
@@ -705,14 +761,14 @@ export const RacingHud = memo(function RacingHud({
             {/* Row 1: NITRO Bar + TIME/BEST Card */}
             <div className="flex items-start gap-2">
               <div className="hidden items-center gap-1.5 pt-0.5 min-[480px]:flex">
-                <NitroBottleIcon className="h-6 w-6 -rotate-12 drop-shadow-[0_0_8px_rgba(56,189,248,0.8)] sm:h-7 sm:w-7" />
+                <NitroBottleIcon className="h-6 w-6 -rotate-12 sm:h-7 sm:w-7" />
                 <div className="flex flex-col gap-0.5">
                   <span className="font-display text-[10px] font-extrabold italic tracking-wider text-white sm:text-[11px]">
                     NITRO
                   </span>
-                  <div className="hud-glass-blue h-3 w-20 overflow-hidden rounded-full p-0.5 sm:h-3.5 sm:w-24">
+                  <div className="hud-glass-blue h-3.5 w-20 overflow-hidden rounded-full p-0.5 sm:h-4 sm:w-28">
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-sky-400 via-cyan-300 to-white transition-[width] duration-75"
+                      className="h-full rounded-full bg-gradient-to-r from-sky-500 via-cyan-300 to-white"
                       style={{ width: `${Math.max(0, Math.min(100, telemetry.nos))}%` }}
                     />
                   </div>
@@ -785,7 +841,7 @@ export const RacingHud = memo(function RacingHud({
 
             {/* Sleek Transparent Ranked Leaderboard (Top 6) */}
             {!inOpenWorld && visibleBoard.length > 0 && (
-              <div className="hidden w-36 flex-col gap-0.5 rounded-lg bg-gradient-to-l from-slate-950/75 via-slate-950/55 to-transparent px-2 py-1 min-[520px]:flex sm:w-44">
+              <div className="hidden w-36 flex-col gap-0.5 rounded-lg border-r-2 border-sky-400/70 bg-gradient-to-l from-slate-950/88 via-slate-950/68 to-slate-950/20 px-2.5 py-1.5 min-[520px]:flex sm:w-44">
                 {visibleBoard.map((row, idx) => (
                   <div
                     key={row.id}
@@ -795,7 +851,7 @@ export const RacingHud = memo(function RacingHud({
                         : 'font-display font-semibold italic text-white/95'
                     }`}
                   >
-                    <span className="w-3 text-right opacity-85">{idx + 1}</span>
+                    <span className="w-3 text-right opacity-90">{idx + 1}</span>
                     <span className="flex-1 truncate text-left">{row.name}</span>
                   </div>
                 ))}
@@ -807,12 +863,12 @@ export const RacingHud = memo(function RacingHud({
         {/* CENTER ALERTS / COUNTDOWN / PAUSE MENU */}
         <div className="flex min-h-0 flex-col items-center justify-center gap-1.5">
           {countdown !== null && countdown > 0 && (
-            <div className="font-display text-7xl font-bold text-yellow-300 drop-shadow-[0_6px_28px_rgba(0,0,0,0.9)] sm:text-8xl">
+            <div className="font-display text-7xl font-bold text-yellow-300 sm:text-8xl">
               {countdown}
             </div>
           )}
           {goBanner && (
-            <div className="font-display text-6xl font-bold tracking-wider text-sky-300 drop-shadow-[0_6px_28px_rgba(0,0,0,0.9)] sm:text-7xl">
+            <div className="font-display text-6xl font-bold tracking-wider text-sky-300 sm:text-7xl">
               GO!
             </div>
           )}
@@ -903,7 +959,7 @@ export const RacingHud = memo(function RacingHud({
           {/* Bottom-Left Steering */}
           <div
             className={`pointer-events-auto flex items-end ${btnGap}`}
-            style={{ opacity: showMobileControls ? clampedBtnOpacity : 1 }}
+            style={{ opacity: showMobileControls ? clampedBtnOpacity : 1, contain: 'layout style paint' }}
           >
             {showMobileControls ? (
               steeringMode === 'tilt' ? (
@@ -933,8 +989,8 @@ export const RacingHud = memo(function RacingHud({
                     onUnbindPointer={unbindPointer}
                     className={`flex ${steerDim} items-center justify-center rounded-full border-2 ${
                       pressedMap.steerLeft
-                        ? 'border-cyan-300 bg-sky-500/45 text-white'
-                        : 'border-sky-400/90 bg-slate-950/75 text-white'
+                        ? 'border-cyan-200 text-white'
+                        : 'border-sky-400/90 text-white'
                     }`}
                     label={
                       <svg viewBox="0 0 36 36" fill="none" className="h-7 w-7 sm:h-9 sm:w-9">
@@ -949,8 +1005,8 @@ export const RacingHud = memo(function RacingHud({
                     onUnbindPointer={unbindPointer}
                     className={`flex ${steerDim} items-center justify-center rounded-full border-2 ${
                       pressedMap.steerRight
-                        ? 'border-cyan-300 bg-sky-500/45 text-white'
-                        : 'border-sky-400/90 bg-slate-950/75 text-white'
+                        ? 'border-cyan-200 text-white'
+                        : 'border-sky-400/90 text-white'
                     }`}
                     label={
                       <svg viewBox="0 0 36 36" fill="none" className="h-7 w-7 sm:h-9 sm:w-9">
@@ -988,7 +1044,7 @@ export const RacingHud = memo(function RacingHud({
           {showMobileControls ? (
             <div
               className="pointer-events-auto flex flex-col items-end gap-2 sm:gap-2.5"
-              style={{ opacity: clampedBtnOpacity }}
+              style={{ opacity: clampedBtnOpacity, contain: 'layout style paint' }}
             >
               {/* Mid-Right Row: Optional Manual Gear + Circular NITRO + Circular HANDBRAKE */}
               <div className={`flex items-center ${btnGap}`}>
@@ -1019,8 +1075,8 @@ export const RacingHud = memo(function RacingHud({
                   onUnbindPointer={unbindPointer}
                   className={`flex ${auxDim} items-center justify-center rounded-full border-2 ${
                     pressedMap.nos
-                      ? 'border-cyan-200 bg-cyan-500/50 text-white'
-                      : 'border-sky-400/90 bg-slate-950/75 text-sky-200'
+                      ? 'border-cyan-200 text-white'
+                      : 'border-sky-400/90 text-sky-200'
                   }`}
                   label={<NitroBottleIcon className="h-7 w-7 -rotate-12 sm:h-8 sm:w-8" />}
                 />
@@ -1031,8 +1087,8 @@ export const RacingHud = memo(function RacingHud({
                   onUnbindPointer={unbindPointer}
                   className={`flex ${auxDim} flex-col items-center justify-center rounded-full border-2 ${
                     pressedMap.handbrake
-                      ? 'border-cyan-200 bg-sky-500/45 text-white'
-                      : 'border-sky-400/90 bg-slate-950/75 text-white'
+                      ? 'border-cyan-200 text-white'
+                      : 'border-sky-400/90 text-white'
                   }`}
                   label={
                     <div className="flex flex-col items-center justify-center leading-none">
@@ -1054,8 +1110,8 @@ export const RacingHud = memo(function RacingHud({
                   onUnbindPointer={unbindPointer}
                   className={`flex ${brakeDim} flex-col items-center justify-center rounded-full border-2 ${
                     pressedMap.brake
-                      ? 'border-cyan-200 bg-sky-500/45 text-white'
-                      : 'border-sky-400/90 bg-slate-950/75 text-white'
+                      ? 'border-cyan-200 text-white'
+                      : 'border-sky-400/90 text-white'
                   }`}
                   label={
                     <div className="flex flex-col items-center justify-center leading-none">
@@ -1073,8 +1129,8 @@ export const RacingHud = memo(function RacingHud({
                   onUnbindPointer={unbindPointer}
                   className={`flex ${accelDim} flex-col items-center justify-center rounded-full border-2 ${
                     pressedMap.throttle
-                      ? 'border-cyan-200 bg-sky-500/50 text-white'
-                      : 'border-sky-400/95 bg-slate-950/75 text-white'
+                      ? 'border-cyan-200 text-white'
+                      : 'border-sky-400/95 text-white'
                   }`}
                   label={
                     <div className="flex flex-col items-center justify-center leading-none">

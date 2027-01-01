@@ -55,7 +55,7 @@ export function addXp(profile: PlayerProfile, amount: number): { xp: number; lev
 export function getDefaultProfile(): PlayerProfile {
   const rec = detectRecommendedGraphics();
   return {
-    playerName: `Driver ${Math.floor(100 + Math.random() * 899)}`,
+    playerName: 'MRTECH',
     xp: 0,
     level: 1,
     totalRaces: 0,
@@ -76,7 +76,7 @@ export function getDefaultProfile(): PlayerProfile {
       ...rec.patch,
     },
     audio: { ...DEFAULT_AUDIO_SETTINGS },
-    customization: { ...DEFAULT_CAR_CUSTOMIZATION, paintHex: '#d4af37' },
+    customization: { ...DEFAULT_CAR_CUSTOMIZATION, paintHex: '#e1111e' },
     upgrades: { ...DEFAULT_CAR_UPGRADES },
     wheelMappings: {},
     autoGear: true,

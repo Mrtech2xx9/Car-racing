@@ -70,9 +70,17 @@ const COLOR_GRADING_SHADER = {
       return mix(lo, hi, step(vec3(0.0031308), c));
     }
 
+    vec3 safeHdr(vec3 v) {
+      vec3 o = v;
+      if (!(o.r >= 0.0) || !(o.r <= 64.0)) o.r = 0.0;
+      if (!(o.g >= 0.0) || !(o.g <= 64.0)) o.g = 0.0;
+      if (!(o.b >= 0.0) || !(o.b <= 64.0)) o.b = 0.0;
+      return clamp(o, vec3(0.0), vec3(16.0));
+    }
+
     void main() {
       vec4 texel = texture2D(tDiffuse, vUv);
-      vec3 hdr = max(texel.rgb, vec3(0.0));
+      vec3 hdr = safeHdr(texel.rgb);
 
       // 8-tap smooth speed-based radial motion blur (disabled at <= 55 km/h)
       float speedOver = clamp((uSpeedKmh - 55.0) / 195.0, 0.0, 1.0);
@@ -86,7 +94,7 @@ const COLOR_GRADING_SHADER = {
         for (int i = 0; i < 8; i++) {
           float t = float(i) / 7.0;
           vec2 sampleUv = clamp(vUv - stepUv * t, 0.001, 0.999);
-          accum += max(texture2D(tDiffuse, sampleUv).rgb, vec3(0.0));
+          accum += safeHdr(texture2D(tDiffuse, sampleUv).rgb);
         }
         hdr = mix(hdr, accum * 0.125, 0.54 * edgeMask);
       }
@@ -94,10 +102,10 @@ const COLOR_GRADING_SHADER = {
       // Subtle screen-space crevice / cavity AO enhancement for crisp asphalt & chassis contact shading
       if (uAoStrength > 0.01) {
         vec2 off = uTexelSize * 2.2;
-        vec3 n1 = texture2D(tDiffuse, clamp(vUv + vec2(off.x, 0.0), 0.001, 0.999)).rgb;
-        vec3 n2 = texture2D(tDiffuse, clamp(vUv - vec2(off.x, 0.0), 0.001, 0.999)).rgb;
-        vec3 n3 = texture2D(tDiffuse, clamp(vUv + vec2(0.0, off.y), 0.001, 0.999)).rgb;
-        vec3 n4 = texture2D(tDiffuse, clamp(vUv - vec2(0.0, off.y), 0.001, 0.999)).rgb;
+        vec3 n1 = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(off.x, 0.0), 0.001, 0.999)).rgb);
+        vec3 n2 = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(off.x, 0.0), 0.001, 0.999)).rgb);
+        vec3 n3 = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(0.0, off.y), 0.001, 0.999)).rgb);
+        vec3 n4 = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(0.0, off.y), 0.001, 0.999)).rgb);
         float lC = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
         float lAvg = dot((n1 + n2 + n3 + n4) * 0.25, vec3(0.2126, 0.7152, 0.0722));
         float cavity = clamp((lAvg - lC) * 1.4, 0.0, 0.28);
@@ -110,9 +118,9 @@ const COLOR_GRADING_SHADER = {
       col = acesFilm(col);
 
       // 3-way cinema color balance (Shadows / Midtones / Highlights)
-      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      float shadowWeight = pow(1.0 - luma, 2.0);
-      float highlightWeight = pow(luma, 1.6);
+      float luma = clamp(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+      float shadowWeight = pow(max(0.0, 1.0 - luma), 2.0);
+      float highlightWeight = pow(max(0.0, luma), 1.6);
       col *= mix(vec3(1.0), uShadowTint, shadowWeight * 0.75);
       col *= mix(vec3(1.0), uHighlightTint, highlightWeight * 0.75);
       col = pow(max(col, vec3(0.0001)), 1.0 / max(uMidtoneGamma, vec3(0.25)));
@@ -358,6 +366,8 @@ export class PostFxPipeline {
   private motionBlurEnabled = true;
   private isSoftwareGl: boolean;
 
+  private isMobileGpu: boolean;
+
   constructor(
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
@@ -368,12 +378,15 @@ export class PostFxPipeline {
   ) {
     this.renderer = renderer;
     this.isSoftwareGl = isSoftwareGl;
+    this.isMobileGpu =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(pointer: coarse)').matches);
 
     const w = Math.max(1, width);
     const h = Math.max(1, height);
 
     this.renderTarget = new THREE.WebGLRenderTarget(w, h, {
-      type: THREE.HalfFloatType,
+      type: this.isMobileGpu ? THREE.UnsignedByteType : THREE.HalfFloatType,
       samples: 0,
     });
     this.composer = new EffectComposer(renderer, this.renderTarget);
@@ -527,6 +540,7 @@ export class PostFxPipeline {
   public render(scene: THREE.Scene, camera: THREE.Camera): void {
     const useDirect =
       this.isSoftwareGl ||
+      this.isMobileGpu ||
       (this.quality === 'low' &&
         !this.bloomPass.enabled &&
         !this.fxaaPass.enabled &&

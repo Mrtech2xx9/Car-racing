@@ -155,39 +155,19 @@ export class EnvironmentalVfxSystem {
     this.glassMesh.frustumCulled = false;
     this.group.add(this.glassMesh);
 
-    // 4. Engine damage flames (additive HDR orange-gold flickering tongues)
-    const flameGeo = this.trackGeo(new THREE.IcosahedronGeometry(0.26, 0));
-    const flameMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.82,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      })
-    );
+    // 4. Engine damage flames & embers permanently disabled to prevent unwanted car fires
+    const flameGeo = this.trackGeo(new THREE.IcosahedronGeometry(0.01, 0));
+    const flameMat = this.trackMat(new THREE.MeshBasicMaterial({ visible: false }));
     this.flameMesh = new THREE.InstancedMesh(flameGeo, flameMat, MAX_FLAMES);
-    this.flameMesh.frustumCulled = false;
-    this.group.add(this.flameMesh);
+    this.flameMesh.visible = false;
 
-    // 5. Rising glowing embers from damaged engine
-    const emberGeo = this.trackGeo(new THREE.OctahedronGeometry(0.042, 0));
-    const emberMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: new THREE.Color(3.2, 1.25, 0.25),
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      })
-    );
+    const emberGeo = this.trackGeo(new THREE.OctahedronGeometry(0.01, 0));
+    const emberMat = this.trackMat(new THREE.MeshBasicMaterial({ visible: false }));
     this.emberMesh = new THREE.InstancedMesh(emberGeo, emberMat, MAX_EMBERS);
-    this.emberMesh.frustumCulled = false;
-    this.group.add(this.emberMesh);
+    this.emberMesh.visible = false;
 
-    // Dynamic orange fire light beneath burning hood
-    this.fireLight = new THREE.PointLight(0xff7a22, 0, 14, 1.8);
-    this.group.add(this.fireLight);
+    // Fire light kept detached and permanently zeroed (no burning hood glow)
+    this.fireLight = new THREE.PointLight(0xff7a22, 0, 1, 2);
 
     // 6. Biome-aware fluttering falling leaves
     const leafGeo = this.trackGeo(new THREE.PlaneGeometry(0.28, 0.16));
@@ -398,69 +378,20 @@ export class EnvironmentalVfxSystem {
     if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
   }
 
-  /** Emits flickering engine hood flames, glowing embers & updates dynamic orange PointLight. */
+  /** Engine fire permanently disabled so player and AI cars never catch fire or explode. */
   public updateEngineFire(
-    dt: number,
-    active: boolean,
-    severity: number,
-    hx: number,
-    hy: number,
-    hz: number,
-    vx: number,
-    vz: number
+    _dt: number,
+    _active: boolean,
+    _severity: number,
+    _hx: number,
+    _hy: number,
+    _hz: number,
+    _vx: number,
+    _vz: number
   ): void {
-    if (!active || severity <= 0.02) {
-      this.fireLight.intensity *= Math.max(0, 1 - dt * 8);
-      return;
-    }
-
-    this.fireLight.position.set(hx, hy + 0.45, hz);
-    const flicker = 0.78 + Math.sin(this.elapsed * 32) * 0.14 + Math.cos(this.elapsed * 47) * 0.1;
-    this.fireLight.intensity = (this.isSoftwareGl ? 0 : 12 * severity * flicker);
-
-    this.fireEmitAcc += (14 + severity * 26) * this.qualityScale * dt;
-    const nf = Math.floor(this.fireEmitAcc);
-    if (nf > 0) {
-      this.fireEmitAcc -= nf;
-      for (let i = 0; i < nf; i++) {
-        const idx = this.flames.cursor;
-        this.flames.cursor = (idx + 1) % MAX_FLAMES;
-        this.flames.px[idx] = hx + (Math.random() - 0.5) * 0.55;
-        this.flames.py[idx] = hy + Math.random() * 0.18;
-        this.flames.pz[idx] = hz + (Math.random() - 0.5) * 0.55;
-        this.flames.vx[idx] = vx * 0.45 + (Math.random() - 0.5) * 0.8;
-        this.flames.vy[idx] = 1.8 + Math.random() * 2.1;
-        this.flames.vz[idx] = vz * 0.45 + (Math.random() - 0.5) * 0.8;
-        this.flames.life[idx] = 0.001;
-        this.flames.maxLife[idx] = 0.24 + Math.random() * 0.2;
-        this.flames.size[idx] = 0.6 + severity * 0.65;
-        // Hot yellow-white core transitioning to deep orange-red
-        _col.setRGB(3.1, 1.3 + Math.random() * 1.4, 0.22);
-        this.flameMesh.setColorAt(idx, _col);
-      }
-      this.flamesActive = true;
-      if (this.flameMesh.instanceColor) this.flameMesh.instanceColor.needsUpdate = true;
-    }
-
-    this.emberEmitAcc += (8 + severity * 18) * this.qualityScale * dt;
-    const ne = Math.floor(this.emberEmitAcc);
-    if (ne > 0) {
-      this.emberEmitAcc -= ne;
-      for (let i = 0; i < ne; i++) {
-        const idx = this.embers.cursor;
-        this.embers.cursor = (idx + 1) % MAX_EMBERS;
-        this.embers.px[idx] = hx + (Math.random() - 0.5) * 0.6;
-        this.embers.py[idx] = hy + 0.15;
-        this.embers.pz[idx] = hz + (Math.random() - 0.5) * 0.6;
-        this.embers.vx[idx] = vx * 0.35 + (Math.random() - 0.5) * 2.2;
-        this.embers.vy[idx] = 2.6 + Math.random() * 3.2;
-        this.embers.vz[idx] = vz * 0.35 + (Math.random() - 0.5) * 2.2;
-        this.embers.life[idx] = 0.001;
-        this.embers.maxLife[idx] = 0.65 + Math.random() * 0.7;
-        this.embers.size[idx] = 0.75 + Math.random() * 0.85;
-      }
-      this.embersActive = true;
-    }
+    this.fireLight.intensity = 0;
+    this.flamesActive = false;
+    this.embersActive = false;
   }
 
   public update(
