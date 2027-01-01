@@ -1,0 +1,983 @@
+export type BiomeId = 'grandprix' | 'alpine' | 'coastal' | 'desert' | 'metro' | 'forest';
+
+export type TrackCategoryId =
+  | 'professional_gp'
+  | 'mountain_roads'
+  | 'dense_forest'
+  | 'countryside'
+  | 'coastal_roads'
+  | 'desert_racing'
+  | 'modern_city'
+  | 'highway_racing'
+  | 'offroad_rally'
+  | 'extreme_racing';
+
+export interface TrackCategoryMeta {
+  id: TrackCategoryId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  defaultBiome: BiomeId;
+  accentHex: string;
+}
+
+export const TRACK_CATEGORIES: TrackCategoryMeta[] = [
+  {
+    id: 'professional_gp',
+    label: 'Professional Grand Prix',
+    shortLabel: 'Grand Prix',
+    description: 'Wide FIA-style circuits with sweeping corners and fast straights',
+    defaultBiome: 'grandprix',
+    accentHex: '#ef4444',
+  },
+  {
+    id: 'mountain_roads',
+    label: 'Mountain Roads',
+    shortLabel: 'Mountain',
+    description: 'High-altitude passes with steep climbs and switchback hairpins',
+    defaultBiome: 'alpine',
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'dense_forest',
+    label: 'Dense Forest',
+    shortLabel: 'Forest',
+    description: 'Flowing shaded woodland ribbons with rapid S-curves',
+    defaultBiome: 'forest',
+    accentHex: '#22c55e',
+  },
+  {
+    id: 'countryside',
+    label: 'Countryside',
+    shortLabel: 'Countryside',
+    description: 'Rolling farmland lanes, gentle crests, and scenic village loops',
+    defaultBiome: 'grandprix',
+    accentHex: '#84cc16',
+  },
+  {
+    id: 'coastal_roads',
+    label: 'Coastal Roads',
+    shortLabel: 'Coastal',
+    description: 'Breezy cliffside arcs and long oceanfront sweepers',
+    defaultBiome: 'coastal',
+    accentHex: '#0ea5e9',
+  },
+  {
+    id: 'desert_racing',
+    label: 'Desert Racing',
+    shortLabel: 'Desert',
+    description: 'Wide high-speed canyon and dune-mesa endurance loops',
+    defaultBiome: 'desert',
+    accentHex: '#f59e0b',
+  },
+  {
+    id: 'modern_city',
+    label: 'Modern City',
+    shortLabel: 'Modern City',
+    description: 'Tight urban street grids with crisp 90° corners and neon boulevards',
+    defaultBiome: 'metro',
+    accentHex: '#eab308',
+  },
+  {
+    id: 'highway_racing',
+    label: 'Highway Racing',
+    shortLabel: 'Highway',
+    description: 'Ultra-fast wide expressway loops built for top-speed drafting',
+    defaultBiome: 'metro',
+    accentHex: '#a855f7',
+  },
+  {
+    id: 'offroad_rally',
+    label: 'Off-road Rally',
+    shortLabel: 'Off-road Rally',
+    description: 'Narrow low-grip technical stages with relentless twists and crests',
+    defaultBiome: 'forest',
+    accentHex: '#f97316',
+  },
+  {
+    id: 'extreme_racing',
+    label: 'Extreme Racing',
+    shortLabel: 'Extreme',
+    description: 'Dramatic elevation drops, corkscrew bends, and master-grade hairpins',
+    defaultBiome: 'alpine',
+    accentHex: '#f43f5e',
+  },
+];
+
+export type Difficulty = 'Club' | 'Pro' | 'Master';
+
+export type GameMode =
+  | 'free_drive'
+  | 'street_racing'
+  | 'highway_racing'
+  | 'drift_challenge'
+  | 'time_trial'
+  | 'parking_challenge'
+  | 'career';
+
+export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
+export type TrafficDensity = 'off' | 'low' | 'medium' | 'high';
+export type SpoilerStyle = 'none' | 'gt_wing' | 'ducktail';
+export type BodyKitStyle = 'stock' | 'street' | 'widebody';
+export type WheelStyle = 'stock' | 'sport' | 'deep_dish';
+
+export interface GraphicsSettings {
+  quality: GraphicsQuality;
+  fpsTarget: 30 | 60;
+  shadows: boolean;
+  reflections: boolean;
+  textureQuality: 'low' | 'medium' | 'high';
+  motionBlur: boolean;
+  antiAliasing: boolean;
+  trafficDensity: TrafficDensity;
+  chaseDistance: number; // 5.5 .. 13
+  showMobileControls: boolean;
+  // Extended settings
+  speedUnit: 'kmh' | 'mph';
+  cameraSensitivity: number; // 0.5 .. 2.0
+  steeringSensitivity: number; // 0.5 .. 2.0
+  steeringMode: 'buttons' | 'tilt';
+  buttonSize: 'sm' | 'md' | 'lg';
+  buttonPosition: 'standard' | 'wide' | 'compact';
+  buttonOpacity?: number; // 0.35 .. 1.0
+  aiDifficulty: 'easy' | 'medium' | 'hard';
+  fov: number; // 52 .. 82
+  bloomEnabled: boolean;
+  volumetricLighting: boolean;
+  ambientOcclusion: boolean;
+  smokeQuality: 'off' | 'low' | 'medium' | 'high';
+  cameraShake: boolean;
+}
+
+export interface AudioSettings {
+  masterVolume: number; // 0..1
+  engineVolume: number; // 0..1
+  musicVolume: number; // 0..1
+  sfxVolume: number; // 0..1
+  ambienceVolume: number; // 0..1
+  muted: boolean;
+}
+
+export interface RaceResultSummary {
+  won: boolean;
+  position: number;
+  totalRacers: number;
+  completionTimeMs: number;
+  bestLapMs: number | null;
+  distanceM: number;
+  maxSpeedKmh: number;
+  driftScore: number;
+  rewardCredits: number;
+  xpEarned: number;
+  modeTitle: string;
+  mapName: string;
+}
+
+export const CAR_CATEGORIES = [
+  'All',
+  'Sports Cars',
+  'Supercars',
+  'Hypercars',
+  'SUVs',
+  'Sedans',
+  'Muscle Cars',
+  'Off-road Cars',
+  'Custom Cars',
+  'Imported GLB Cars',
+] as const;
+
+export interface CarCustomization {
+  paintHex: string;
+  spoiler: SpoilerStyle;
+  bodyKit: BodyKitStyle;
+  wheelStyle: WheelStyle;
+  rimColor: string;
+}
+
+export interface CarUpgrades {
+  engine: number; // 1..5
+  brakes: number; // 1..5
+  suspension: number; // 1..5
+  tires: number; // 1..5
+}
+
+export interface WheelMapping {
+  fl: string;
+  fr: string;
+  rl: string;
+  rr: string;
+}
+
+export interface CareerEvent {
+  id: string;
+  title: string;
+  mode: GameMode;
+  trackId: string;
+  description: string;
+  rewardCredits: number;
+  targetText: string;
+  targetValue: number;
+  laps: number;
+  aiCount: number;
+}
+
+export interface Vec3Point {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type TrackPoint = Vec3Point;
+
+export type WeatherPresetId =
+  | 'clear'
+  | 'sunset'
+  | 'overcast'
+  | 'light_rain'
+  | 'rain'
+  | 'storm'
+  | 'fog'
+  | 'snow'
+  | 'night';
+
+export interface WeatherSettings {
+  preset: WeatherPresetId;
+  timeOfDay: number; // 0..24 hours
+  rain: number; // 0..1
+  snow: number; // 0..1
+  fog: number; // 0..1
+  windSpeed: number; // km/h 0..100
+  windAngle: number; // degrees 0..360
+  trackTemp: number; // Celsius -10..55
+  cloudCover: number; // 0..1
+}
+
+export interface TrackDefinition {
+  id: string;
+  name: string;
+  country: string;
+  biome: BiomeId;
+  category?: TrackCategoryId;
+  difficulty: Difficulty;
+  lengthKm: number;
+  turns: number;
+  elevationDelta: number;
+  roadWidth: number;
+  defaultLaps: number;
+  baseGrip: number;
+  recommendedWeather: WeatherPresetId;
+  source: 'builtin' | 'imported';
+  sourceLabel?: string;
+  externalId?: string;
+  modelUrl?: string;
+  modelFormat?: 'glb' | 'gltf' | 'obj' | 'stl';
+  modelScale?: number;
+  closed: boolean;
+  points: Vec3Point[];
+  svgPath: string;
+}
+
+export interface PhysicsAssists {
+  abs: boolean;
+  tcs: boolean;
+  autoGear: boolean;
+  aiOpponents: number;
+  laps: number;
+}
+
+export type CameraMode = 'cockpit' | 'chase' | 'front' | 'side' | 'rear' | 'close' | 'hood' | 'orbit';
+
+export interface CarControls {
+  throttle: number; // 0..1
+  brake: number; // 0..1
+  reverse: boolean;
+  steer: number; // -1 (right) .. 1 (left)
+  handbrake: boolean;
+  nos: boolean;
+  horn: boolean;
+  shiftUp: boolean;
+  shiftDown: boolean;
+  reset: boolean;
+}
+
+export type SurfaceType = 'asphalt' | 'kerb' | 'offroad' | 'water' | 'snow';
+
+export interface CarTelemetry {
+  speedKmh: number;
+  rpm: number;
+  maxRpm: number;
+  gear: number; // -1 = R, 0 = N, 1..6
+  throttle: number;
+  brake: number;
+  steerAngle: number;
+  slipRatio: number;
+  lateralG: number;
+  longitudinalG: number;
+  surface: SurfaceType;
+  gripFactor: number;
+  aquaplaning: boolean;
+  absActive: boolean;
+  tcsActive: boolean;
+  lap: number;
+  totalLaps: number;
+  lapTimeMs: number;
+  bestLapMs: number | null;
+  totalTimeMs: number;
+  wrongWay: boolean;
+  position: number;
+  totalRacers: number;
+  raceFinished: boolean;
+  distanceAlongLap: number;
+  // Simulator telemetry
+  fuel: number; // 0..100
+  engineTemp: number; // 75..130 C
+  damage: number; // 0..100
+  engineHealth: number; // 0..100
+  tireHealth: number; // 0..100
+  nos: number; // 0..100
+  nosActive: boolean;
+  driftScore: number;
+  driftCombo: number;
+  isDrifting: boolean;
+  hornActive: boolean;
+  fps: number;
+  mode: GameMode;
+  modeTimerSec: number;
+  modeScore: number;
+  modeTarget: number;
+  modeComplete: boolean;
+  zoneAlert: string | null;
+  parkingAligned: boolean;
+  parkingPct: number;
+  headlightsOn: boolean;
+  impactFlash: number; // 0..1
+}
+
+export interface RemoteRacerState {
+  id: string;
+  name: string;
+  color: string;
+  isAi?: boolean;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  speedKmh: number;
+  steerAngle: number;
+  braking: boolean;
+  lap: number;
+  progress: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+  bestLapMs: number | null;
+  lastUpdate: number;
+}
+
+export interface RoomMember {
+  id: string;
+  name: string;
+  color: string;
+  isHost: boolean;
+  ready: boolean;
+  finished: boolean;
+  finishTimeMs: number | null;
+  lap: number;
+  progress: number;
+}
+
+export interface MultiplayerRoomState {
+  roomId: string;
+  roomName?: string;
+  hostId: string;
+  trackId: string;
+  trackName?: string;
+  customTrack?: TrackDefinition | null;
+  weather: WeatherSettings;
+  laps: number;
+  status: 'lobby' | 'countdown' | 'racing' | 'finished';
+  countdownValue: number;
+  raceStartTime: number | null;
+  members: RoomMember[];
+}
+
+export interface PublicRoomSummary {
+  roomId: string;
+  roomName: string;
+  hostName: string;
+  trackId: string;
+  trackName: string;
+  status: 'lobby' | 'countdown' | 'racing' | 'finished';
+  players: number;
+  maxPlayers: number;
+  laps: number;
+  weatherPreset: string;
+}
+
+export type ActiveTab =
+  | 'drive'
+  | 'modes'
+  | 'tracks'
+  | 'track-import'
+  | 'cars'
+  | 'collection'
+  | 'prerace'
+  | 'daily'
+  | 'profile'
+  | 'weather'
+  | 'multiplayer'
+  | 'settings'
+  | 'admin';
+
+export interface CarModelSpec {
+  id: string;
+  name: string;
+  category: string;
+  sourceLabel: string;
+  url?: string;
+  format: 'builtin' | 'glb' | 'gltf' | 'obj' | 'stl';
+  yawOffsetDeg: number;
+  scale: number;
+  needsDraco?: boolean;
+  defaultColor?: string;
+  topSpeed?: number; // 1..10
+  acceleration?: number; // 1..10
+  handling?: number; // 1..10
+  braking?: number; // 1..10
+  weightKg?: number;
+  powerHp?: number;
+  published?: boolean;
+  localIdb?: boolean;
+  fileSize?: number;
+  wheelMapping?: WheelMapping;
+}
+
+export interface ServerMapItem {
+  id: string;
+  name: string;
+  biome: BiomeId;
+  format: 'glb' | 'gltf' | 'obj' | 'stl';
+  fileName: string;
+  fileSize: number;
+  modelScale: number;
+  published: boolean;
+  sourceLabel: string;
+  createdAt: number;
+  url: string;
+}
+
+export interface ServerCarItem {
+  id: string;
+  name: string;
+  category: string;
+  format: 'glb' | 'gltf' | 'obj' | 'stl';
+  fileName: string;
+  fileSize: number;
+  defaultColor: string;
+  yawOffsetDeg: number;
+  scale: number;
+  topSpeed: number;
+  acceleration: number;
+  handling: number;
+  published: boolean;
+  sourceLabel: string;
+  createdAt: number;
+  url: string;
+}
+
+export interface GameSettings {
+  title: string;
+  subtitle: string;
+  defaultWeatherPreset: WeatherPresetId;
+  defaultLaps: number;
+  defaultAiOpponents: number;
+  allowWeatherChange: boolean;
+  allowMultiplayer: boolean;
+  builtinTracksEnabled: boolean;
+  disabledBuiltinBiomes: BiomeId[];
+  allowDamage: boolean;
+  allowTraffic: boolean;
+  allowCarCustomization: boolean;
+  maxPlayersPerRoom: number;
+  announcement: string;
+}
+
+export type EnvPropKind = 'tree' | 'house' | 'shop' | 'banner';
+
+export interface ServerPropItem {
+  id: string;
+  kind: EnvPropKind;
+  name: string;
+  format: 'glb' | 'gltf' | 'obj' | 'stl';
+  fileName: string;
+  fileSize: number;
+  scale: number;
+  yawOffsetDeg: number;
+  published: boolean;
+  sourceLabel: string;
+  createdAt: number;
+  url: string;
+}
+
+export interface CatalogResponse {
+  cars: ServerCarItem[];
+  maps: ServerMapItem[];
+  props?: ServerPropItem[];
+  settings: GameSettings;
+  activeRooms?: number;
+  activePlayers?: number;
+}
+
+export const DEFAULT_GAME_SETTINGS: GameSettings = {
+  title: 'Ultimate Real Drive Racing',
+  subtitle: '3D Open World Motorsport Simulator',
+  defaultWeatherPreset: 'clear',
+  defaultLaps: 3,
+  defaultAiOpponents: 3,
+  allowWeatherChange: true,
+  allowMultiplayer: true,
+  builtinTracksEnabled: true,
+  disabledBuiltinBiomes: [],
+  allowDamage: true,
+  allowTraffic: true,
+  allowCarCustomization: true,
+  maxPlayersPerRoom: 8,
+  announcement: '',
+};
+
+export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
+  quality: 'high',
+  fpsTarget: 60,
+  shadows: true,
+  reflections: true,
+  textureQuality: 'high',
+  motionBlur: true,
+  antiAliasing: true,
+  trafficDensity: 'medium',
+  chaseDistance: 8.6,
+  showMobileControls: false,
+  speedUnit: 'kmh',
+  cameraSensitivity: 1.0,
+  steeringSensitivity: 1.0,
+  steeringMode: 'buttons',
+  buttonSize: 'md',
+  buttonPosition: 'standard',
+  buttonOpacity: 0.92,
+  aiDifficulty: 'medium',
+  fov: 58,
+  bloomEnabled: true,
+  volumetricLighting: true,
+  ambientOcclusion: true,
+  smokeQuality: 'high',
+  cameraShake: true,
+};
+
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  masterVolume: 0.35,
+  engineVolume: 0.9,
+  musicVolume: 0.3,
+  sfxVolume: 1.0,
+  ambienceVolume: 0.75,
+  muted: false,
+};
+
+export const DEFAULT_CAR_CUSTOMIZATION: CarCustomization = {
+  paintHex: '#e11d2a',
+  spoiler: 'stock' as unknown as SpoilerStyle, // normalized below
+  bodyKit: 'stock',
+  wheelStyle: 'stock',
+  rimColor: '#cbd5e1',
+};
+DEFAULT_CAR_CUSTOMIZATION.spoiler = 'gt_wing';
+
+export const DEFAULT_CAR_UPGRADES: CarUpgrades = {
+  engine: 1,
+  brakes: 1,
+  suspension: 1,
+  tires: 1,
+};
+
+export const BUILTIN_GT_CAR: CarModelSpec = {
+  id: 'builtin-gt3',
+  name: 'Apex GT3',
+  category: 'GT3 Class',
+  sourceLabel: 'Built-in GT3 chassis',
+  format: 'builtin',
+  yawOffsetDeg: 0,
+  scale: 1,
+  defaultColor: '#e11d2a',
+  topSpeed: 8,
+  acceleration: 8,
+  handling: 8,
+};
+
+export const GAME_MODES: Array<{
+  id: GameMode;
+  title: string;
+  tagline: string;
+  usesOpenWorld: boolean;
+}> = [
+  {
+    id: 'street_racing',
+    title: 'Circuit Racing',
+    tagline: 'High-intensity circuit races against rival AI racers across 100 unique tracks.',
+    usesOpenWorld: false,
+  },
+  {
+    id: 'highway_racing',
+    title: 'Highway Sprint',
+    tagline: 'Top-speed drafting battles across all 10 expressway racing circuits.',
+    usesOpenWorld: false,
+  },
+  {
+    id: 'drift_challenge',
+    title: 'Drift Challenge',
+    tagline: 'Chain high-angle drifts within 90 seconds to smash your target drift score.',
+    usesOpenWorld: false,
+  },
+  {
+    id: 'time_trial',
+    title: 'Time Trial',
+    tagline: 'Pure solo lap attack — push tire grip to the limit for the fastest lap time.',
+    usesOpenWorld: false,
+  },
+  {
+    id: 'career',
+    title: 'Career Mode',
+    tagline: 'Win championship events across all 10 track categories to earn credits & upgrades.',
+    usesOpenWorld: false,
+  },
+];
+
+export const CAREER_EVENTS: CareerEvent[] = [
+  {
+    id: 'career-01',
+    title: 'Wangan Expressway Cup',
+    mode: 'street_racing',
+    trackId: 'highway-01',
+    description: 'Draft and overtake 3 AI rivals across 2 high-speed highway laps.',
+    rewardCredits: 1800,
+    targetText: '2 Laps · 3 Rivals',
+    targetValue: 2,
+    laps: 2,
+    aiCount: 3,
+  },
+  {
+    id: 'career-02',
+    title: 'Grand Prix Rookie Cup',
+    mode: 'street_racing',
+    trackId: 'grandprix-01',
+    description: 'Beat 3 AI rivals over 2 laps on our flagship Grand Prix circuit.',
+    rewardCredits: 2500,
+    targetText: '2 Laps · Finish Race',
+    targetValue: 2,
+    laps: 2,
+    aiCount: 3,
+  },
+  {
+    id: 'career-03',
+    title: 'Gravel Stage Showdown',
+    mode: 'street_racing',
+    trackId: 'rally-01',
+    description: 'Master low-grip off-road rally corners against 3 rival drivers.',
+    rewardCredits: 3200,
+    targetText: '2 Laps · Rally Stage',
+    targetValue: 2,
+    laps: 2,
+    aiCount: 3,
+  },
+  {
+    id: 'career-04',
+    title: 'Harbor Drift Showdown',
+    mode: 'drift_challenge',
+    trackId: 'coastal-01',
+    description: 'Score 3,000 drift points in 90 seconds using handbrake & throttle control.',
+    rewardCredits: 4000,
+    targetText: '3,000 drift pts',
+    targetValue: 3000,
+    laps: 3,
+    aiCount: 0,
+  },
+  {
+    id: 'career-05',
+    title: 'Alpine Time Attack',
+    mode: 'time_trial',
+    trackId: 'alpine-01',
+    description: 'Complete a clean flying lap along the mountain switchbacks.',
+    rewardCredits: 5000,
+    targetText: '1 Clean Lap',
+    targetValue: 1,
+    laps: 1,
+    aiCount: 0,
+  },
+  {
+    id: 'career-06',
+    title: 'Extreme Apex Championship',
+    mode: 'street_racing',
+    trackId: 'extreme-01',
+    description: 'Take on 5 elite AI racers across 3 laps of dramatic elevation drops.',
+    rewardCredits: 8500,
+    targetText: '3 Laps · 5 Rivals',
+    targetValue: 3,
+    laps: 3,
+    aiCount: 5,
+  },
+];
+
+export const WEATHER_PRESETS: Record<
+  WeatherPresetId,
+  { label: string; summary: string; settings: WeatherSettings }
+> = {
+  clear: {
+    label: 'Clear Day',
+    summary: 'Warm dry tarmac · Peak grip',
+    settings: {
+      preset: 'clear',
+      timeOfDay: 11.8,
+      rain: 0,
+      snow: 0,
+      fog: 0.05,
+      windSpeed: 10,
+      windAngle: 45,
+      trackTemp: 32,
+      cloudCover: 0.34,
+    },
+  },
+  sunset: {
+    label: 'Golden Sunset',
+    summary: 'Low glare · Cooling asphalt',
+    settings: {
+      preset: 'sunset',
+      timeOfDay: 18.2,
+      rain: 0,
+      snow: 0,
+      fog: 0.2,
+      windSpeed: 16,
+      windAngle: 240,
+      trackTemp: 24,
+      cloudCover: 0.35,
+    },
+  },
+  overcast: {
+    label: 'Overcast',
+    summary: 'Flat light · Balanced traction',
+    settings: {
+      preset: 'overcast',
+      timeOfDay: 11.0,
+      rain: 0,
+      snow: 0,
+      fog: 0.28,
+      windSpeed: 22,
+      windAngle: 120,
+      trackTemp: 20,
+      cloudCover: 0.78,
+    },
+  },
+  light_rain: {
+    label: 'Light Rain',
+    summary: 'Damp asphalt · Mild water spray',
+    settings: {
+      preset: 'light_rain',
+      timeOfDay: 14.5,
+      rain: 0.32,
+      snow: 0,
+      fog: 0.25,
+      windSpeed: 18,
+      windAngle: 170,
+      trackTemp: 18,
+      cloudCover: 0.72,
+    },
+  },
+  rain: {
+    label: 'Heavy Rain',
+    summary: 'Wet surface · Standing water spray',
+    settings: {
+      preset: 'rain',
+      timeOfDay: 15.0,
+      rain: 0.72,
+      snow: 0,
+      fog: 0.42,
+      windSpeed: 32,
+      windAngle: 210,
+      trackTemp: 15,
+      cloudCover: 0.9,
+    },
+  },
+  storm: {
+    label: 'Thunderstorm',
+    summary: 'Aquaplaning risk · Strong crosswinds',
+    settings: {
+      preset: 'storm',
+      timeOfDay: 19.8,
+      rain: 1.0,
+      snow: 0,
+      fog: 0.58,
+      windSpeed: 68,
+      windAngle: 290,
+      trackTemp: 11,
+      cloudCover: 1.0,
+    },
+  },
+  fog: {
+    label: 'Dense Fog',
+    summary: 'Short sightlines · Cool damp road',
+    settings: {
+      preset: 'fog',
+      timeOfDay: 7.5,
+      rain: 0.12,
+      snow: 0,
+      fog: 0.85,
+      windSpeed: 8,
+      windAngle: 90,
+      trackTemp: 13,
+      cloudCover: 0.88,
+    },
+  },
+  snow: {
+    label: 'Alpine Snow',
+    summary: 'Low-friction surface · Drifting hazards',
+    settings: {
+      preset: 'snow',
+      timeOfDay: 12.2,
+      rain: 0,
+      snow: 0.85,
+      fog: 0.45,
+      windSpeed: 30,
+      windAngle: 180,
+      trackTemp: -2,
+      cloudCover: 0.92,
+    },
+  },
+  night: {
+    label: 'Night Race',
+    summary: 'Floodlights & headlights · Cold tarmac',
+    settings: {
+      preset: 'night',
+      timeOfDay: 22.8,
+      rain: 0.1,
+      snow: 0,
+      fog: 0.16,
+      windSpeed: 12,
+      windAngle: 60,
+      trackTemp: 16,
+      cloudCover: 0.25,
+    },
+  },
+};
+
+export const BIOME_META: Record<
+  BiomeId,
+  {
+    label: string;
+    groundHex: string;
+    secondaryHex: string;
+    roadBase: string;
+    roadHex: string;
+    skyDay: string;
+    treeColor: string;
+    rockColor: string;
+    waterColor?: string;
+    kerbA: string;
+    kerbB: string;
+    accentHex: string;
+    defaultWeather: WeatherPresetId;
+  }
+> = {
+  grandprix: {
+    label: 'Grand Prix',
+    groundHex: '#3f5a36',
+    secondaryHex: '#2e4527',
+    roadBase: '#2a2d34',
+    roadHex: '#2a2d34',
+    skyDay: '#5da3ec',
+    treeColor: '#2e542a',
+    rockColor: '#6b7280',
+    kerbA: '#dc2626',
+    kerbB: '#f4f4f5',
+    accentHex: '#ef4444',
+    defaultWeather: 'clear',
+  },
+  alpine: {
+    label: 'Alpine',
+    groundHex: '#4f6052',
+    secondaryHex: '#6c7c72',
+    roadBase: '#2f333b',
+    roadHex: '#2f333b',
+    skyDay: '#62a7ef',
+    treeColor: '#254233',
+    rockColor: '#737982',
+    kerbA: '#e11d48',
+    kerbB: '#f1f5f9',
+    accentHex: '#38bdf8',
+    defaultWeather: 'fog',
+  },
+  coastal: {
+    label: 'Coastal',
+    groundHex: '#5b6f47',
+    secondaryHex: '#465c36',
+    roadBase: '#2e3138',
+    roadHex: '#2e3138',
+    skyDay: '#56a0ed',
+    treeColor: '#365a2e',
+    rockColor: '#78716c',
+    waterColor: '#1b6ea8',
+    kerbA: '#2563eb',
+    kerbB: '#f8fafc',
+    accentHex: '#0ea5e9',
+    defaultWeather: 'sunset',
+  },
+  desert: {
+    label: 'Desert',
+    groundHex: '#9c7d56',
+    secondaryHex: '#84643f',
+    roadBase: '#2c2927',
+    roadHex: '#2c2927',
+    skyDay: '#8bb8e6',
+    treeColor: '#6b7042',
+    rockColor: '#9c6844',
+    kerbA: '#d97706',
+    kerbB: '#fef3c7',
+    accentHex: '#f59e0b',
+    defaultWeather: 'clear',
+  },
+  metro: {
+    label: 'Metro',
+    groundHex: '#2a2d34',
+    secondaryHex: '#1f2329',
+    roadBase: '#22262e',
+    roadHex: '#22262e',
+    skyDay: '#6388b5',
+    treeColor: '#2d3748',
+    rockColor: '#3a4250',
+    kerbA: '#facc15',
+    kerbB: '#18181b',
+    accentHex: '#eab308',
+    defaultWeather: 'night',
+  },
+  forest: {
+    label: 'Forest',
+    groundHex: '#35502f',
+    secondaryHex: '#253d21',
+    roadBase: '#2a2d34',
+    roadHex: '#2a2d34',
+    skyDay: '#5ca1ea',
+    treeColor: '#1e4222',
+    rockColor: '#5d615c',
+    kerbA: '#ea580c',
+    kerbB: '#f4f4f5',
+    accentHex: '#22c55e',
+    defaultWeather: 'rain',
+  },
+};
+
+export const CAR_PAINT_OPTIONS = [
+  { name: 'Corsa Red', hex: '#e11d2a' },
+  { name: 'Cobalt Blue', hex: '#2563eb' },
+  { name: 'Pearl White', hex: '#f4f4f5' },
+  { name: 'Gunmetal', hex: '#52525b' },
+  { name: 'Racing Green', hex: '#15803d' },
+  { name: 'Amber Gold', hex: '#eab308' },
+  { name: 'Tangerine', hex: '#f97316' },
+  { name: 'Obsidian', hex: '#18181b' },
+];

@@ -1,0 +1,6 @@
+{
+  "name": "Apex Circuit",
+  "description": "3D motorsport racing game with 120+ circuits, external road import from GeoJSON/GPX/KML/SVG URLs, dynamic weather physics, and real-time multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
