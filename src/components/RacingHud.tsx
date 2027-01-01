@@ -229,6 +229,18 @@ function HandbrakeCircleIcon({ className = 'h-6 w-6' }: { className?: string }) 
   );
 }
 
+const CAMERA_LABELS: Record<CameraMode, string> = {
+  chase: 'Chase',
+  close: 'Close',
+  far: 'Far',
+  hood: 'Hood',
+  cockpit: 'Cockpit',
+  front: 'Front',
+  side: 'Side',
+  rear: 'Rear',
+  orbit: 'Orbit',
+};
+
 export const RacingHud = memo(function RacingHud({
   track,
   weather,
@@ -757,10 +769,10 @@ export const RacingHud = memo(function RacingHud({
               <button
                 onClick={onCycleCamera}
                 title="Switch Camera (C)"
-                className="hud-glass-blue flex h-7 items-center gap-1 rounded-md px-1.5 text-[10px] font-medium capitalize text-sky-200 sm:px-2"
+                className="hud-glass-blue flex h-7 items-center gap-1 rounded-md px-1.5 text-[10px] font-medium text-sky-200 sm:px-2"
               >
                 <Camera className="h-3 w-3" />
-                <span className="hidden sm:inline">{cameraMode}</span>
+                <span className="hidden sm:inline">{CAMERA_LABELS[cameraMode] ?? cameraMode}</span>
               </button>
               <button
                 onClick={onToggleMute}
@@ -848,10 +860,10 @@ export const RacingHud = memo(function RacingHud({
                 </button>
                 <button
                   onClick={onCycleCamera}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-zinc-900 py-1.5 text-sm font-medium capitalize text-sky-200 hover:bg-zinc-800 sm:py-2"
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-zinc-900 py-1.5 text-sm font-medium text-sky-200 hover:bg-zinc-800 sm:py-2"
                 >
                   <Camera className="h-4 w-4" />
-                  Camera: {cameraMode}
+                  Camera: {CAMERA_LABELS[cameraMode] ?? cameraMode}
                 </button>
                 <button
                   onClick={onOpenSettings}

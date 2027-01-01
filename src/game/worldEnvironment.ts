@@ -67,8 +67,14 @@ export interface WindUniforms {
   uWindStrength: { value: number };
 }
 
-function attachWindSway(mat: THREE.MeshStandardMaterial, wind: WindUniforms, swayScale = 1.0): void {
-  mat.customProgramCacheKey = () => `foliage-wind-${swayScale.toFixed(2)}`;
+function attachWindSway(
+  mat: THREE.MeshStandardMaterial,
+  wind: WindUniforms,
+  swayScale = 1.0,
+  sssStrength = 0.55
+): void {
+  mat.customProgramCacheKey = () =>
+    `foliage-wind-sss-${swayScale.toFixed(2)}-${sssStrength.toFixed(2)}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = wind.uTime;
     shader.uniforms.uWindStrength = wind.uWindStrength;
@@ -90,6 +96,16 @@ function attachWindSway(mat: THREE.MeshStandardMaterial, wind: WindUniforms, swa
         transformed.z += cos(phase * 0.85) * 0.12 * hMask * uWindStrength * ${swayScale.toFixed(2)};
         `
       );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_end>',
+      `#include <lights_fragment_end>
+      #if NUM_DIR_LIGHTS > 0
+        float backLit = pow(clamp(dot(geometryViewDir, -directionalLights[0].direction), 0.0, 1.0), 3.0);
+        reflectedLight.directDiffuse += backLit * diffuseColor.rgb * directionalLights[0].color * ${sssStrength.toFixed(2)};
+      #endif
+      `
+    );
   };
 }
 
@@ -291,7 +307,7 @@ export function buildInstancedForest(
       metalness: 0.0,
     })
   );
-  attachWindSway(leafMat, wind, 1.0);
+  attachWindSway(leafMat, wind, 1.0, 0.55);
 
   const coniferLeafMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -303,7 +319,7 @@ export function buildInstancedForest(
       metalness: 0.0,
     })
   );
-  attachWindSway(coniferLeafMat, wind, 0.85);
+  attachWindSway(coniferLeafMat, wind, 0.85, 0.42);
 
   const palmLeafMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -315,7 +331,7 @@ export function buildInstancedForest(
       metalness: 0.04,
     })
   );
-  attachWindSway(palmLeafMat, wind, 1.35);
+  attachWindSway(palmLeafMat, wind, 1.35, 0.62);
 
   const grassMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -327,7 +343,7 @@ export function buildInstancedForest(
       metalness: 0.0,
     })
   );
-  attachWindSway(grassMat, wind, 0.75);
+  attachWindSway(grassMat, wind, 0.75, 0.45);
 
   const _d = new THREE.Object3D();
   const _c = new THREE.Color();

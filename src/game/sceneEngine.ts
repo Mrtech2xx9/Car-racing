@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
@@ -18,7 +19,13 @@ import {
   computeColorGradingMood,
   PostFxPipeline,
 } from './postFx';
-import { VehiclePhysics, computeAiControls } from './physics';
+import {
+  attachWetRoadShader,
+  createWetRoadUniforms,
+  getWetRoadFallbackTexture,
+  WetRoadUniforms,
+} from './wetRoadShader';
+import { AiRivalState, VehiclePhysics, computeAiControls } from './physics';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import { TrackSampler, buildTrackSampler } from './trackGeometry';
 import { ImportedCarTemplate, TrafficSystem } from './trafficSystem';
@@ -73,10 +80,57 @@ import {
 // Reusable module-scope math objects (zero GC in render loop!)
 const _vecA = new THREE.Vector3();
 const _vecB = new THREE.Vector3();
+const _vecC = new THREE.Vector3();
 const _colorA = new THREE.Color();
 const _colorB = new THREE.Color();
 const _colorC = new THREE.Color();
 const _dummy = new THREE.Object3D();
+
+// Zero-GC 2D/3D ray-AABB slab intersection for chase camera anti-clipping (returns hit t in [0,1] or 2 if miss)
+function intersectCameraRayAabb(
+  ox: number,
+  oz: number,
+  dx: number,
+  dz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number
+): number {
+  let tMin = 0;
+  let tMax = 1;
+  if (Math.abs(dx) < 1e-6) {
+    if (ox < minX || ox > maxX) return 2;
+  } else {
+    const invD = 1 / dx;
+    let t1 = (minX - ox) * invD;
+    let t2 = (maxX - ox) * invD;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return 2;
+  }
+  if (Math.abs(dz) < 1e-6) {
+    if (oz < minZ || oz > maxZ) return 2;
+  } else {
+    const invD = 1 / dz;
+    let t1 = (minZ - oz) * invD;
+    let t2 = (maxZ - oz) * invD;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return 2;
+  }
+  return tMin >= 0 && tMin <= 1 ? tMin : 2;
+}
 
 const AI_COLORS = ['#2563eb', '#f97316', '#16a34a', '#eab308', '#a855f7'];
 const AI_NAMES = ['L. Moreau', 'K. Tanaka', 'M. Rossi', 'E. Lindqvist', 'D. Carter'];
@@ -171,6 +225,7 @@ export class RacingSceneEngine {
   private showcaseCloseUp = false;
   private playerPhysics = new VehiclePhysics();
   private aiRigs: Array<{ rig: CarRig; physics: VehiclePhysics; name: string; color: string; skill: number }> = [];
+  private aiRivalsBuffer: AiRivalState[] = [];
   private remoteRigs = new Map<string, { rig: CarRig; state: RemoteRacerState; rx: number; ry: number; rz: number; ryaw: number; rpitch: number; rroll: number }>();
 
   private rainPoints: THREE.LineSegments | null = null;
@@ -187,12 +242,10 @@ export class RacingSceneEngine {
   private trackOcean: AnimatedWaterSurface | null = null;
   private trackRiver: AnimatedWaterSurface | null = null;
   private trackMountains: { mesh: THREE.Mesh; dispose: () => void } | null = null;
-  private roadShaderUniforms: {
-    uTime: { value: number };
-    uWetness: { value: number };
-    uRain: { value: number };
-    uReflections: { value: number };
-  } | null = null;
+  private roadShaderUniforms: WetRoadUniforms | null = null;
+  private wetReflector: Reflector | null = null;
+  private wetReflectorSize = 0;
+  private invReflectorMat = new THREE.Matrix4();
   private activeRainCount = 1200;
   private activeSnowCount = 900;
   private publishedProps: ServerPropItem[] = [];
@@ -243,6 +296,16 @@ export class RacingSceneEngine {
   private camLook = new THREE.Vector3(0, 1, 0);
   private currentFov = 58;
   private chaseYawOffset = 0;
+  private camYaw = 0;
+  private camYawReady = false;
+  private camDist = 8.6;
+  private camHeight = 3.0;
+  private camAccelLag = 0;
+  private camSteerLook = 0;
+  private camCurveLookX = 0;
+  private camCurveLookZ = 0;
+  private camAntiClipScale = 1;
+  private camModeBlend = 1;
   private smoothedDt = 1 / 60;
   private physicsAcc = 0;
   private prevPlayerX = 0;
@@ -583,11 +646,15 @@ export class RacingSceneEngine {
       if ('aoMapIntensity' in mMat) mMat.aoMapIntensity = aoEnabled ? 0.68 : 0;
     }
 
-    // Dynamic sky-matched PMREM environment handles paint/glass/wet-road reflections at 0 extra passes per frame
+    // Dynamic sky-matched PMREM environment handles paint/glass reflections + Reflector handles wet roads
     this.playerRig?.setEnvMap?.(null);
     if (this.roadMat && this.roadMat.envMap) {
       this.roadMat.envMap = null;
       this.roadMat.needsUpdate = true;
+    }
+    if (this.openWorld?.roadUniforms) {
+      this.openWorld.roadUniforms.uReflections.value =
+        next.reflections && next.quality !== 'low' ? 1.0 : 0.0;
     }
 
     this.smoke.setQuality(next.quality);
@@ -788,7 +855,8 @@ export class RacingSceneEngine {
       this.isSoftwareGl,
       (pct) => {
         if (this.carLoadToken === token) this.callbacks.onCarLoadProgress?.(pct);
-      }
+      },
+      this.textures
     );
     if (this.disposed || this.carLoadToken !== token) {
       nextRig.dispose();
@@ -883,7 +951,10 @@ export class RacingSceneEngine {
   }
 
   public setCameraMode(mode: CameraMode): void {
-    this.cameraMode = mode;
+    if (this.cameraMode !== mode) {
+      this.cameraMode = mode;
+      this.camModeBlend = 0;
+    }
   }
 
   public setAssists(assists: PhysicsAssists): void {
@@ -945,20 +1016,40 @@ export class RacingSceneEngine {
       }
       // Snap camera behind car on grid start
       this.syncRenderPoseFromPhysics();
-      const fx = Math.sin(this.playerPhysics.yaw);
-      const fz = Math.cos(this.playerPhysics.yaw);
-      this.camPos.set(
-        this.playerPhysics.x - fx * 9.5,
-        this.playerPhysics.y + 4.1,
-        this.playerPhysics.z - fz * 9.5
-      );
-      this.camLook.set(this.playerPhysics.x + fx * 10, this.playerPhysics.y + 1.1, this.playerPhysics.z + fz * 10);
-      this.smoothedCamY = this.playerPhysics.y;
+      this.snapChaseCamera();
     }
 
     if (this.isMultiplayer || this.customModelGroup) {
       this.clearAiCars();
     }
+  }
+
+  private getChaseBaseDimensions(): { dist: number; height: number } {
+    if (this.cameraMode === 'close') return { dist: 5.8, height: 2.2 };
+    if (this.cameraMode === 'far') return { dist: 12.6, height: 4.15 };
+    const dist = Math.max(5.5, Math.min(13, this.graphics.chaseDistance || 8.6));
+    return { dist, height: 2.95 + (dist - 8.5) * 0.16 };
+  }
+
+  private snapChaseCamera(): void {
+    const p = this.playerPhysics;
+    const fx = Math.sin(p.yaw);
+    const fz = Math.cos(p.yaw);
+    const dims = this.getChaseBaseDimensions();
+    this.camYaw = p.yaw;
+    this.camYawReady = true;
+    this.camDist = dims.dist;
+    this.camHeight = dims.height;
+    this.camAccelLag = 0;
+    this.camSteerLook = 0;
+    this.camCurveLookX = 0;
+    this.camCurveLookZ = 0;
+    this.camAntiClipScale = 1;
+    this.camModeBlend = 1;
+    this.smoothedCamY = p.y;
+    this.camPos.set(p.x - fx * dims.dist, p.y + dims.height, p.z - fz * dims.dist);
+    this.camLook.set(p.x + fx * 12, p.y + 1.15, p.z + fz * 12);
+    this.currentFov = Math.max(52, Math.min(82, this.graphics.fov || 58));
   }
 
   private syncRenderPoseFromPhysics(): void {
@@ -1052,6 +1143,7 @@ export class RacingSceneEngine {
       const spawn = this.gameMode === 'highway_racing' ? this.openWorld.highwayStart : this.openWorld.spawnPose;
       this.playerPhysics.resetToPose(spawn.x, spawn.y, spawn.z, spawn.yaw);
       this.syncRenderPoseFromPhysics();
+      this.snapChaseCamera();
       return;
     }
     this.playerPhysics.resetToGrid(this.sampler, gridSlot);
@@ -1061,6 +1153,7 @@ export class RacingSceneEngine {
       this.playerPhysics.yaw = 0;
     }
     this.syncRenderPoseFromPhysics();
+    this.snapChaseCamera();
     if (!this.isMultiplayer && !this.customModelGroup) this.rebuildAiCars();
   }
 
@@ -1421,72 +1514,9 @@ export class RacingSceneEngine {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
-    const roadUniforms = {
-      uTime: { value: 0 },
-      uWetness: { value: 0 },
-      uRain: { value: 0 },
-      uReflections: { value: 1 },
-    };
+    const roadUniforms = createWetRoadUniforms();
     this.roadShaderUniforms = roadUniforms;
-    this.roadMat.customProgramCacheKey = () => 'wet_road_pbr_v1';
-    this.roadMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = roadUniforms.uTime;
-      shader.uniforms.uWetness = roadUniforms.uWetness;
-      shader.uniforms.uRain = roadUniforms.uRain;
-      shader.uniforms.uReflections = roadUniforms.uReflections;
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vRoadWorldPos;')
-        .replace(
-          '#include <worldpos_vertex>',
-          '#include <worldpos_vertex>\nvRoadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          uniform float uTime;
-          uniform float uWetness;
-          uniform float uRain;
-          uniform float uReflections;
-          varying vec3 vRoadWorldPos;
-          float roadHash(vec2 p) {
-            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-          }
-          float roadNoise(vec2 p) {
-            vec2 i = floor(p);
-            vec2 f = fract(p);
-            f = f * f * (3.0 - 2.0 * f);
-            return mix(
-              mix(roadHash(i), roadHash(i + vec2(1.0, 0.0)), f.x),
-              mix(roadHash(i + vec2(0.0, 1.0)), roadHash(i + vec2(1.0, 1.0)), f.x),
-              f.y
-            );
-          }`
-        )
-        .replace(
-          '#include <roughnessmap_fragment>',
-          `#include <roughnessmap_fragment>
-          float wetAmt = clamp(uWetness, 0.0, 1.0);
-          float puddleN = roadNoise(vRoadWorldPos.xz * 0.09) * 0.65 + roadNoise(vRoadWorldPos.xz * 0.24) * 0.35;
-          float puddleMask = smoothstep(0.42 - wetAmt * 0.26, 0.72 - wetAmt * 0.14, puddleN) * wetAmt;
-          float glossMask = clamp(puddleMask * uReflections, 0.0, 1.0);
-          roughnessFactor = mix(roughnessFactor, 0.045, glossMask);
-          diffuseColor.rgb *= mix(1.0, 0.62, puddleMask * 0.85);`
-        )
-        .replace(
-          '#include <normal_fragment_maps>',
-          `#include <normal_fragment_maps>
-          if (uRain > 0.08 && uWetness > 0.15) {
-            vec2 rGrid = vRoadWorldPos.xz * 1.45;
-            vec2 rCell = fract(rGrid) - 0.5;
-            float rSeed = roadHash(floor(rGrid));
-            float rPhase = fract(uTime * 1.85 + rSeed * 6.2831);
-            float rDist = length(rCell);
-            float ripple = sin(rDist * 38.0 - rPhase * 12.0) * exp(-rDist * 7.5) * (1.0 - rPhase);
-            normal = normalize(normal + vec3(rCell.x, 0.0, rCell.y) * ripple * uRain * 0.38);
-          }`
-        );
-    };
+    attachWetRoadShader(this.roadMat, roadUniforms);
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMat);
     roadMesh.receiveShadow = true;
     this.trackGroup.add(roadMesh);
@@ -2651,10 +2681,11 @@ export class RacingSceneEngine {
     });
 
     // Wet & sunlit road sheen, clearcoat reflection & puddle ripple shader uniforms
+    const wetness = Math.min(1, w.rain * 1.15);
+    const reflEnabled = this.graphics.reflections && this.graphics.quality !== 'low';
     if (this.roadMat) {
-      const wetness = Math.min(1, w.rain * 1.15);
-      const reflScale = this.graphics.reflections ? 1.0 : 0.12;
-      this.roadMat.roughness = THREE.MathUtils.lerp(0.72, this.graphics.reflections ? 0.12 : 0.52, wetness);
+      const reflScale = reflEnabled ? 1.0 : 0.12;
+      this.roadMat.roughness = THREE.MathUtils.lerp(0.72, reflEnabled ? 0.12 : 0.52, wetness);
       this.roadMat.metalness = THREE.MathUtils.lerp(0.08, 0.44 * reflScale, wetness);
       this.roadMat.clearcoat = THREE.MathUtils.lerp(0.14 * reflScale, 0.96 * reflScale, wetness);
       this.roadMat.clearcoatRoughness = THREE.MathUtils.lerp(0.24, 0.04, wetness);
@@ -2663,8 +2694,11 @@ export class RacingSceneEngine {
       if (this.roadShaderUniforms) {
         this.roadShaderUniforms.uWetness.value = wetness;
         this.roadShaderUniforms.uRain.value = w.rain;
-        this.roadShaderUniforms.uReflections.value = this.graphics.reflections ? 1.0 : 0.0;
+        this.roadShaderUniforms.uReflections.value = reflEnabled ? 1.0 : 0.0;
       }
+    }
+    if (this.openWorld?.roadUniforms) {
+      this.openWorld.roadUniforms.uReflections.value = reflEnabled ? 1.0 : 0.0;
     }
 
     // Terrain frost tint during snow
@@ -2841,7 +2875,7 @@ export class RacingSceneEngine {
   private resolveWheelSmokeKind(isWet: boolean, surface: string): SmokeKind {
     if (surface === 'snow' || this.weather.snow > 0.45) return 'snow';
     if (isWet || surface === 'water') return 'spray';
-    if (surface === 'offroad') {
+    if (surface === 'gravel' || surface === 'dirt' || surface === 'offroad') {
       return this.sampler.track.biome === 'desert' ? 'sand' : 'dust';
     }
     return 'tire';
@@ -3121,21 +3155,107 @@ export class RacingSceneEngine {
           }
         }
 
-        // AI step + player-vs-AI collision
-        for (const ai of this.aiRigs) {
-          const aiCtrl = computeAiControls(ai.physics, this.sampler, this.weather, ai.skill);
-          ai.physics.step(
-            FIXED_DT,
-            aiCtrl,
-            this.sampler,
-            this.weather,
-            this.aiAssists,
-            this.lockedOnGrid
-          );
-          const hitAi = p.resolveCircleCollision(ai.physics.x, ai.physics.z, 1.8, ai.physics.vx, ai.physics.vz, 1.7);
-          if (hitAi > 2.2) {
-            const hitPan = -((ai.physics.x - p.x) * -Math.cos(p.yaw) + (ai.physics.z - p.z) * Math.sin(p.yaw)) * 0.35;
-            this.audio.playCollision(hitAi / 20, hitPan);
+        // AI step with pooled rival context (overtaking, collision avoidance, racing lines, difficulty) + AI-vs-AI & player-vs-AI collisions
+        const aiCount = this.aiRigs.length;
+        if (aiCount > 0) {
+          const trackLen = this.sampler.totalLength;
+          const totalRivals = aiCount + 1;
+          while (this.aiRivalsBuffer.length < totalRivals) {
+            this.aiRivalsBuffer.push({
+              x: 0,
+              z: 0,
+              vx: 0,
+              vz: 0,
+              distanceAlong: 0,
+              signedOffset: 0,
+              progress: 0,
+              isPlayer: false,
+            });
+          }
+          this.aiRivalsBuffer.length = totalRivals;
+
+          const pSample = this.sampler.samples[p.sampleIndex];
+          const pOff = pSample
+            ? (p.x - pSample.x) * pSample.rx + (p.z - pSample.z) * pSample.rz
+            : 0;
+          const pProgress = p.getProgressScore(trackLen);
+          const pSlot = this.aiRivalsBuffer[0];
+          pSlot.x = p.x;
+          pSlot.z = p.z;
+          pSlot.vx = p.vx;
+          pSlot.vz = p.vz;
+          pSlot.distanceAlong = p.distanceAlong;
+          pSlot.signedOffset = pOff;
+          pSlot.progress = pProgress;
+          pSlot.isPlayer = true;
+
+          for (let i = 0; i < aiCount; i++) {
+            const ap = this.aiRigs[i].physics;
+            const aSample = this.sampler.samples[ap.sampleIndex];
+            const aOff = aSample
+              ? (ap.x - aSample.x) * aSample.rx + (ap.z - aSample.z) * aSample.rz
+              : 0;
+            const rSlot = this.aiRivalsBuffer[i + 1];
+            rSlot.x = ap.x;
+            rSlot.z = ap.z;
+            rSlot.vx = ap.vx;
+            rSlot.vz = ap.vz;
+            rSlot.distanceAlong = ap.distanceAlong;
+            rSlot.signedOffset = aOff;
+            rSlot.progress = ap.getProgressScore(trackLen);
+            rSlot.isPlayer = false;
+          }
+
+          const aiDiff = this.graphics.aiDifficulty ?? 'medium';
+          const aiCtx = {
+            difficulty: aiDiff,
+            rivals: this.aiRivalsBuffer,
+            roadHalfWidth: this.sampler.roadHalfWidth,
+            playerProgress: pProgress,
+            trackLength: trackLen,
+          };
+
+          for (let i = 0; i < aiCount; i++) {
+            const ai = this.aiRigs[i];
+            const aiCtrl = computeAiControls(
+              ai.physics,
+              this.sampler,
+              this.weather,
+              ai.skill,
+              aiCtx
+            );
+            ai.physics.step(
+              FIXED_DT,
+              aiCtrl,
+              this.sampler,
+              this.weather,
+              this.aiAssists,
+              this.lockedOnGrid
+            );
+            const hitAi = p.resolveCircleCollision(
+              ai.physics.x,
+              ai.physics.z,
+              1.8,
+              ai.physics.vx,
+              ai.physics.vz,
+              1.7
+            );
+            if (hitAi > 2.2) {
+              const hitPan = -(
+                (ai.physics.x - p.x) * -Math.cos(p.yaw) +
+                (ai.physics.z - p.z) * Math.sin(p.yaw)
+              ) * 0.35;
+              this.audio.playCollision(hitAi / 20, hitPan);
+            }
+          }
+
+          // AI-vs-AI collision separation so rivals never pass through each other
+          for (let i = 0; i < aiCount; i++) {
+            const a = this.aiRigs[i].physics;
+            for (let j = i + 1; j < aiCount; j++) {
+              const b = this.aiRigs[j].physics;
+              a.resolveCircleCollision(b.x, b.z, 1.75, b.vx, b.vz, 1.75);
+            }
           }
         }
 
@@ -3296,11 +3416,13 @@ export class RacingSceneEngine {
         this.tireSmokeAcc = 0;
       }
 
-      // 2) Rain water spray, snow powder & off-road dust/sand plumes while rolling
-      if ((isWet || p.surface === 'offroad' || p.surface === 'snow' || p.surface === 'water' || this.weather.snow > 0.45) && speedKmh > 18) {
+      // 2) Rain water spray, snow powder, off-road dirt/sand & subtle high-speed road dust wake
+      const hasDryDustWake = !isWet && p.surface === 'asphalt' && speedKmh > 105 && this.graphics.quality !== 'low';
+      if ((isWet || p.surface === 'gravel' || p.surface === 'dirt' || p.surface === 'offroad' || p.surface === 'snow' || p.surface === 'water' || this.weather.snow > 0.45 || hasDryDustWake) && speedKmh > 18) {
         const speedNorm = Math.min(1.3, speedKmh / 140);
-        const surfKind = this.resolveWheelSmokeKind(isWet, p.surface);
-        this.sprayAcc += (10 + speedNorm * 22) * emitScale * dt;
+        const surfKind: SmokeKind = hasDryDustWake ? 'dust' : this.resolveWheelSmokeKind(isWet, p.surface);
+        const rateMul = hasDryDustWake ? (4 + speedNorm * 6) : (10 + speedNorm * 22);
+        this.sprayAcc += rateMul * emitScale * dt;
         const nSpray = Math.floor(this.sprayAcc);
         if (nSpray > 0) {
           this.sprayAcc -= nSpray;
@@ -3308,16 +3430,17 @@ export class RacingSceneEngine {
           const z0L = validTrail ? this.prevRearL.z : rlZ;
           const x0R = validTrail ? this.prevRearR.x : rrX;
           const z0R = validTrail ? this.prevRearR.z : rrZ;
-          const upV = surfKind === 'spray' ? 1.85 + speedNorm * 1.4 : 0.85 + speedNorm * 0.9;
+          const upV = surfKind === 'spray' ? 1.85 + speedNorm * 1.4 : hasDryDustWake ? 0.45 + speedNorm * 0.45 : 0.85 + speedNorm * 0.9;
+          const intensity = hasDryDustWake ? 0.22 + speedNorm * 0.18 : 0.55 + speedNorm * 0.65;
           this.smoke.emitSegment(
             surfKind, x0L, rlY, z0L, rlX, rlY, rlZ, nSpray,
             p.vx * 0.34 - fx * 1.6 + rx * 0.75, upV, p.vz * 0.34 - fz * 1.6 + rz * 0.75,
-            0.55 + speedNorm * 0.65
+            intensity
           );
           this.smoke.emitSegment(
             surfKind, x0R, rrY, z0R, rrX, rrY, rrZ, nSpray,
             p.vx * 0.34 - fx * 1.6 - rx * 0.75, upV, p.vz * 0.34 - fz * 1.6 - rz * 0.75,
-            0.55 + speedNorm * 0.65
+            intensity
           );
         }
       } else {
@@ -3414,7 +3537,7 @@ export class RacingSceneEngine {
       // 4c) Off-road gravel/grass/sand, wet puddle water splashes & snow tire spray
       const isSnowSpray = (this.weather.snow > 0.35 || p.surface === 'snow') && speedKmh > 24;
       const isWaterSplash = (isWet || p.surface === 'water') && speedKmh > 28;
-      if ((p.surface === 'offroad' || isWaterSplash || isSnowSpray) && speedKmh > 22) {
+      if ((p.surface === 'gravel' || p.surface === 'dirt' || p.surface === 'offroad' || isWaterSplash || isSnowSpray) && speedKmh > 22) {
         this.chipAcc += (12 + (speedKmh / 120) * 18) * emitScale * dt;
         const nc = Math.floor(this.chipAcc);
         if (nc > 0) {
@@ -3478,7 +3601,7 @@ export class RacingSceneEngine {
           if (dSq > 140 * 140) continue;
           const aSpd = Math.hypot(ap.vx, ap.vz) * 3.6;
           if (aSpd < 28) continue;
-          if (ap.slipRatio > 0.24 || isWet || ap.surface === 'offroad') {
+          if (ap.slipRatio > 0.24 || isWet || ap.surface === 'gravel' || ap.surface === 'dirt' || ap.surface === 'offroad') {
             const afx = Math.sin(ap.yaw);
             const afz = Math.cos(ap.yaw);
             const arx = -afz;
@@ -3587,7 +3710,7 @@ export class RacingSceneEngine {
       rain: this.weather.rain,
       snow: this.weather.snow,
       windSpeed: this.weather.windSpeed,
-      offroad: p.surface === 'offroad',
+      offroad: p.surface === 'offroad' || p.surface === 'gravel' || p.surface === 'dirt',
       surface: p.surface,
       steerPan: -controls.steer * 0.38,
       nosActive: p.nosActive,
@@ -3673,6 +3796,7 @@ export class RacingSceneEngine {
       enabled: volWorld && !this.isSoftwareGl,
     });
 
+    this.updateWetRoadReflection();
     this.postFx.render(this.scene, this.camera);
 
     if (this.isSoftwareGl) {
@@ -3681,6 +3805,90 @@ export class RacingSceneEngine {
       this.frameId = requestAnimationFrame(this.loop);
     }
   };
+
+  private ensureWetReflector(size: number): Reflector {
+    if (this.wetReflector && this.wetReflectorSize === size) {
+      return this.wetReflector;
+    }
+    if (this.wetReflector) {
+      this.wetReflector.geometry.dispose();
+      this.wetReflector.dispose();
+      this.wetReflector = null;
+    }
+    const geo = new THREE.PlaneGeometry(4, 4);
+    const refl = new Reflector(geo, {
+      textureWidth: size,
+      textureHeight: size,
+      clipBias: 0.003,
+      multisample: 0,
+      color: 0xffffff,
+    });
+    refl.rotation.x = -Math.PI / 2;
+    refl.visible = false;
+    refl.frustumCulled = false;
+    this.wetReflector = refl;
+    this.wetReflectorSize = size;
+    return refl;
+  }
+
+  private updateWetRoadReflection(): void {
+    const uniforms =
+      this.inOpenWorld && this.openWorld ? this.openWorld.roadUniforms : this.roadShaderUniforms;
+    if (!uniforms) return;
+
+    const wetness = Math.min(1, this.weather.rain * 1.15);
+    const enabled =
+      !this.isSoftwareGl &&
+      this.graphics.reflections &&
+      this.graphics.quality !== 'low' &&
+      wetness > 0.06;
+
+    if (!enabled) {
+      uniforms.uPlanarStrength.value = 0;
+      uniforms.uReflectMap.value = getWetRoadFallbackTexture();
+      return;
+    }
+
+    const res =
+      this.graphics.quality === 'ultra' ? 768 : this.graphics.quality === 'high' ? 512 : 256;
+    const refl = this.ensureWetReflector(res);
+
+    // Prevent WebGL2 framebuffer feedback loop while rendering the mirrored reflection target
+    uniforms.uPlanarStrength.value = 0;
+    uniforms.uReflectMap.value = getWetRoadFallbackTexture();
+
+    const prevRainVis = this.rainPoints?.visible ?? false;
+    const prevSnowVis = this.snowPoints?.visible ?? false;
+    if (this.rainPoints) this.rainPoints.visible = false;
+    if (this.snowPoints) this.snowPoints.visible = false;
+
+    refl.position.set(this.renderPlayerX, this.renderPlayerY - 0.02, this.renderPlayerZ);
+    refl.updateMatrixWorld(true);
+    refl.forceUpdate = true;
+    refl.onBeforeRender(
+      this.renderer,
+      this.scene,
+      this.camera,
+      refl.geometry,
+      refl.material as THREE.Material,
+      null as unknown as THREE.Group
+    );
+    refl.visible = false;
+
+    if (this.rainPoints) this.rainPoints.visible = prevRainVis;
+    if (this.snowPoints) this.snowPoints.visible = prevSnowVis;
+
+    this.invReflectorMat.copy(refl.matrixWorld).invert();
+    const texMat = (refl.material as THREE.ShaderMaterial).uniforms.textureMatrix
+      .value as THREE.Matrix4;
+    uniforms.uReflectMatrix.value.copy(texMat).multiply(this.invReflectorMat);
+    uniforms.uReflectMap.value = refl.getRenderTarget().texture;
+    uniforms.uPlanarStrength.value = THREE.MathUtils.lerp(
+      0.3,
+      this.graphics.quality === 'ultra' ? 0.86 : 0.72,
+      wetness
+    );
+  }
 
   private afterDraw(cb: () => void) {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
@@ -3715,6 +3923,10 @@ export class RacingSceneEngine {
       const cx = this.camera.position.x;
       const cz = this.camera.position.z;
       const cy = this.camera.position.y;
+      const carVx = this.isRacing ? this.playerPhysics.vx : 0;
+      const carVz = this.isRacing ? this.playerPhysics.vz : 0;
+      const streakDx = wx * 0.045 - carVx * 0.022;
+      const streakDz = wz * 0.045 - carVz * 0.022;
       for (let i = 0; i < limit; i += 6) {
         let x = pos[i] + wx * dt;
         let y = pos[i + 1] - drop * dt;
@@ -3727,9 +3939,9 @@ export class RacingSceneEngine {
         pos[i] = x;
         pos[i + 1] = y;
         pos[i + 2] = z;
-        pos[i + 3] = x + wx * 0.045;
+        pos[i + 3] = x + streakDx;
         pos[i + 4] = y - 1.55;
-        pos[i + 5] = z + wz * 0.045;
+        pos[i + 5] = z + streakDz;
       }
       this.rainPoints.geometry.attributes.position.needsUpdate = true;
     }
@@ -3800,46 +4012,79 @@ export class RacingSceneEngine {
     const fz = Math.cos(rYaw);
     const rx = -fz;
     const rz = fx;
-    this.smoothedCamY += (ryPos - this.smoothedCamY) * (1 - Math.exp(-dt * 14));
+    this.smoothedCamY += (ryPos - this.smoothedCamY) * (1 - Math.exp(-dt * 12));
     const camBaseY = this.smoothedCamY;
 
-    // Continuous harmonic oscillation instead of per-frame random white noise (zero camera jitter!)
-    const shakeWave = Math.sin(this.elapsed * 31) * 0.65 + Math.cos(this.elapsed * 49) * 0.35;
+    // Camera sensitivity (0.5x .. 2.0x) actively drives tracking speed & corner look-ahead
+    const camSens = Math.max(0.5, Math.min(2.0, this.graphics.cameraSensitivity || 1.0));
+    const speedMs = speedKmh / 3.6;
+
+    // No unwanted idle/speed/kerb shake; when explicitly enabled, apply only subtle soft impact feedback
     const shake =
-      this.graphics.cameraShake === false
-        ? 0
-        : (p.kerbRumble * 0.036 + p.barrierHitIntensity * 0.24) * shakeWave;
+      this.graphics.cameraShake && p.barrierHitIntensity > 0.08
+        ? p.barrierHitIntensity * 0.11 * Math.sin(this.elapsed * 28)
+        : 0;
+
+    // Advance camera mode transition blend smoothly
+    this.camModeBlend = Math.min(1, this.camModeBlend + dt * 5.2);
+
+    // Base FOV + speed widening + smooth braking return toward normal FOV
+    const baseFov = Math.max(52, Math.min(82, this.graphics.fov || 58));
+    const speedNorm = Math.min(1, speedKmh / 240);
+    const brakePullIn = p.braking ? Math.min(1, Math.max(0.2, -p.longitudinalG * 0.85)) : 0;
+    const speedFovBoost =
+      (speedNorm * 11 + speedNorm * speedNorm * 6) * (1 - brakePullIn * 0.65);
+    const nosFovBoost = p.nosActive ? 4.5 : 0;
+    let targetFov = baseFov + speedFovBoost + nosFovBoost;
 
     if (this.cameraMode === 'cockpit') {
-      _vecA.set(rxPos + fx * 0.12 + rx * 0.34, ryPos + 1.15 + shake * 0.2, rzPos + fz * 0.12 + rz * 0.34);
-      _vecB.set(rxPos + fx * 34 + rx * 0.1, ryPos + 1.02 + rPitch * 4, rzPos + fz * 34 + rz * 0.1);
+      _vecA.set(
+        rxPos + fx * 0.12 + rx * 0.34,
+        ryPos + 1.15 + shake * 0.2,
+        rzPos + fz * 0.12 + rz * 0.34
+      );
+      _vecB.set(
+        rxPos + fx * 34 + rx * 0.1 + p.steerAngle * rx * 5.5,
+        ryPos + 1.02 + rPitch * 3.2,
+        rzPos + fz * 34 + rz * 0.1 + p.steerAngle * rz * 5.5
+      );
       this.camera.position.copy(_vecA);
       this.camera.lookAt(_vecB);
-      this.camera.rotation.z += rRoll * 0.45;
+      this.camera.rotation.z += rRoll * 0.22;
+      targetFov = baseFov + 8 + speedFovBoost * 0.65 + nosFovBoost * 0.7;
+    } else if (this.cameraMode === 'hood') {
+      _vecA.set(
+        rxPos + fx * 0.68,
+        ryPos + 1.24 + shake * 0.2,
+        rzPos + fz * 0.68
+      );
+      _vecB.set(
+        rxPos + fx * 34 + p.steerAngle * rx * 4.5,
+        ryPos + 0.92 + rPitch * 2.5,
+        rzPos + fz * 34 + p.steerAngle * rz * 4.5
+      );
+      this.camera.position.copy(_vecA);
+      this.camera.lookAt(_vecB);
+      targetFov = baseFov + 3 + speedFovBoost * 0.8 + nosFovBoost * 0.8;
     } else if (this.cameraMode === 'front') {
-      _vecA.set(rxPos + fx * 2.25, ryPos + 0.72 + shake * 0.3, rzPos + fz * 2.25);
-      _vecB.set(rxPos + fx * 36, ryPos + 0.65, rzPos + fz * 36);
+      _vecA.set(rxPos + fx * 2.25, ryPos + 0.74 + shake * 0.25, rzPos + fz * 2.25);
+      _vecB.set(rxPos + fx * 36, ryPos + 0.68, rzPos + fz * 36);
       this.camera.position.copy(_vecA);
       this.camera.lookAt(_vecB);
     } else if (this.cameraMode === 'side') {
-      _vecA.set(rxPos + rx * 6.5 - fx * 0.8, camBaseY + 1.65 + shake * 0.2, rzPos + rz * 6.5 - fz * 0.8);
+      _vecA.set(rxPos + rx * 6.5 - fx * 0.8, camBaseY + 1.65, rzPos + rz * 6.5 - fz * 0.8);
       _vecB.set(rxPos + fx * 1.6, camBaseY + 0.85, rzPos + fz * 1.6);
       this.camPos.lerp(_vecA, 1 - Math.exp(-dt * 10));
       this.camLook.lerp(_vecB, 1 - Math.exp(-dt * 12));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
     } else if (this.cameraMode === 'rear') {
-      _vecA.set(rxPos - fx * 2.2, ryPos + 1.32 + shake * 0.22, rzPos - fz * 2.2);
+      _vecA.set(rxPos - fx * 2.2, ryPos + 1.32, rzPos - fz * 2.2);
       _vecB.set(rxPos - fx * 34, ryPos + 1.0, rzPos - fz * 34);
       this.camera.position.copy(_vecA);
       this.camera.lookAt(_vecB);
-    } else if (this.cameraMode === 'hood') {
-      _vecA.set(rxPos + fx * 0.65, ryPos + 1.24 + shake * 0.25, rzPos + fz * 0.65);
-      _vecB.set(rxPos + fx * 32, ryPos + 0.9, rzPos + fz * 32);
-      this.camera.position.copy(_vecA);
-      this.camera.lookAt(_vecB);
     } else if (this.cameraMode === 'orbit') {
-      const ang = this.elapsed * 0.45 + rYaw + Math.PI;
+      const ang = this.elapsed * 0.42 + rYaw + Math.PI;
       _vecA.set(rxPos + Math.sin(ang) * 14, camBaseY + 6.5, rzPos + Math.cos(ang) * 14);
       _vecB.set(rxPos, camBaseY + 1.0, rzPos);
       this.camPos.lerp(_vecA, 1 - Math.exp(-dt * 6));
@@ -3847,30 +4092,165 @@ export class RacingSceneEngine {
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
     } else {
-      const baseDist = this.cameraMode === 'close' ? 6.2 : this.graphics.chaseDistance;
-      const height = this.cameraMode === 'close' ? 2.45 : 3.25 + (baseDist - 8.5) * 0.18;
-      const ang = rYaw + this.chaseYawOffset;
-      const cfx = Math.sin(ang);
-      const cfz = Math.cos(ang);
-      _vecA.set(
-        rxPos - cfx * baseDist + rx * shake * 0.5,
-        camBaseY + height + shake * 0.4,
-        rzPos - cfz * baseDist + rz * shake * 0.5
+      // Professional racing chase camera ('chase' | 'close' | 'far')
+      const dims = this.getChaseBaseDimensions();
+
+      // Dynamic speed-based pullback: close at low speed, pulled back at medium/high speed, gentle tuck when braking
+      let speedDistOffset = 0;
+      if (speedKmh < 40) {
+        speedDistOffset = -0.65 * (1 - speedKmh / 40);
+      } else if (speedKmh < 140) {
+        speedDistOffset = ((speedKmh - 40) / 100) * 1.45;
+      } else {
+        speedDistOffset = 1.45 + Math.min(1, (speedKmh - 140) / 140) * 1.85;
+      }
+      const accelLagTarget =
+        Math.max(-0.55, Math.min(0.68, p.longitudinalG * 0.58)) + (p.nosActive ? 0.55 : 0);
+      this.camAccelLag += (accelLagTarget - this.camAccelLag) * (1 - Math.exp(-dt * 5.8));
+      const targetDist = Math.max(
+        4.4,
+        dims.dist + speedDistOffset + this.camAccelLag - brakePullIn * 0.45
       );
-      _vecB.set(rxPos + fx * 12, camBaseY + 1.15, rzPos + fz * 12);
-      const followRate = 1 - Math.exp(-dt * 12.5);
-      this.camPos.lerp(_vecA, followRate);
-      this.camLook.lerp(_vecB, 1 - Math.exp(-dt * 16));
+      this.camDist += (targetDist - this.camDist) * (1 - Math.exp(-dt * 5.2));
+
+      const targetHeight =
+        dims.height +
+        Math.min(0.55, speedNorm * 0.42) +
+        (p.braking ? -0.14 : 0);
+      this.camHeight += (targetHeight - this.camHeight) * (1 - Math.exp(-dt * 5.5));
+
+      // Blend vehicle yaw with velocity heading during forward driving so drifts stay cinematic & legible
+      let desiredYaw = rYaw;
+      if (speedMs > 5) {
+        const velForwardDot = (p.vx * fx + p.vz * fz) / speedMs;
+        if (velForwardDot > 0.2) {
+          const velYaw = Math.atan2(p.vx, p.vz);
+          let yawDiffVel = velYaw - rYaw;
+          while (yawDiffVel > Math.PI) yawDiffVel -= Math.PI * 2;
+          while (yawDiffVel < -Math.PI) yawDiffVel += Math.PI * 2;
+          // Blend 35% velocity vector (more natural drift trailing without whipping)
+          desiredYaw = rYaw + Math.max(-0.42, Math.min(0.42, yawDiffVel * 0.35));
+        }
+      }
+
+      // Gently preview steering direction & upcoming corner angle on circuits
+      let curveLookX = 0;
+      let curveLookZ = 0;
+      if (!this.inOpenWorld && !this.customModelGroup && this.sampler.totalLength > 20 && speedMs > 6) {
+        const previewDist = Math.max(14, Math.min(38, speedMs * 0.65 + 10));
+        const ahead = this.sampler.sampleAtDistance(p.distanceAlong + previewDist);
+        const rawCurv = Math.max(-0.08, Math.min(0.08, ahead.curvature));
+        const curveYawLead = Math.max(-0.22, Math.min(0.22, rawCurv * 2.4)) * camSens;
+        desiredYaw += curveYawLead;
+        curveLookX = (ahead.x - rxPos) * Math.min(0.22, Math.abs(rawCurv) * 4.5);
+        curveLookZ = (ahead.z - rzPos) * Math.min(0.22, Math.abs(rawCurv) * 4.5);
+      }
+
+      if (!this.camYawReady) {
+        this.camYaw = desiredYaw;
+        this.camYawReady = true;
+      } else {
+        let dYaw = desiredYaw - this.camYaw;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        // Exponential damping scaled by Camera Sensitivity (fast enough to prevent excessive lag)
+        const yawFollowRate = (5.8 + Math.min(4.2, speedNorm * 3.5)) * (0.65 + camSens * 0.55);
+        this.camYaw += dYaw * (1 - Math.exp(-dt * yawFollowRate));
+      }
+
+      const camAng = this.camYaw + this.chaseYawOffset;
+      const cfx = Math.sin(camAng);
+      const cfz = Math.cos(camAng);
+      const crx = -cfz;
+      const crz = cfx;
+
+      // Subtle lateral steering lead keeps upcoming apex in view
+      const targetSteerLook = p.steerAngle * (1.8 + speedNorm * 1.4) * camSens;
+      this.camSteerLook += (targetSteerLook - this.camSteerLook) * (1 - Math.exp(-dt * 8.0));
+      this.camCurveLookX += (curveLookX - this.camCurveLookX) * (1 - Math.exp(-dt * 4.5));
+      this.camCurveLookZ += (curveLookZ - this.camCurveLookZ) * (1 - Math.exp(-dt * 4.5));
+
+      let desiredCamX = rxPos - cfx * this.camDist + crx * (shake * 0.45);
+      let desiredCamY = camBaseY + this.camHeight + shake * 0.35;
+      let desiredCamZ = rzPos - cfz * this.camDist + crz * (shake * 0.45);
+
+      // Anti-clipping 1: Open World buildings/walls AABB segment check
+      let clipScaleTarget = 1;
+      if (this.inOpenWorld && this.openWorld && this.openWorld.colliders.length > 0) {
+        const segDx = desiredCamX - rxPos;
+        const segDz = desiredCamZ - rzPos;
+        const cols = this.openWorld.colliders;
+        let minHitT = 1;
+        for (let i = 0; i < cols.length; i++) {
+          const c = cols[i];
+          if (c.kind === 'tree') continue;
+          const t = intersectCameraRayAabb(
+            rxPos,
+            rzPos,
+            segDx,
+            segDz,
+            c.minX - 0.65,
+            c.maxX + 0.65,
+            c.minZ - 0.65,
+            c.maxZ + 0.65
+          );
+          if (t < minHitT) minHitT = t;
+        }
+        if (minHitT < 1) {
+          clipScaleTarget = Math.max(0.32, minHitT - 0.06);
+        }
+      }
+      // Pull in fast when approaching an obstacle, ease back out smoothly when clear
+      const clipRate = clipScaleTarget < this.camAntiClipScale ? 18 : 4.5;
+      this.camAntiClipScale +=
+        (clipScaleTarget - this.camAntiClipScale) * (1 - Math.exp(-dt * clipRate));
+      if (this.camAntiClipScale < 0.995) {
+        desiredCamX = rxPos + (desiredCamX - rxPos) * this.camAntiClipScale;
+        desiredCamZ = rzPos + (desiredCamZ - rzPos) * this.camAntiClipScale;
+        desiredCamY += (1 - this.camAntiClipScale) * 1.15;
+      }
+
+      // Anti-clipping 2: keep camera safely above track/terrain elevation
+      let minSafeY = camBaseY + 1.05;
+      if (!this.inOpenWorld && !this.customModelGroup && this.sampler.totalLength > 20) {
+        const camGround = this.sampler.queryClosest(desiredCamX, desiredCamZ);
+        if (camGround.heightAtCar + 1.05 > minSafeY) {
+          minSafeY = camGround.heightAtCar + 1.05;
+        }
+      } else if (this.inOpenWorld) {
+        if (minSafeY < 1.05) minSafeY = 1.05;
+      } else if (this.customModelGroup) {
+        _vecC.set(desiredCamX, desiredCamY + 6, desiredCamZ);
+        this.modelRaycaster.set(_vecC, this.modelRayDown);
+        const hits = this.modelRaycaster.intersectObject(this.customModelGroup, true);
+        if (hits.length > 0 && hits[0].point.y + 1.05 > minSafeY) {
+          minSafeY = hits[0].point.y + 1.05;
+        }
+      }
+      if (desiredCamY < minSafeY) desiredCamY = minSafeY;
+
+      // Look-ahead target keeps the car nicely framed in lower-center while previewing the road ahead
+      const lookForwardDist = 11.5 + speedNorm * 6.5;
+      _vecA.set(desiredCamX, desiredCamY, desiredCamZ);
+      _vecB.set(
+        rxPos + fx * lookForwardDist + rx * this.camSteerLook + this.camCurveLookX,
+        camBaseY + 1.12 + rPitch * 1.2,
+        rzPos + fz * lookForwardDist + rz * this.camSteerLook + this.camCurveLookZ
+      );
+
+      const posRate = (11.5 + this.camModeBlend * 3.5) * (0.8 + camSens * 0.25);
+      const lookRate = (14.5 + this.camModeBlend * 4.0) * (0.8 + camSens * 0.25);
+      this.camPos.lerp(_vecA, 1 - Math.exp(-dt * posRate));
+      this.camLook.lerp(_vecB, 1 - Math.exp(-dt * lookRate));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
-      this.camera.rotation.z += p.lateralG * 0.011;
+      // Maintain a stable, clean horizon (zero unwanted roll wobble)
     }
 
-    // Dynamic speed-reactive FOV widening (amplified with NOS) honoring player Base FOV
-    const baseFov = Math.max(52, Math.min(82, this.graphics.fov || 58));
-    const targetFov = (this.cameraMode === 'cockpit' ? baseFov + 8 : baseFov) + Math.min(20, (speedKmh / 240) * 18) + (p.nosActive ? 5 : 0);
-    this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-dt * 6));
-    if (Math.abs(this.camera.fov - this.currentFov) > 0.12) {
+    // Dynamic speed-reactive FOV (smoothly pulls back during braking)
+    const fovRate = p.braking ? 7.5 : 5.5;
+    this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-dt * fovRate));
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.08) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
     }
@@ -4035,6 +4415,11 @@ export class RacingSceneEngine {
     this.trackMountains?.dispose();
     this.clearWorldProps();
     this.postFx.dispose();
+    if (this.wetReflector) {
+      this.wetReflector.geometry.dispose();
+      this.wetReflector.dispose();
+      this.wetReflector = null;
+    }
     this.dynamicEnvRt?.dispose();
     this.audio.dispose();
     this.pmrem.dispose();

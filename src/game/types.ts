@@ -285,7 +285,7 @@ export interface PhysicsAssists {
   laps: number;
 }
 
-export type CameraMode = 'cockpit' | 'chase' | 'front' | 'side' | 'rear' | 'close' | 'hood' | 'orbit';
+export type CameraMode = 'chase' | 'close' | 'far' | 'hood' | 'cockpit' | 'front' | 'side' | 'rear' | 'orbit';
 
 export interface CarControls {
   throttle: number; // 0..1
@@ -300,7 +300,7 @@ export interface CarControls {
   reset: boolean;
 }
 
-export type SurfaceType = 'asphalt' | 'kerb' | 'offroad' | 'water' | 'snow';
+export type SurfaceType = 'asphalt' | 'kerb' | 'gravel' | 'dirt' | 'offroad' | 'water' | 'snow';
 
 export interface CarTelemetry {
   speedKmh: number;
@@ -351,6 +351,8 @@ export interface CarTelemetry {
   parkingPct: number;
   headlightsOn: boolean;
   impactFlash: number; // 0..1
+  checkpoint?: number;
+  totalCheckpoints?: number;
 }
 
 export interface RemoteRacerState {
@@ -570,7 +572,7 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
   volumetricLighting: true,
   ambientOcclusion: true,
   smokeQuality: 'high',
-  cameraShake: true,
+  cameraShake: false,
 };
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {

@@ -12,6 +12,11 @@ import {
   TreePlacement,
 } from './worldEnvironment';
 import { PropAnchorMap } from './worldProps';
+import {
+  attachWetRoadShader,
+  createWetRoadUniforms,
+  WetRoadUniforms,
+} from './wetRoadShader';
 
 export interface TrafficLightNode {
   x: number;
@@ -57,6 +62,7 @@ export interface OpenWorldBuild {
   propAnchors: PropAnchorMap;
   spawnPose: { x: number; y: number; z: number; yaw: number };
   highwayStart: { x: number; y: number; z: number; yaw: number };
+  roadUniforms: WetRoadUniforms;
   update: (
     dt: number,
     nightAmount: number,
@@ -126,6 +132,8 @@ export function buildOpenWorld(
       envMapIntensity: 1.0,
     })
   );
+  const roadUniforms = createWetRoadUniforms();
+  attachWetRoadShader(roadMat, roadUniforms);
 
   const sidewalkMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -1147,6 +1155,7 @@ export function buildOpenWorld(
     propAnchors,
     spawnPose: { x: 4.5, y: 0.08, z: -42, yaw: 0 },
     highwayStart: { x: 424, y: 0.08, z: 260, yaw: Math.PI },
+    roadUniforms,
     update: (
       dt: number,
       nightAmount: number,
@@ -1182,14 +1191,18 @@ export function buildOpenWorld(
         else gMat.color.setHex(0x113b22);
       }
 
-      // Dynamic PBR wetness & sky reflection on Open World asphalt & puddles
+      // Dynamic PBR wetness, puddle ripples & sky/planar reflection on Open World asphalt
       const wetness = Math.min(1, rainAmount * 1.15);
-      roadMat.roughness = THREE.MathUtils.lerp(0.84, 0.16, wetness);
-      roadMat.metalness = THREE.MathUtils.lerp(0.08, 0.42, wetness);
-      roadMat.clearcoat = THREE.MathUtils.lerp(0.04, 0.92, wetness);
+      const reflScale = roadUniforms.uReflections.value > 0.5 ? 1.0 : 0.12;
+      roadMat.roughness = THREE.MathUtils.lerp(0.84, reflScale > 0.5 ? 0.14 : 0.52, wetness);
+      roadMat.metalness = THREE.MathUtils.lerp(0.08, 0.42 * reflScale, wetness);
+      roadMat.clearcoat = THREE.MathUtils.lerp(0.04, 0.92 * reflScale, wetness);
       roadMat.clearcoatRoughness = THREE.MathUtils.lerp(0.28, 0.05, wetness);
-      roadMat.envMapIntensity = THREE.MathUtils.lerp(0.95, 2.1, wetness);
+      roadMat.envMapIntensity = THREE.MathUtils.lerp(0.95, 2.1, wetness) * reflScale;
       roadMat.color.setScalar(THREE.MathUtils.lerp(1.0, 0.64, wetness));
+      roadUniforms.uTime.value = time;
+      roadUniforms.uWetness.value = wetness;
+      roadUniforms.uRain.value = rainAmount;
 
       // HDR emissive glow for bloom on streetlights, cat's-eye studs, neon trim & lit office windows
       const lampGlow = Math.max(nightAmount, fogOrDust * 0.45, rainAmount * 0.35);

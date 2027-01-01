@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -73,18 +74,21 @@ const COLOR_GRADING_SHADER = {
       vec4 texel = texture2D(tDiffuse, vUv);
       vec3 hdr = max(texel.rgb, vec3(0.0));
 
-      // Motion blur strictly disabled at <= 60 km/h, ramping subtly at high highway speeds
-      float speedOver = clamp((uSpeedKmh - 60.0) / 200.0, 0.0, 1.0);
+      // 8-tap smooth speed-based radial motion blur (disabled at <= 55 km/h)
+      float speedOver = clamp((uSpeedKmh - 55.0) / 195.0, 0.0, 1.0);
       float blurAmt = uMotionBlur * smoothstep(0.0, 1.0, speedOver);
       if (blurAmt > 0.005) {
         vec2 dir = vUv - 0.5;
         float rDist = length(dir);
-        float edgeMask = smoothstep(0.22, 0.78, rDist);
-        vec2 stepUv = dir * (0.0085 * blurAmt * edgeMask);
-        vec3 s1 = max(texture2D(tDiffuse, clamp(vUv - stepUv * 0.35, 0.001, 0.999)).rgb, vec3(0.0));
-        vec3 s2 = max(texture2D(tDiffuse, clamp(vUv - stepUv * 0.7, 0.001, 0.999)).rgb, vec3(0.0));
-        vec3 s3 = max(texture2D(tDiffuse, clamp(vUv - stepUv, 0.001, 0.999)).rgb, vec3(0.0));
-        hdr = mix(hdr, (hdr + s1 + s2 + s3) * 0.25, 0.48 * edgeMask);
+        float edgeMask = smoothstep(0.18, 0.82, rDist);
+        vec2 stepUv = dir * (0.011 * blurAmt * edgeMask);
+        vec3 accum = vec3(0.0);
+        for (int i = 0; i < 8; i++) {
+          float t = float(i) / 7.0;
+          vec2 sampleUv = clamp(vUv - stepUv * t, 0.001, 0.999);
+          accum += max(texture2D(tDiffuse, sampleUv).rgb, vec3(0.0));
+        }
+        hdr = mix(hdr, accum * 0.125, 0.54 * edgeMask);
       }
 
       // Subtle screen-space crevice / cavity AO enhancement for crisp asphalt & chassis contact shading
@@ -316,6 +320,27 @@ export function buildProceduralSkyEnvTexture(
   stripGeo.dispose();
   stripMat.dispose();
   return rt;
+}
+
+/**
+ * Optional external .hdr equirectangular sky loader for custom HDRI image-based lighting.
+ * Falls back cleanly to null if no external .hdr URL is provided or loading fails.
+ */
+export async function loadOptionalHdriSky(
+  pmrem: THREE.PMREMGenerator,
+  hdrUrl: string
+): Promise<THREE.WebGLRenderTarget | null> {
+  if (!hdrUrl) return null;
+  try {
+    const loader = new HDRLoader();
+    const hdrTex = await loader.loadAsync(hdrUrl);
+    hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+    const rt = pmrem.fromEquirectangular(hdrTex);
+    hdrTex.dispose();
+    return rt;
+  } catch {
+    return null;
+  }
 }
 
 export class PostFxPipeline {

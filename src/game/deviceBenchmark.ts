@@ -31,9 +31,9 @@ export function getPresetPatch(quality: GraphicsQuality, isMobile = false): Part
   if (quality === 'medium') {
     return {
       quality: 'medium',
-      fpsTarget: 60,
+      fpsTarget: isMobile ? 30 : 60,
       shadows: true,
-      reflections: false,
+      reflections: true,
       textureQuality: 'medium',
       motionBlur: false,
       antiAliasing: !isMobile,
@@ -145,7 +145,7 @@ export function detectRecommendedGraphics(): DeviceRecommendation {
       reason = `High-tier mobile GPU (${gpuName.split(',')[0]}) — smooth 60 FPS`;
     } else {
       tier = 'medium';
-      reason = `Mobile device (${cores} cores, ${memoryGb}GB) — balanced battery & 60 FPS`;
+      reason = `Mobile device (${cores} cores, ${memoryGb}GB) — balanced battery & 30 FPS`;
     }
   } else {
     const isDiscreteOrAppleSilicon = /NVIDIA|RTX|GTX|Radeon RX|Apple M[1-9]|Intel Arc/i.test(gpuName);

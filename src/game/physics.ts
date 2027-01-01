@@ -41,6 +41,27 @@ export interface WorldColliderAabb {
   kind: 'building' | 'wall' | 'tree' | 'barrier' | 'pillar';
 }
 
+export interface AiRivalState {
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  distanceAlong: number;
+  signedOffset: number;
+  progress: number;
+  isPlayer: boolean;
+}
+
+export interface AiContext {
+  difficulty: 'easy' | 'medium' | 'hard';
+  rivals: AiRivalState[];
+  roadHalfWidth: number;
+  playerProgress?: number;
+  trackLength?: number;
+}
+
+export const TOTAL_CHECKPOINTS = 4;
+
 function engineTorqueNm(rpm: number): number {
   const n = Math.max(0, Math.min(1, (rpm - IDLE_RPM) / (MAX_RPM - IDLE_RPM)));
   if (n < 0.25) return 380 + n * 4 * 120;
@@ -115,6 +136,7 @@ export class VehiclePhysics {
   public lastDistanceAlong = 0;
   public lap = 1;
   public maxLapProgress = 0;
+  public checkpointsPassed = 0;
   public lapTimeMs = 0;
   public bestLapMs: number | null = null;
   public totalTimeMs = 0;
@@ -123,6 +145,7 @@ export class VehiclePhysics {
   public wrongWay = false;
   public kerbRumble = 0;
   public barrierHitIntensity = 0;
+  public aiLaneOffset = 0;
 
   // Simulator state
   public fuel = 100; // 0..100
@@ -253,7 +276,8 @@ export class VehiclePhysics {
         this.vz -= nz * vn * (1 + restitution);
         this.vx *= 0.84;
         this.vz *= 0.84;
-        this.yawRate += (Math.random() - 0.5) * Math.min(2.2, impact * 0.11);
+        const contactTorque = (this.z - closestZ) * nx - (this.x - closestX) * nz;
+        this.yawRate += Math.max(-1.6, Math.min(1.6, contactTorque * Math.min(0.42, impact * 0.03)));
         this.applyDamage(impact);
       }
     }
@@ -290,7 +314,8 @@ export class VehiclePhysics {
       this.vz -= nz * vn * 1.32;
       this.vx *= 0.88;
       this.vz *= 0.88;
-      this.yawRate += ((this.z - oz) * nx - (this.x - ox) * nz) * 0.18 + (Math.random() - 0.5) * 0.6;
+      const contactTorque = (this.z - oz) * nx - (this.x - ox) * nz;
+      this.yawRate += Math.max(-1.8, Math.min(1.8, contactTorque * 0.16));
       this.applyDamage(impact * 0.9);
       return impact;
     }
@@ -353,12 +378,14 @@ export class VehiclePhysics {
     this.lastDistanceAlong = q.distanceAlong;
     this.lap = 1;
     this.maxLapProgress = 0;
+    this.checkpointsPassed = 0;
     this.lapTimeMs = 0;
     this.bestLapMs = null;
     this.totalTimeMs = 0;
     this.finished = false;
     this.finishTimeMs = null;
     this.startPassedOnce = q.distanceAlong < sampler.totalLength * 0.5;
+    this.aiLaneOffset = 0;
   }
 
   public resetToPose(x: number, y: number, z: number, yaw: number): void {
@@ -393,8 +420,10 @@ export class VehiclePhysics {
     this.isDrifting = false;
     this.lapTimeMs = 0;
     this.totalTimeMs = 0;
+    this.checkpointsPassed = 0;
     this.finished = false;
     this.finishTimeMs = null;
+    this.aiLaneOffset = 0;
   }
 
   public recoverOnTrack(sampler: TrackSampler): void {
@@ -476,8 +505,13 @@ export class VehiclePhysics {
         this.nos = Math.min(100, this.nos + (this.isDrifting ? 14 : 3.2) * clampedDt);
       }
 
-      // Live drift scoring
-      if (this.slipRatio > 0.28 && speedKmh > 24 && this.surface !== 'offroad') {
+      // Live drift scoring (allowed on asphalt, kerb, and packed gravel)
+      if (
+        this.slipRatio > 0.28 &&
+        speedKmh > 24 &&
+        this.surface !== 'dirt' &&
+        this.surface !== 'offroad'
+      ) {
         this.isDrifting = true;
         this.driftGraceTimer = 1.1;
         this.driftBank += this.slipRatio * (speedKmh * 0.45) * clampedDt;
@@ -516,23 +550,34 @@ export class VehiclePhysics {
     }
 
     const roadHW = sampler.roadHalfWidth;
+    const isRallyTrack = sampler.track.category === 'offroad_rally';
     let surface: SurfaceType = 'asphalt';
     let surfaceGripMult = 1.0;
     let extraRollingDrag = 0;
 
     if (freeRoam) {
       this.kerbRumble *= Math.exp(-dt * 12);
+    } else if (q.absOffset > roadHW + 3.4) {
+      surface = 'dirt';
+      surfaceGripMult = 0.48;
+      extraRollingDrag = 0.15;
+      this.kerbRumble = Math.min(1, Math.hypot(this.vx, this.vz) / 26) * 0.72;
     } else if (q.absOffset > roadHW + 1.15) {
-      surface = 'offroad';
-      surfaceGripMult = 0.52;
-      extraRollingDrag = 0.14;
-      this.kerbRumble = Math.min(1, Math.hypot(this.vx, this.vz) / 28) * 0.65;
+      surface = 'gravel';
+      surfaceGripMult = 0.66;
+      extraRollingDrag = 0.075;
+      this.kerbRumble = Math.min(1, Math.hypot(this.vx, this.vz) / 28) * 0.46;
     } else if (q.absOffset > roadHW - 0.35) {
       surface = 'kerb';
       surfaceGripMult = 0.9;
       extraRollingDrag = 0.015;
       const kerbWave = Math.abs(Math.sin(q.distanceAlong * 1.4));
       this.kerbRumble = Math.min(1, Math.hypot(this.vx, this.vz) / 22) * kerbWave;
+    } else if (isRallyTrack) {
+      surface = 'gravel';
+      surfaceGripMult = 0.92;
+      extraRollingDrag = 0.032;
+      this.kerbRumble = Math.min(1, Math.hypot(this.vx, this.vz) / 36) * 0.16;
     } else {
       this.kerbRumble *= Math.exp(-dt * 12);
     }
@@ -721,21 +766,36 @@ export class VehiclePhysics {
     const windRelLat = wm.windX * rightX + wm.windZ * rightZ;
     const windForceLat = windRelLat * Math.abs(windRelLat) * 1.85;
 
+    // Consistent right-handed Y-up bicycle tire model:
+    // forward = (sin yaw, cos yaw), right = (-cos yaw, sin yaw) [actually car-left when looking along +Z from behind]
+    // Wait: cross(up=(0,1,0), fwd=(0,0,1)) = (+1, 0, 0) = screen-LEFT from chase camera behind car.
+    // So right = (-cos yaw, sin yaw) is screen-RIGHT, and +yaw rotates fwd toward +X (screen-LEFT).
     const speedReg = Math.max(2.6, Math.abs(vLong));
     const frontSlip =
-      Math.atan2(vLat + this.yawRate * (WHEELBASE * 0.48), speedReg) - this.steerAngle * Math.sign(vLong || 1);
-    const rearSlip = Math.atan2(vLat - this.yawRate * (WHEELBASE * 0.52), speedReg);
+      Math.atan2(vLat - this.yawRate * (WHEELBASE * 0.48), speedReg) +
+      this.steerAngle * Math.sign(vLong || 1);
+    const rearSlip = Math.atan2(vLat + this.yawRate * (WHEELBASE * 0.52), speedReg);
 
     const pacejka = (slipRad: number, stiffness: number, peakLoad: number, rearLock: boolean) => {
-      const gripScale = rearLock ? this.gripFactor * 0.44 : this.gripFactor;
+      const gripScale = rearLock ? this.gripFactor * 0.46 : this.gripFactor;
       const peak = peakLoad * gripScale * 1.12;
       const B = stiffness;
       const C = 1.48;
       return -peak * Math.sin(C * Math.atan(B * slipRad));
     };
 
-    const frontStiff = this.surface === 'offroad' ? 4.8 : 7.8 * this.upgradeSuspMult;
-    const rearStiff = this.surface === 'offroad' ? 4.4 : 8.2 * this.upgradeSuspMult;
+    const frontStiff =
+      this.surface === 'dirt'
+        ? 4.4
+        : this.surface === 'gravel'
+          ? 5.6
+          : 7.8 * this.upgradeSuspMult;
+    const rearStiff =
+      this.surface === 'dirt'
+        ? 4.0
+        : this.surface === 'gravel'
+          ? 5.2
+          : 8.2 * this.upgradeSuspMult;
 
     const fLatFront = pacejka(frontSlip, frontStiff, frontLoad, false);
     const fLatRear = pacejka(rearSlip, rearStiff, rearLoad, controls.handbrake);
@@ -748,12 +808,14 @@ export class VehiclePhysics {
 
     const inertiaY = MASS_KG * 1.62;
     let yawTorque =
-      fLatFront * Math.cos(this.steerAngle) * (WHEELBASE * 0.48) -
+      -fLatFront * Math.cos(this.steerAngle) * (WHEELBASE * 0.48) +
       fLatRear * (WHEELBASE * 0.52);
-    yawTorque -= this.yawRate * (speed < 4 ? 14000 : 1200);
+    // Natural yaw damping keeps high-speed stability and controllable drifts
+    const yawDamp = speed < 4 ? 12000 : controls.handbrake ? 1100 : 1650;
+    yawTorque -= this.yawRate * yawDamp;
 
-    vLong += (aLong + vLat * this.yawRate) * dt;
-    vLat += (aLat - vLong * this.yawRate) * dt;
+    vLong += (aLong - vLat * this.yawRate) * dt;
+    vLat += (aLat + vLong * this.yawRate) * dt;
     this.yawRate += (yawTorque / inertiaY) * dt;
     vLong = Math.max(-20, Math.min(102, vLong)); // up to ~367 km/h with upgrades + NOS
 
@@ -808,11 +870,13 @@ export class VehiclePhysics {
     const longComp = Math.max(-0.045, Math.min(0.045, -this.prevLongAccel * 0.0022 * suspRollDamp));
     const latComp = Math.max(-0.055, Math.min(0.055, this.prevLatAccel * 0.003 * suspRollDamp));
     const bumpBase =
-      this.surface === 'offroad'
-        ? 0.042 * speedFactor
-        : this.surface === 'kerb'
+      this.surface === 'dirt'
+        ? 0.046 * speedFactor
+        : this.surface === 'gravel'
           ? 0.028 * speedFactor
-          : 0.004 * speedFactor;
+          : this.surface === 'kerb'
+            ? 0.028 * speedFactor
+            : 0.004 * speedFactor;
     const kerbSignL = !freeRoam && postQ.signedOffset < 0 ? 1.35 : 0.45;
     const kerbSignR = !freeRoam && postQ.signedOffset > 0 ? 1.35 : 0.45;
     const dAlong = postQ.distanceAlong;
@@ -856,8 +920,17 @@ export class VehiclePhysics {
       Math.sin(this.yaw) * postQ.sample.tx + Math.cos(this.yaw) * postQ.sample.tz;
     this.wrongWay = !freeRoam && speed > 4 && forwardDot < -0.35;
 
-    if (!freeRoam && this.lastDistanceAlong > len * 0.8 && this.distanceAlong < len * 0.2) {
-      if (this.startPassedOnce && this.maxLapProgress > 0.65) {
+    // Ordered sector checkpoints (0.25, 0.50, 0.75) prevent lap skipping
+    if (!freeRoam && this.startPassedOnce && this.checkpointsPassed < TOTAL_CHECKPOINTS - 1) {
+      const nextGate = (this.checkpointsPassed + 1) / TOTAL_CHECKPOINTS;
+      if (frac >= nextGate && frac < nextGate + 0.22) {
+        this.checkpointsPassed++;
+      }
+    }
+
+    if (!freeRoam && this.lastDistanceAlong > len * 0.78 && this.distanceAlong < len * 0.22) {
+      const clearedAll = this.checkpointsPassed >= TOTAL_CHECKPOINTS - 1 || this.maxLapProgress > 0.78;
+      if (this.startPassedOnce && clearedAll) {
         if (this.lapTimeMs > 6000) {
           if (this.bestLapMs === null || this.lapTimeMs < this.bestLapMs) {
             this.bestLapMs = this.lapTimeMs;
@@ -870,6 +943,7 @@ export class VehiclePhysics {
           }
           this.lapTimeMs = 0;
           this.maxLapProgress = 0;
+          this.checkpointsPassed = 0;
         }
       }
       this.startPassedOnce = true;
@@ -954,6 +1028,8 @@ export class VehiclePhysics {
       parkingPct: extra.parkingPct,
       headlightsOn: extra.headlightsOn,
       impactFlash: this.impactFlash,
+      checkpoint: this.checkpointsPassed,
+      totalCheckpoints: TOTAL_CHECKPOINTS,
     };
   }
 }
@@ -962,37 +1038,186 @@ export function computeAiControls(
   car: VehiclePhysics,
   sampler: TrackSampler,
   weather: WeatherSettings,
-  skillOffset: number
+  skillOffset: number,
+  context?: AiContext
 ): CarControls {
   const wm = computeWeatherPhysics(weather);
   const speed = Math.hypot(car.vx, car.vz);
-  const lookAhead = Math.max(16, Math.min(48, speed * 0.85 + 14));
+  const difficulty = context?.difficulty ?? 'medium';
+  const roadHW = context?.roadHalfWidth ?? sampler.roadHalfWidth;
+  const maxSafeLane = Math.max(1.8, roadHW - 2.3);
+  const trackLen = context?.trackLength ?? sampler.totalLength;
+
+  // Difficulty profile tuning (calibrated so Hard cleanly stays on tarmac and sets fastest lap times)
+  const diffSpeedScale = difficulty === 'easy' ? 0.78 : difficulty === 'hard' ? 1.0 : 0.9;
+  const diffThrottleCap = difficulty === 'easy' ? 0.74 : difficulty === 'hard' ? 1.0 : 0.89;
+  const diffBrakeMargin = difficulty === 'easy' ? 4.0 : difficulty === 'hard' ? 0.4 : 1.8;
+
+  const lookAhead = Math.max(12, Math.min(46, speed * 0.78 + 11));
+  const nearSample = sampler.sampleAtDistance(car.distanceAlong + lookAhead * 0.5);
   const targetSample = sampler.sampleAtDistance(car.distanceAlong + lookAhead);
   const farSample = sampler.sampleAtDistance(car.distanceAlong + lookAhead * 1.9);
+  const ultraFarSample = sampler.sampleAtDistance(car.distanceAlong + lookAhead * 3.1);
 
-  const lane = skillOffset * 2.2;
-  const tx = targetSample.x + targetSample.rx * lane;
-  const tz = targetSample.z + targetSample.rz * lane;
+  // Dynamic racing line: bias outside before corners, clip inside apex through corners
+  const entryCurv = farSample.curvature;
+  const apexCurv = nearSample.curvature + targetSample.curvature * 0.5;
+  let racingLineOffset = skillOffset * 0.95;
+  if (Math.abs(apexCurv) > 0.004) {
+    // Inside apex bias
+    racingLineOffset = Math.sign(apexCurv) * Math.min(maxSafeLane * 0.58, Math.abs(apexCurv) * 180);
+  } else if (Math.abs(entryCurv) > 0.006) {
+    // Setup on outside entry before turn-in
+    racingLineOffset = -Math.sign(entryCurv) * Math.min(maxSafeLane * 0.48, Math.abs(entryCurv) * 110);
+  }
+
+  // Overtaking & collision avoidance against other AI cars and the player
+  let overtakeBias = 0;
+  let avoidSlowFactor = 1.0;
+  let emergencyBrake = 0;
+  let defensiveLane = false;
+
+  if (context && context.rivals.length > 0) {
+    const carSample = sampler.samples[car.sampleIndex] ?? nearSample;
+    const carOffset = (car.x - carSample.x) * carSample.rx + (car.z - carSample.z) * carSample.rz;
+
+    let nearestAheadGap = 999;
+    let nearestAheadOffset = 0;
+    let nearestAheadSpeed = 999;
+    let nearestAheadIsPlayer = false;
+
+    for (let i = 0; i < context.rivals.length; i++) {
+      const r = context.rivals[i];
+      const dx = r.x - car.x;
+      const dz = r.z - car.z;
+      if (dx * dx + dz * dz < 0.36) continue; // skip self
+
+      // Shortest wrapped forward distance along track
+      let ds = r.distanceAlong - car.distanceAlong;
+      if (ds > trackLen * 0.5) ds -= trackLen;
+      if (ds < -trackLen * 0.5) ds += trackLen;
+
+      const latGap = r.signedOffset - carOffset;
+      const absLat = Math.abs(latGap);
+      const rSpeed = Math.hypot(r.vx, r.vz);
+
+      // Side-by-side collision avoidance
+      if (Math.abs(ds) < 6.2 && absLat < 3.4) {
+        const pushSign = latGap >= 0 ? -1 : 1;
+        const urgency = 1 - Math.max(0, absLat - 1.5) / 2.2;
+        overtakeBias += pushSign * (2.6 + urgency * 2.4);
+        if (ds > 0 && absLat < 2.3) {
+          avoidSlowFactor = Math.min(avoidSlowFactor, 0.72);
+        }
+      }
+
+      // Track closest slower vehicle directly ahead for overtaking
+      if (ds > 3.5 && ds < 34 && absLat < 3.5 && ds < nearestAheadGap) {
+        nearestAheadGap = ds;
+        nearestAheadOffset = r.signedOffset;
+        nearestAheadSpeed = rSpeed;
+        nearestAheadIsPlayer = r.isPlayer;
+      }
+
+      // Player close behind: mildly hold defensive inside line on straights (hard/medium)
+      if (
+        r.isPlayer &&
+        difficulty !== 'easy' &&
+        ds < -2.5 &&
+        ds > -18 &&
+        Math.abs(apexCurv) < 0.008 &&
+        absLat < 4.5
+      ) {
+        defensiveLane = true;
+      }
+    }
+
+    if (nearestAheadGap < 34 && (speed > nearestAheadSpeed - 2.5 || nearestAheadGap < 16)) {
+      // Pick whichever side has more open room within road bounds
+      const roomRight = maxSafeLane - nearestAheadOffset;
+      const roomLeft = maxSafeLane + nearestAheadOffset;
+      const passDir = roomRight >= roomLeft ? 1 : -1;
+      const passTarget = nearestAheadOffset + passDir * 3.85;
+      racingLineOffset = Math.max(-maxSafeLane, Math.min(maxSafeLane, passTarget));
+
+      // Brake safely only if still blocked directly in front at close range
+      const latClear = Math.abs(nearestAheadOffset - carOffset);
+      if (nearestAheadGap < 11.5 && latClear < 2.45 && speed > nearestAheadSpeed + 1.5) {
+        emergencyBrake = Math.min(0.85, (11.5 - nearestAheadGap) / 10);
+        avoidSlowFactor = Math.min(avoidSlowFactor, nearestAheadIsPlayer ? 0.55 : 0.45);
+      } else if (nearestAheadGap < 18 && latClear < 2.2) {
+        avoidSlowFactor = Math.min(avoidSlowFactor, 0.8);
+      }
+    } else if (defensiveLane && Math.abs(carOffset) < maxSafeLane * 0.6) {
+      racingLineOffset = Math.max(-maxSafeLane * 0.45, Math.min(maxSafeLane * 0.45, carOffset * 0.7));
+    }
+  }
+
+  const desiredLane = Math.max(
+    -maxSafeLane,
+    Math.min(maxSafeLane, racingLineOffset + overtakeBias)
+  );
+  // Smooth lane changes to avoid twitchy zig-zagging
+  car.aiLaneOffset += (desiredLane - car.aiLaneOffset) * 0.08;
+
+  const tx = targetSample.x + targetSample.rx * car.aiLaneOffset;
+  const tz = targetSample.z + targetSample.rz * car.aiLaneOffset;
 
   const desiredYaw = Math.atan2(tx - car.x, tz - car.z);
   let diff = desiredYaw - car.yaw;
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;
 
-  const steer = Math.max(-1, Math.min(1, diff * 2.1));
-  const curv = Math.max(Math.abs(targetSample.curvature), Math.abs(farSample.curvature));
-  const safeLatA = 11.5 * Math.max(0.45, wm.asphaltGrip);
-  const cornerSpeed = curv > 0.004 ? Math.sqrt(safeLatA / curv) : 85;
-  const targetSpeed = cornerSpeed * (0.76 + (skillOffset + 1) * 0.09);
+  const steer = Math.max(-1, Math.min(1, diff * 2.25));
 
-  let throttle = 0.85;
-  let brake = 0;
-  if (speed > targetSpeed + 4) {
-    throttle = 0.08;
-    brake = Math.min(0.9, (speed - targetSpeed) / 18);
-  } else if (speed > targetSpeed) {
-    throttle = 0.35;
+  // Corner braking using multi-point curvature preview (near, target, far, ultra-far)
+  // Note: sample.curvature is signed turn angle per meter (1/radius), so combine with geometric heading delta
+  const nearCurv = Math.max(Math.abs(nearSample.curvature), Math.abs(targetSample.curvature));
+  const upcomingCurv = Math.max(Math.abs(farSample.curvature), Math.abs(ultraFarSample.curvature) * 0.85);
+  let dHeadFar = Math.atan2(farSample.tx, farSample.tz) - Math.atan2(nearSample.tx, nearSample.tz);
+  while (dHeadFar > Math.PI) dHeadFar -= Math.PI * 2;
+  while (dHeadFar < -Math.PI) dHeadFar += Math.PI * 2;
+  const geomCurv = Math.abs(dHeadFar) / Math.max(12, lookAhead * 1.35);
+  const curv = Math.max(nearCurv, upcomingCurv, geomCurv);
+
+  const gripScale = Math.max(0.45, wm.asphaltGrip * (car.surface === 'gravel' ? 0.85 : car.surface === 'dirt' ? 0.68 : 1.0));
+  const safeLatA = (difficulty === 'hard' ? 9.8 : difficulty === 'medium' ? 8.8 : 7.6) * gripScale;
+  const cornerSpeed = curv > 0.0014 ? Math.sqrt(safeLatA / curv) : 92;
+
+  // Mild player-position awareness so races stay competitive without unfair warping
+  let packPace = 1.0;
+  if (context?.playerProgress !== undefined) {
+    const gap = context.playerProgress - car.getProgressScore(trackLen);
+    if (gap > 0.06) {
+      packPace += Math.min(0.08, gap * (difficulty === 'easy' ? 0.12 : 0.24));
+    } else if (gap < -0.14) {
+      packPace -= Math.min(0.07, Math.abs(gap) * (difficulty === 'easy' ? 0.18 : 0.1));
+    }
   }
+
+  const skillFactor = 0.88 + skillOffset * 0.06;
+  const targetSpeed = cornerSpeed * diffSpeedScale * skillFactor * packPace * avoidSlowFactor;
+
+  let throttle = diffThrottleCap;
+  let brake = emergencyBrake;
+
+  if (speed > targetSpeed + diffBrakeMargin) {
+    throttle = 0.02;
+    brake = Math.max(brake, Math.min(0.96, (speed - targetSpeed) / 10));
+  } else if (speed > targetSpeed) {
+    throttle = Math.min(throttle, 0.25);
+  } else if (Math.abs(diff) > 0.35) {
+    throttle = Math.min(throttle, 0.45);
+  }
+
+  // Use NOS sparingly on long clean straights (hard difficulty only)
+  const useNos =
+    difficulty === 'hard' &&
+    curv < 0.005 &&
+    Math.abs(diff) < 0.12 &&
+    speed > 28 &&
+    speed < targetSpeed - 12 &&
+    car.nos > 35;
 
   return {
     throttle,
@@ -1000,7 +1225,7 @@ export function computeAiControls(
     reverse: false,
     steer,
     handbrake: false,
-    nos: false,
+    nos: useNos,
     horn: false,
     shiftUp: false,
     shiftDown: false,

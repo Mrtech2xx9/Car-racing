@@ -74,7 +74,16 @@ import {
   WheelMapping,
 } from './game/types';
 
-const CAMERA_MODES: CameraMode[] = ['cockpit', 'chase', 'front', 'side', 'rear'];
+const CAMERA_MODES: CameraMode[] = [
+  'chase',
+  'close',
+  'far',
+  'hood',
+  'cockpit',
+  'front',
+  'side',
+  'rear',
+];
 const HEADLIGHT_MODES: Array<'auto' | 'on' | 'off'> = ['auto', 'on', 'off'];
 
 const INITIAL_TELEMETRY: CarTelemetry = {
@@ -125,6 +134,8 @@ const INITIAL_TELEMETRY: CarTelemetry = {
   parkingPct: 0,
   headlightsOn: false,
   impactFlash: 0,
+  checkpoint: 0,
+  totalCheckpoints: 4,
 };
 
 export default function App() {

@@ -219,8 +219,8 @@ export function SettingsPanel({
           </div>
           <ToggleRow
             label="Camera Shake"
-            checked={graphics.cameraShake ?? true}
-            onToggle={() => onChangeGraphics({ ...graphics, cameraShake: !(graphics.cameraShake ?? true) })}
+            checked={graphics.cameraShake ?? false}
+            onToggle={() => onChangeGraphics({ ...graphics, cameraShake: !(graphics.cameraShake ?? false) })}
           />
           <div>
             <div className="mb-1 flex justify-between text-[11px] text-zinc-400">

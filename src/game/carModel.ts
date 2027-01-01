@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { CarCustomization, CarModelSpec, WheelMapping } from './types';
+import type { ProceduralTextureSet } from './textures';
 import {
   createHeadlightVolumetricCones,
   HeadlightVolumetricRig,
@@ -56,11 +57,14 @@ interface WheelRigEntry {
   basePos: THREE.Vector3;
 }
 
-function attachSpoilerAndKit(bodyGroup: THREE.Group) {
+function attachSpoilerAndKit(bodyGroup: THREE.Group, textures?: ProceduralTextureSet | null) {
   const carbonMat = new THREE.MeshStandardMaterial({
     color: 0x16181d,
     metalness: 0.35,
-    roughness: 0.42,
+    roughness: textures?.carbonRoughnessMap ? 0.85 : 0.42,
+    normalMap: textures?.carbonNormalMap || null,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: textures?.carbonRoughnessMap || null,
   });
   const accentMat = new THREE.MeshPhysicalMaterial({
     color: 0xe11d2a,
@@ -143,7 +147,8 @@ export function createGtCarRig(
   colorHex: string,
   contactShadowTex: THREE.Texture,
   isPlayer: boolean,
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  textures?: ProceduralTextureSet | null
 ): CarRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -177,7 +182,10 @@ export function createGtCarRig(
     new THREE.MeshStandardMaterial({
       color: 0x16181d,
       metalness: 0.28,
-      roughness: 0.46,
+      roughness: textures?.carbonRoughnessMap ? 0.86 : 0.46,
+      normalMap: textures?.carbonNormalMap || null,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: textures?.carbonRoughnessMap || null,
     })
   );
 
@@ -195,8 +203,11 @@ export function createGtCarRig(
   const tireMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x18181b,
-      roughness: 0.88,
+      roughness: textures?.tireRoughnessMap ? 0.96 : 0.88,
       metalness: 0.04,
+      normalMap: textures?.tireNormalMap || null,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: textures?.tireRoughnessMap || null,
     })
   );
 
@@ -351,7 +362,7 @@ export function createGtCarRig(
   bodyGroup.add(pL, pR);
 
   // Add customizable spoiler & body kits
-  const kitParts = attachSpoilerAndKit(bodyGroup);
+  const kitParts = attachSpoilerAndKit(bodyGroup, textures);
   kitParts.gtWingGroup.visible = true;
   kitParts.accentMat.color.set(colorHex);
 
@@ -1065,11 +1076,12 @@ export async function loadCustomCarRig(
   colorHex: string,
   contactShadowTex: THREE.Texture,
   isSoftwareGl: boolean,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  textures?: ProceduralTextureSet | null
 ): Promise<CarRig> {
   if (!spec.url || spec.format === 'builtin') {
     onProgress?.(100);
-    return createGtCarRig(colorHex, contactShadowTex, true, isSoftwareGl);
+    return createGtCarRig(colorHex, contactShadowTex, true, isSoftwareGl, textures);
   }
   const templateObj = await preloadCarTemplate(spec, onProgress);
   onProgress?.(95);
