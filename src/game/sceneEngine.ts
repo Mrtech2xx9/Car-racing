@@ -137,8 +137,14 @@ function intersectCameraRayAabb(
   return tMin >= 0 && tMin <= 1 ? tMin : 2;
 }
 
-const AI_COLORS = ['#1d4ed8', '#f97316', '#16a34a', '#eab308', '#9333ea'];
-const AI_NAMES = ['Racer', 'SpeedPro', 'Legend', 'TurboMax', 'DreamRacer'];
+const AI_COLORS = [
+  '#1d4ed8', '#f97316', '#16a34a', '#eab308', '#9333ea', '#06b6d4',
+  '#ec4899', '#84cc16', '#ef4444', '#6366f1', '#14b8a6', '#f43f5e',
+];
+const AI_NAMES = [
+  'ApexVeloce', 'SpeedPro', 'NightHawk', 'TurboMax', 'DriftKing', 'SilverArrow',
+  'VortexGT', 'RedlineX', 'IronPulse', 'CarbonAce', 'NitroStorm', 'DravyronPro',
+];
 
 // Internal flat coordinate frame used only when no GLB map is loaded yet
 const EMPTY_STAGE_TRACK: TrackDefinition = {
@@ -380,6 +386,9 @@ export class RacingSceneEngine {
   private paused = false;
   private headlightOverride: 'auto' | 'on' | 'off' = 'auto';
   private showcaseAngleOffset = 0;
+  private showcaseZoom = 1.0;
+  private showcasePreset: 'orbit' | 'hero' | 'front' | 'rear' | 'side' = 'hero';
+  private showroomStage: THREE.Group | null = null;
   private sessionMaxSpeedKmh = 0;
   private sessionDistanceM = 0;
   private allowDamage = true;
@@ -584,6 +593,10 @@ export class RacingSceneEngine {
   public playCountdownBeep(go: boolean): void {
     this.audio.start();
     this.audio.playCountdownBeep(go);
+  }
+
+  public playCinematicStartup(): void {
+    this.audio.playCinematicStartup();
   }
 
   public setCarColor(hex: string): void {
@@ -1128,6 +1141,19 @@ export class RacingSceneEngine {
 
   public adjustShowcaseAngle(deltaRad: number): void {
     this.showcaseAngleOffset += deltaRad;
+    if (this.showcasePreset !== 'orbit') this.showcasePreset = 'hero';
+  }
+
+  public adjustShowcaseZoom(delta: number): void {
+    this.showcaseZoom = Math.max(0.68, Math.min(1.55, this.showcaseZoom + delta));
+  }
+
+  public setShowcasePreset(preset: 'orbit' | 'hero' | 'front' | 'rear' | 'side'): void {
+    this.showcasePreset = preset;
+    if (preset === 'front') this.showcaseAngleOffset = 0;
+    else if (preset === 'rear') this.showcaseAngleOffset = Math.PI;
+    else if (preset === 'side') this.showcaseAngleOffset = Math.PI * 0.5;
+    else if (preset === 'hero') this.showcaseAngleOffset = 0.62;
   }
 
   public getSessionStats(): { maxSpeedKmh: number; distanceM: number; driftScore: number } {
@@ -2829,7 +2855,7 @@ export class RacingSceneEngine {
   private rebuildAiCars(): void {
     this.clearAiCars();
     if (this.isMultiplayer || !this.isRacing) return;
-    const count = Math.max(0, Math.min(5, this.assists.aiOpponents));
+    const count = Math.max(0, Math.min(12, this.assists.aiOpponents));
     const shadowTex = this.textures?.contactShadow || this.getFallbackShadow();
 
     const diffOffset =
@@ -4047,32 +4073,69 @@ export class RacingSceneEngine {
     const rRoll = this.renderPlayerRoll;
 
     if (!this.isRacing) {
-      // Smooth showcase orbit around the car (close hero framing in Garage with interactive 360 offset)
-      const ang = this.elapsed * (this.showcaseCloseUp ? 0.2 : 0.14) + this.showcaseAngleOffset;
-      const dist = this.showcaseCloseUp ? 7.6 : 24;
-      const elev = this.showcaseCloseUp ? 2.15 + Math.sin(ang * 0.5) * 0.25 : 8.5 + Math.sin(ang * 0.5) * 1.8;
-      const fx = Math.sin(rYaw);
-      const fz = Math.cos(rYaw);
-      _vecA.set(
-        rxPos + Math.cos(ang) * dist - (this.showcaseCloseUp ? 0 : fx * 5),
-        ryPos + elev,
-        rzPos + Math.sin(ang) * dist - (this.showcaseCloseUp ? 0 : fz * 5)
-      );
-      _vecB.set(
-        rxPos + (this.showcaseCloseUp ? 0 : fx * 5),
-        ryPos + (this.showcaseCloseUp ? 0.72 : 1.25),
-        rzPos + (this.showcaseCloseUp ? 0 : fz * 5)
-      );
-      this.camPos.lerp(_vecA, 1 - Math.exp(-dt * 4.5));
-      this.camLook.lerp(_vecB, 1 - Math.exp(-dt * 4.5));
+      // Attach lightweight illuminated circular showroom turntable beneath active car
+      if (!this.showroomStage) {
+        const grp = new THREE.Group();
+        const baseGeo = new THREE.CylinderGeometry(3.45, 3.7, 0.08, 48);
+        const baseMat = new THREE.MeshStandardMaterial({
+          color: 0x0b0e14,
+          metalness: 0.72,
+          roughness: 0.22,
+          envMapIntensity: 1.5,
+        });
+        const base = new THREE.Mesh(baseGeo, baseMat);
+        base.position.y = -0.02;
+        base.receiveShadow = true;
+
+        const goldRingGeo = new THREE.TorusGeometry(3.52, 0.045, 10, 64);
+        const goldRingMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, toneMapped: false });
+        const goldRing = new THREE.Mesh(goldRingGeo, goldRingMat);
+        goldRing.rotation.x = Math.PI / 2;
+        goldRing.position.y = 0.02;
+
+        const redRingGeo = new THREE.TorusGeometry(3.75, 0.032, 10, 64);
+        const redRingMat = new THREE.MeshBasicMaterial({ color: 0xef4444, toneMapped: false });
+        const redRing = new THREE.Mesh(redRingGeo, redRingMat);
+        redRing.rotation.x = Math.PI / 2;
+        redRing.position.y = 0.015;
+
+        grp.add(base, goldRing, redRing);
+        this.scene.add(grp);
+        this.showroomStage = grp;
+      }
+      this.showroomStage.visible = this.showcaseCloseUp;
+      this.showroomStage.position.set(rxPos, ryPos, rzPos);
+
+      // Smooth interactive showcase camera (supports 360° orbit, Front/Rear/Side/Hero presets & zoom)
+      const autoSpin = this.showcaseCloseUp
+        ? this.showcasePreset === 'orbit'
+          ? this.elapsed * 0.28
+          : 0
+        : this.elapsed * 0.1;
+      const ang = rYaw + Math.PI * 0.5 - this.showcaseAngleOffset - autoSpin;
+      const baseDist = this.showcaseCloseUp ? 6.9 : 8.6;
+      const dist = baseDist * this.showcaseZoom;
+      const elev = this.showcaseCloseUp
+        ? this.showcasePreset === 'side'
+          ? 1.55
+          : 1.95
+        : 2.35 + Math.sin(this.elapsed * 0.28) * 0.18;
+
+      _vecA.set(rxPos + Math.cos(ang) * dist, ryPos + elev, rzPos + Math.sin(ang) * dist);
+      _vecB.set(rxPos, ryPos + (this.showcaseCloseUp ? 0.66 : 0.78), rzPos);
+
+      this.camPos.lerp(_vecA, 1 - Math.exp(-dt * 5.2));
+      this.camLook.lerp(_vecB, 1 - Math.exp(-dt * 5.2));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
-      this.currentFov += ((this.showcaseCloseUp ? 42 : 52) - this.currentFov) * (1 - Math.exp(-dt * 4));
+      this.currentFov += ((this.showcaseCloseUp ? 40 : 44) - this.currentFov) * (1 - Math.exp(-dt * 4));
       if (Math.abs(this.camera.fov - this.currentFov) > 0.12) {
         this.camera.fov = this.currentFov;
         this.camera.updateProjectionMatrix();
       }
       return;
+    } else if (this.showroomStage) {
+      this.showroomStage.visible = false;
     }
 
     const fx = Math.sin(rYaw);
@@ -4473,6 +4536,18 @@ export class RacingSceneEngine {
     this.importedTemplates = [];
     disposeCarTemplateCache();
     this.playerRig?.dispose();
+    if (this.showroomStage) {
+      this.scene.remove(this.showroomStage);
+      this.showroomStage.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          (o as THREE.Mesh).geometry.dispose();
+          const m = (o as THREE.Mesh).material;
+          if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
+          else m?.dispose();
+        }
+      });
+      this.showroomStage = null;
+    }
     this.textures?.dispose();
     this.contactShadowFallback?.dispose();
     this.trackLampBeams?.dispose();

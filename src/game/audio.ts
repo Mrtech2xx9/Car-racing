@@ -404,6 +404,75 @@ export class RacingAudioEngine {
     }
   }
 
+  public playCinematicStartup(): void {
+    if (!this.started) this.start();
+    if (!this.ctx || !this.master || !this.enabled) return;
+    try {
+      const now = this.ctx.currentTime;
+      // Realistic V10/V12 ignition crank + dramatic bark + idle settle
+      const sub = this.ctx.createOscillator();
+      const lead = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      sub.type = 'sawtooth';
+      lead.type = 'triangle';
+      filter.type = 'lowpass';
+      filter.Q.value = 2.6;
+
+      sub.frequency.setValueAtTime(34, now);
+      sub.frequency.exponentialRampToValueAtTime(58, now + 0.35);
+      sub.frequency.exponentialRampToValueAtTime(148, now + 0.65);
+      sub.frequency.exponentialRampToValueAtTime(76, now + 1.35);
+      sub.frequency.exponentialRampToValueAtTime(52, now + 2.2);
+
+      lead.frequency.setValueAtTime(68, now);
+      lead.frequency.exponentialRampToValueAtTime(296, now + 0.65);
+      lead.frequency.exponentialRampToValueAtTime(152, now + 1.35);
+      lead.frequency.exponentialRampToValueAtTime(104, now + 2.2);
+
+      filter.frequency.setValueAtTime(220, now);
+      filter.frequency.exponentialRampToValueAtTime(2200, now + 0.68);
+      filter.frequency.exponentialRampToValueAtTime(680, now + 1.8);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.26 * this.sfxVolume, now + 0.14);
+      gain.gain.linearRampToValueAtTime(0.32 * this.sfxVolume, now + 0.62);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 2.4);
+
+      sub.connect(filter);
+      lead.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+      sub.start(now);
+      lead.start(now);
+      sub.stop(now + 2.45);
+      lead.stop(now + 2.45);
+
+      // Subtle metallic racing sting chord as logo reveals
+      const chordStart = now + 1.2;
+      [110, 164.81, 220, 329.63].forEach((freq) => {
+        const o = this.ctx!.createOscillator();
+        const g = this.ctx!.createGain();
+        const f = this.ctx!.createBiquadFilter();
+        o.type = 'sawtooth';
+        o.frequency.value = freq;
+        f.type = 'lowpass';
+        f.frequency.setValueAtTime(480, chordStart);
+        f.frequency.exponentialRampToValueAtTime(1400, chordStart + 0.8);
+        g.gain.setValueAtTime(0.001, chordStart);
+        g.gain.linearRampToValueAtTime(0.04 * this.sfxVolume, chordStart + 0.45);
+        g.gain.exponentialRampToValueAtTime(0.001, chordStart + 2.8);
+        o.connect(f);
+        f.connect(g);
+        g.connect(this.master!);
+        o.start(chordStart);
+        o.stop(chordStart + 2.9);
+      });
+    } catch {
+      // ignore autoplay restrictions
+    }
+  }
+
   public playShift(): void {
     if (!this.ctx || !this.master || !this.enabled || !this.noiseBuf) return;
     try {

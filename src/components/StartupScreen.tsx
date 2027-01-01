@@ -1,81 +1,197 @@
 import { useEffect, useState } from 'react';
-import { Gauge } from 'lucide-react';
+import { ChevronRight, FastForward, Volume2 } from 'lucide-react';
 
 interface StartupScreenProps {
   progress: number;
   statusText: string;
   ready: boolean;
+  skipIntroPreference: boolean;
+  onToggleSkipPreference: (val: boolean) => void;
+  onPlayStartupAudio: () => void;
   onEnter: () => void;
 }
 
-const LOADING_TIPS = [
-  'Import your own GLB car models in the Admin Panel and customize them in the Garage.',
-  'Toggle Headlights and Left/Right Indicator lights right from the driving HUD.',
-  'Choose Low, Medium, High, Ultra, or Auto-Detect Graphics in Settings for peak FPS.',
-  'Switch between Cockpit, Chase, Front, Side, and Rear cameras mid-race.',
-  'Chain handbrake slides in Drift Challenge to build huge score multipliers.',
-];
+type IntroPhase = 'black' | 'headlights' | 'reveal' | 'logo' | 'tagline' | 'ready';
 
-export function StartupScreen({ progress, statusText, ready, onEnter }: StartupScreenProps) {
-  const [tipIdx, setTipIdx] = useState(0);
+export function StartupScreen({
+  progress,
+  statusText,
+  ready,
+  skipIntroPreference,
+  onToggleSkipPreference,
+  onPlayStartupAudio,
+  onEnter,
+}: StartupScreenProps) {
+  const [phase, setPhase] = useState<IntroPhase>('black');
+  const [soundPrompted, setSoundPrompted] = useState(false);
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setTipIdx((v) => (v + 1) % LOADING_TIPS.length);
-    }, 3200);
-    return () => window.clearInterval(id);
+    const t1 = window.setTimeout(() => setPhase('headlights'), 450);
+    const t2 = window.setTimeout(() => setPhase('reveal'), 1300);
+    const t3 = window.setTimeout(() => setPhase('logo'), 2200);
+    const t4 = window.setTimeout(() => setPhase('tagline'), 3100);
+    const t5 = window.setTimeout(() => setPhase('ready'), 3900);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+      window.clearTimeout(t4);
+      window.clearTimeout(t5);
+    };
   }, []);
 
+  const handleTapStartAudio = () => {
+    if (!soundPrompted) {
+      setSoundPrompted(true);
+      onPlayStartupAudio();
+    }
+  };
+
+  const veilOpacity =
+    phase === 'black'
+      ? 'bg-black/98'
+      : phase === 'headlights'
+        ? 'bg-black/88'
+        : phase === 'reveal'
+          ? 'bg-gradient-to-b from-black/75 via-black/35 to-black/88'
+          : 'bg-gradient-to-b from-black/72 via-black/28 to-black/90';
+
+  const showHeadlights = phase !== 'black';
+  const showLogo = phase === 'logo' || phase === 'tagline' || phase === 'ready';
+  const showTagline = phase === 'tagline' || phase === 'ready';
+
   return (
-    <div className="safe-hud-insets fixed inset-0 z-50 flex flex-col justify-between bg-gradient-to-b from-black/85 via-black/45 to-black/95 px-6 py-4 sm:px-10 sm:py-8">
-      {/* Subtle animated headlight sweep beam */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -left-1/4 top-1/2 h-44 w-[150%] -translate-y-1/2 -rotate-6 bg-gradient-to-r from-transparent via-amber-400/12 to-transparent animate-pulse" />
+    <div
+      onClick={handleTapStartAudio}
+      className={`safe-hud-insets fixed inset-0 z-50 flex flex-col justify-between px-6 py-5 transition-colors duration-1000 sm:px-10 sm:py-7 ${veilOpacity}`}
+    >
+      {/* Headlight reveal dual beams */}
+      <div
+        className={`pointer-events-none fixed inset-0 overflow-hidden transition-opacity duration-700 ${
+          showHeadlights ? 'opacity-100' : 'opacity-0'
+        }`}
+      >
+        <div
+          className={`absolute left-[18%] top-[52%] h-24 w-72 -translate-y-1/2 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,250,230,0.85)_0%,rgba(59,130,246,0.22)_45%,transparent_75%)] blur-md transition-all duration-1000 ${
+            phase === 'headlights' ? 'scale-125 opacity-100' : 'scale-100 opacity-35'
+          }`}
+        />
+        <div
+          className={`absolute right-[18%] top-[52%] h-24 w-72 -translate-y-1/2 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,250,230,0.85)_0%,rgba(59,130,246,0.22)_45%,transparent_75%)] blur-md transition-all duration-1000 ${
+            phase === 'headlights' ? 'scale-125 opacity-100' : 'scale-100 opacity-35'
+          }`}
+        />
+        {/* Racing red horizontal horizon streak */}
+        <div
+          className={`absolute left-0 right-0 top-1/2 h-[2px] bg-gradient-to-r from-transparent via-red-600/70 to-transparent transition-opacity duration-1000 ${
+            showLogo ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
       </div>
 
-      {/* Top Version Bar */}
-      <div className="relative z-10 flex items-center justify-between text-[11px] font-mono-tech text-amber-300/80 sm:text-xs">
-        <span>REAL DRIVE SIMULATOR</span>
-        <span>v2.5 · BUILD 2027</span>
+      {/* Top Controls: Audio cue + Skip Intro */}
+      <div className="relative z-10 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 font-mono-tech text-[10px] tracking-[0.22em] text-zinc-400 sm:text-xs">
+          <span className="text-red-500">DRAVYRON</span>
+          <span className="text-zinc-600">|</span>
+          <span>PART 1 · ENGINE v3</span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {!soundPrompted && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleTapStartAudio();
+              }}
+              className="flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-zinc-950/85 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 hover:bg-zinc-900"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              Engine Audio
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPlayStartupAudio();
+              onEnter();
+            }}
+            className="flex items-center gap-1.5 rounded-lg border border-white/20 bg-zinc-950/85 px-3 py-1.5 font-display text-[11px] font-bold tracking-wider text-zinc-200 hover:border-red-500/60 hover:text-white"
+          >
+            <FastForward className="h-3.5 w-3.5 text-red-500" />
+            SKIP INTRO
+          </button>
+        </div>
       </div>
 
-      {/* Center Premium Logo */}
+      {/* Center Metallic Logo & Tagline */}
       <div className="relative z-10 flex flex-col items-center text-center">
-        <div className="mb-2 flex h-11 w-11 items-center justify-center rounded-xl border border-amber-400/45 bg-black/75 shadow-[0_0_40px_rgba(212,175,55,0.28)] sm:mb-3 sm:h-14 sm:w-14">
-          <Gauge className="h-6 w-6 text-amber-400 sm:h-8 sm:w-8" />
+        <div
+          className={`transition-all duration-700 ${
+            showLogo ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-6 scale-95 opacity-0'
+          }`}
+        >
+          <div className="font-display text-4xl font-black italic tracking-[0.06em] text-transparent bg-clip-text bg-gradient-to-b from-white via-zinc-200 to-zinc-500 drop-shadow-[0_10px_28px_rgba(0,0,0,0.95)] sm:text-7xl">
+            DRAVYRON
+          </div>
+          <div className="-mt-1 font-display text-2xl font-black italic tracking-[0.26em] text-transparent bg-clip-text bg-gradient-to-b from-red-400 via-red-600 to-red-800 drop-shadow-[0_6px_22px_rgba(220,38,38,0.45)] sm:-mt-2 sm:text-5xl">
+            RACING
+          </div>
         </div>
-        <h1 className="font-display text-4xl font-bold tracking-[0.14em] text-transparent bg-clip-text bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 drop-shadow-[0_6px_24px_rgba(0,0,0,0.9)] sm:text-7xl">
-          REAL DRIVE
-        </h1>
-        <div className="mt-0.5 font-display text-xs tracking-[0.55em] text-zinc-200 sm:mt-1 sm:text-base">
-          RACING
+
+        <div
+          className={`mt-3 font-display text-[11px] font-semibold italic tracking-[0.38em] text-zinc-200 drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] transition-all duration-700 sm:mt-4 sm:text-sm ${
+            showTagline ? 'translate-y-0 opacity-100' : 'translate-y-3 opacity-0'
+          }`}
+        >
+          FEEL THE ROAD. OWN THE RACE.
         </div>
       </div>
 
-      {/* Bottom Loading Progress / Enter Trigger */}
+      {/* Bottom Loading / Enter Action + Skip Intro Preference */}
       <div className="relative z-10 mx-auto w-full max-w-xl">
-        <div className="mb-1.5 flex items-center justify-between text-[11px] font-mono-tech sm:mb-2 sm:text-xs">
+        <div className="mb-1.5 flex items-center justify-between text-[11px] font-mono-tech">
           <span className="truncate pr-3 text-zinc-300">{statusText}</span>
-          <span className="shrink-0 text-amber-300">{Math.round(progress)}%</span>
+          <span className="shrink-0 text-amber-400">{Math.round(progress)}%</span>
         </div>
-        <div className="h-2 w-full overflow-hidden rounded-full border border-amber-500/25 bg-zinc-950/90">
+        <div className="h-1.5 w-full overflow-hidden rounded-full border border-white/15 bg-zinc-950/90">
           <div
-            className="h-full bg-gradient-to-r from-amber-600 via-amber-400 to-yellow-200 transition-all duration-300"
+            className="h-full bg-gradient-to-r from-red-600 via-amber-400 to-yellow-300 transition-all duration-300"
             style={{ width: `${Math.min(100, progress)}%` }}
           />
         </div>
-        <p className="mt-2 hidden text-center text-xs text-zinc-400 sm:block">{LOADING_TIPS[tipIdx]}</p>
 
-        {ready && (
-          <div className="mt-3 flex justify-center sm:mt-5">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <label
+            onClick={(e) => e.stopPropagation()}
+            className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-400 hover:text-zinc-200"
+          >
+            <input
+              type="checkbox"
+              checked={skipIntroPreference}
+              onChange={(e) => onToggleSkipPreference(e.target.checked)}
+              className="h-3.5 w-3.5 accent-amber-400"
+            />
+            Skip intro on next launch
+          </label>
+
+          {ready && (
             <button
-              onClick={onEnter}
-              className="rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-600 via-amber-500 to-amber-600 px-8 py-2.5 font-display text-xs font-bold tracking-[0.22em] text-zinc-950 shadow-[0_0_28px_rgba(212,175,55,0.4)] transition hover:brightness-110 active:scale-95 sm:px-10 sm:py-3 sm:text-sm sm:tracking-[0.25em]"
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onPlayStartupAudio();
+                onEnter();
+              }}
+              className="flex items-center gap-2 rounded-lg border border-amber-300/80 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 px-7 py-2.5 font-display text-xs font-black tracking-[0.2em] text-zinc-950 shadow-[0_0_26px_rgba(250,204,21,0.4)] hover:brightness-110 active:scale-95 sm:px-9 sm:text-sm"
             >
-              ENTER MAIN MENU
+              PLAY NOW
+              <ChevronRight className="h-4 w-4" />
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

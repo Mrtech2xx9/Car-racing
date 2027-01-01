@@ -948,6 +948,78 @@ function buildRigFromObject(
   // Add customizable spoiler & body kits (only visible when player toggles them)
   const kitParts = isPlayer ? attachSpoilerAndKit(bodyGroup) : null;
 
+  // Custom neon underglow strip & point light (only visible when neonColor is selected)
+  const neonMat = new THREE.MeshBasicMaterial({
+    color: 0x00d2ff,
+    transparent: true,
+    opacity: 0.52,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
+  const neonGeo = new THREE.PlaneGeometry(2.35, 4.75);
+  const neonStrip = new THREE.Mesh(neonGeo, neonMat);
+  neonStrip.rotation.x = -Math.PI / 2;
+  neonStrip.position.y = 0.08;
+  neonStrip.visible = false;
+  if (isPlayer) root.add(neonStrip);
+
+  const neonLight = isPlayer ? new THREE.PointLight(0x00d2ff, 0, 8, 2) : null;
+  if (neonLight) {
+    neonLight.position.set(0, 0.25, 0);
+    root.add(neonLight);
+  }
+
+  // Custom license plate canvas texture (rear bumper)
+  const plateCanvas = document.createElement('canvas');
+  plateCanvas.width = 256;
+  plateCanvas.height = 64;
+  const plateCtx = plateCanvas.getContext('2d');
+  const plateTex = new THREE.CanvasTexture(plateCanvas);
+  plateTex.colorSpace = THREE.SRGBColorSpace;
+  const drawPlateText = (rawText: string) => {
+    if (!plateCtx) return;
+    const text = (rawText || 'DRAVYRON').toUpperCase().slice(0, 10);
+    plateCtx.fillStyle = '#f8fafc';
+    plateCtx.fillRect(0, 0, 256, 64);
+    plateCtx.strokeStyle = '#0f172a';
+    plateCtx.lineWidth = 6;
+    plateCtx.strokeRect(3, 3, 250, 58);
+    plateCtx.fillStyle = '#dc2626';
+    plateCtx.fillRect(6, 6, 26, 52);
+    plateCtx.fillStyle = '#0f172a';
+    plateCtx.font = '900 32px Oxanium, Arial Black, sans-serif';
+    plateCtx.textAlign = 'center';
+    plateCtx.textBaseline = 'middle';
+    plateCtx.fillText(text, 140, 34);
+    plateTex.needsUpdate = true;
+  };
+  drawPlateText('DRAVYRON');
+  const plateMat = new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.35, metalness: 0.05 });
+  const plateGeo = new THREE.PlaneGeometry(0.62, 0.16);
+  const plateMesh = new THREE.Mesh(plateGeo, plateMat);
+  plateMesh.position.set(0, 0.52, -2.28);
+  plateMesh.rotation.y = Math.PI;
+  plateMesh.visible = false;
+  if (isPlayer) bodyGroup.add(plateMesh);
+
+  // Racing stripe decal overlay (lightweight additive hood/roof strip)
+  const decalMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.25,
+    metalness: 0.15,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const decalGroup = new THREE.Group();
+  const stripeL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.015, 3.6), decalMat);
+  stripeL.position.set(0.14, 1.32, -0.05);
+  const stripeR = stripeL.clone();
+  stripeR.position.x = -0.14;
+  decalGroup.add(stripeL, stripeR);
+  decalGroup.visible = false;
+  if (isPlayer) bodyGroup.add(decalGroup);
+
   // Active wheel pivot rig management (supports auto-detect AND manual reassignment!)
   let wheelEntries: WheelRigEntry[] = [];
   let currentMapping: WheelMapping = spec.wheelMapping
@@ -1037,10 +1109,39 @@ function buildRigFromObject(
   const dummyPivot = new THREE.Group();
   const dummyMesh = new THREE.Mesh();
 
-  const applyPaint = (hex: string) => {
+  const applyPaint = (hex: string, finish?: string) => {
     kitParts?.accentMat.color.set(hex);
     for (const mat of paintableMats) {
       mat.color.set(hex);
+      if (finish === 'matte') {
+        mat.roughness = 0.72;
+        mat.metalness = 0.12;
+        if (mat instanceof THREE.MeshPhysicalMaterial) mat.clearcoat = 0.08;
+      } else if (finish === 'metallic') {
+        mat.roughness = 0.22;
+        mat.metalness = 0.78;
+        if (mat instanceof THREE.MeshPhysicalMaterial) mat.clearcoat = 1.0;
+      } else if (finish === 'premium') {
+        mat.roughness = 0.1;
+        mat.metalness = 0.88;
+        if (mat instanceof THREE.MeshPhysicalMaterial) {
+          mat.clearcoat = 1.0;
+          mat.clearcoatRoughness = 0.02;
+        }
+      } else if (finish === 'standard') {
+        mat.roughness = 0.36;
+        mat.metalness = 0.18;
+        if (mat instanceof THREE.MeshPhysicalMaterial) mat.clearcoat = 0.55;
+      } else {
+        // gloss default
+        mat.roughness = 0.16;
+        mat.metalness = 0.32;
+        if (mat instanceof THREE.MeshPhysicalMaterial) {
+          mat.clearcoat = 1.0;
+          mat.clearcoatRoughness = 0.04;
+        }
+      }
+      mat.needsUpdate = true;
     }
   };
 
@@ -1066,7 +1167,7 @@ function buildRigFromObject(
       rlSpin: dummyMesh,
       rrSpin: dummyMesh,
     },
-    setColor: applyPaint,
+    setColor: (hex: string) => applyPaint(hex),
     setLights: (nightAmount: number, braking: boolean) => {
       brakeLightMat.emissiveIntensity = braking ? 4.2 : 0.72 + nightAmount * 1.2;
       headlightMat.emissiveIntensity = 0.85 + nightAmount * 4.0;
@@ -1096,12 +1197,39 @@ function buildRigFromObject(
       }
     },
     setCustomization: (custom: CarCustomization) => {
-      applyPaint(custom.paintHex);
+      applyPaint(custom.paintHex, custom.paintFinish);
       if (kitParts) {
         kitParts.gtWingGroup.visible = custom.spoiler === 'gt_wing';
         kitParts.ducktailGroup.visible = custom.spoiler === 'ducktail';
         kitParts.streetKitGroup.visible = custom.bodyKit === 'street';
         kitParts.widebodyGroup.visible = custom.bodyKit === 'widebody';
+      }
+      if (isPlayer) {
+        if (custom.neonColor) {
+          neonStrip.visible = true;
+          neonMat.color.set(custom.neonColor);
+          if (neonLight) {
+            neonLight.color.set(custom.neonColor);
+            neonLight.intensity = 6.5;
+          }
+        } else {
+          neonStrip.visible = false;
+          if (neonLight) neonLight.intensity = 0;
+        }
+        if (custom.plateText && custom.plateText.trim()) {
+          drawPlateText(custom.plateText);
+          plateMesh.visible = true;
+        } else {
+          plateMesh.visible = false;
+        }
+        decalGroup.visible = Boolean(custom.decal && custom.decal !== 'none');
+        if (custom.decal === 'side_graphics') {
+          decalMat.color.set('#facc15');
+        } else if (custom.decal === 'pro_livery') {
+          decalMat.color.set('#ef4444');
+        } else {
+          decalMat.color.set('#f8fafc');
+        }
       }
     },
     setDamage: (damagePct: number) => {
@@ -1130,6 +1258,12 @@ function buildRigFromObject(
       restoreWheels();
       volumetricHeadlights?.dispose();
       kitParts?.dispose();
+      neonGeo.dispose();
+      neonMat.dispose();
+      plateGeo.dispose();
+      plateMat.dispose();
+      plateTex.dispose();
+      decalMat.dispose();
       shadowGeo.dispose();
       shadowMat.dispose();
       brakeBarGeo.dispose();

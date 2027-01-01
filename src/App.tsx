@@ -21,10 +21,12 @@ import { AdminPanel } from './components/AdminPanel';
 import { ApexTrackImportPanel } from './components/ApexTrackImportPanel';
 import { CarCollectionPanel } from './components/CarCollectionPanel';
 import { DailyRewardsPanel } from './components/DailyRewardsPanel';
+import { DravyronModals, NOTIFICATIONS_LIST } from './components/DravyronModals';
+import { InfoModalKind, MainMenu } from './components/MainMenu';
 import { ModesPanel } from './components/ModesPanel';
 import { MultiplayerPanel } from './components/MultiplayerPanel';
 import { PlayerCircuitsPanel } from './components/PlayerCircuitsPanel';
-import { PlayerGaragePanel } from './components/PlayerGaragePanel';
+import { GarageSection, PlayerGaragePanel } from './components/PlayerGaragePanel';
 import { PreRacePanel } from './components/PreRacePanel';
 import { ProfilePanel } from './components/ProfilePanel';
 import { RaceResultsModal } from './components/RaceResultsModal';
@@ -43,6 +45,7 @@ import {
   loadPlayerProfile,
   PlayerProfile,
   savePlayerProfile,
+  xpForNextLevel,
 } from './game/playerProfile';
 import { RacingSceneEngine } from './game/sceneEngine';
 import { loadImportedTracks, saveImportedTracks } from './game/trackImporter';
@@ -59,6 +62,7 @@ import {
   CarUpgrades,
   CareerEvent,
   DEFAULT_GAME_SETTINGS,
+  FULL_PERFORMANCE_PACKAGE_COST,
   GAME_MODES,
   GameMode,
   GameSettings,
@@ -154,11 +158,13 @@ export default function App() {
     });
   }, []);
 
-  // Startup loading screen state
-  const [showStartup, setShowStartup] = useState(true);
+  // Startup loading screen state (respects saved skipIntro preference)
+  const [showStartup, setShowStartup] = useState(() => !profile.skipIntro);
   const [startupProgress, setStartupProgress] = useState(8);
   const [startupStatus, setStartupStatus] = useState('Initializing 3D engine...');
   const [startupReady, setStartupReady] = useState(false);
+  const [infoModal, setInfoModal] = useState<InfoModalKind>(null);
+  const [garageInitialSection, setGarageInitialSection] = useState<GarageSection>('garage');
 
   // Public server catalog & settings (read-only for players; Admin-only edits)
   const [settings, setSettings] = useState<GameSettings>(DEFAULT_GAME_SETTINGS);
@@ -464,14 +470,29 @@ export default function App() {
             ? { ...(prev.bestLapTimesByTrack || {}), [trackId]: params.bestLapMs }
             : prev.bestLapTimesByTrack || {};
 
+        const nextBestPos =
+          params.position >= 1 && (prev.bestPosition === null || params.position < prev.bestPosition)
+            ? params.position
+            : prev.bestPosition;
+        const careerEv = activeCareerEventRef.current;
+        const diamondBonus =
+          careerEv && careerEv.rewardDiamonds && !prev.completedCareerIds.includes(careerEv.id) && params.won
+            ? careerEv.rewardDiamonds
+            : 0;
+        const isMp = Boolean(roomRef.current);
+
         return {
           ...prev,
           xp: nextXp.xp,
           level: nextXp.level,
           credits: prev.credits + params.rewardCredits,
+          diamonds: prev.diamonds + diamondBonus,
           totalRaces: prev.totalRaces + 1,
           wins: prev.wins + (params.won ? 1 : 0),
           losses: prev.losses + (params.won ? 0 : 1),
+          bestPosition: nextBestPos,
+          multiplayerRaces: prev.multiplayerRaces + (isMp ? 1 : 0),
+          multiplayerWins: prev.multiplayerWins + (isMp && params.won ? 1 : 0),
           distanceDrivenKm: prev.distanceDrivenKm + stats.distanceM / 1000,
           bestRaceTimeMs: nextBestTime,
           bestLapTimesByTrack: nextBestLapTimes,
@@ -936,26 +957,146 @@ export default function App() {
   );
 
   const handleChangeCustomization = useCallback(
-    (next: CarCustomization) => {
-      updateProfile((p) => ({ ...p, customization: next }));
+    (next: CarCustomization, cost = 0, label?: string): boolean => {
+      if (cost > 0 && profileRef.current.credits < cost) return false;
+      updateProfile((p) => {
+        if (cost > 0 && p.credits < cost) return p;
+        const nextHistory =
+          cost > 0
+            ? [
+                {
+                  id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  kind: 'customization' as const,
+                  label: label || 'Vehicle Customization',
+                  cost,
+                  currency: 'coins' as const,
+                  carId: activeCarRef.current?.id,
+                  timestamp: Date.now(),
+                },
+                ...p.purchaseHistory,
+              ].slice(0, 120)
+            : p.purchaseHistory;
+        const carId = activeCarRef.current?.id;
+        return {
+          ...p,
+          credits: Math.max(0, p.credits - cost),
+          customization: next,
+          perCarCustomization: carId ? { ...p.perCarCustomization, [carId]: next } : p.perCarCustomization,
+          purchaseHistory: nextHistory,
+        };
+      });
       setCarColor(next.paintHex);
       engineRef.current?.setCarCustomization(next);
       if (room) mpRef.current?.updateProfile(profileRef.current.playerName, next.paintHex);
+      return true;
     },
     [updateProfile, room]
   );
 
-  const handleUpgradePart = useCallback(
-    (part: keyof CarUpgrades, cost: number) => {
+  const handlePurchaseCar = useCallback(
+    (spec: CarModelSpec): boolean => {
+      const price = Math.max(0, spec.price ?? 0);
+      const cur = profileRef.current;
+      if (cur.ownedCarIds.includes(spec.id) || spec.isStarter) return true;
+      if (cur.credits < price) return false;
+      let succeeded = false;
       updateProfile((p) => {
-        if (p.credits < cost || p.upgrades[part] >= 5) return p;
-        const upgrades = { ...p.upgrades, [part]: p.upgrades[part] + 1 };
-        engineRef.current?.setCarUpgrades(upgrades);
-        return { ...p, credits: p.credits - cost, upgrades };
+        if (p.ownedCarIds.includes(spec.id) || p.credits < price) return p;
+        succeeded = true;
+        return {
+          ...p,
+          credits: p.credits - price,
+          ownedCarIds: [...p.ownedCarIds, spec.id],
+          purchaseHistory: [
+            {
+              id: `car-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              kind: 'car' as const,
+              label: `Purchased ${spec.name}`,
+              cost: price,
+              currency: 'coins' as const,
+              carId: spec.id,
+              timestamp: Date.now(),
+            },
+            ...p.purchaseHistory,
+          ].slice(0, 120),
+        };
       });
+      return succeeded || profileRef.current.ownedCarIds.includes(spec.id);
     },
     [updateProfile]
   );
+
+  const handleUpgradePart = useCallback(
+    (part: keyof CarUpgrades, cost: number): boolean => {
+      const cur = profileRef.current;
+      if (cur.credits < cost || (cur.upgrades[part] ?? 1) >= 5) return false;
+      updateProfile((p) => {
+        const curLv = p.upgrades[part] ?? 1;
+        if (p.credits < cost || curLv >= 5) return p;
+        const upgrades = { ...p.upgrades, [part]: curLv + 1 };
+        engineRef.current?.setCarUpgrades(upgrades);
+        const carId = activeCarRef.current?.id;
+        return {
+          ...p,
+          credits: p.credits - cost,
+          upgrades,
+          perCarUpgrades: carId ? { ...p.perCarUpgrades, [carId]: upgrades } : p.perCarUpgrades,
+          purchaseHistory: [
+            {
+              id: `upg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              kind: 'upgrade' as const,
+              label: `${part.toUpperCase()} Lv ${curLv + 1}`,
+              cost,
+              currency: 'coins' as const,
+              carId,
+              timestamp: Date.now(),
+            },
+            ...p.purchaseHistory,
+          ].slice(0, 120),
+        };
+      });
+      return true;
+    },
+    [updateProfile]
+  );
+
+  const handleBuyFullPackage = useCallback((): boolean => {
+    if (profileRef.current.credits < FULL_PERFORMANCE_PACKAGE_COST) return false;
+    updateProfile((p) => {
+      if (p.credits < FULL_PERFORMANCE_PACKAGE_COST) return p;
+      const bump = (v: number | undefined) => Math.min(5, (v ?? 1) + 1);
+      const upgrades: CarUpgrades = {
+        engine: bump(p.upgrades.engine),
+        turbo: bump(p.upgrades.turbo),
+        brakes: bump(p.upgrades.brakes),
+        tires: bump(p.upgrades.tires),
+        suspension: bump(p.upgrades.suspension),
+        gearbox: bump(p.upgrades.gearbox),
+        ecu: bump(p.upgrades.ecu),
+      };
+      engineRef.current?.setCarUpgrades(upgrades);
+      const carId = activeCarRef.current?.id;
+      return {
+        ...p,
+        credits: p.credits - FULL_PERFORMANCE_PACKAGE_COST,
+        upgrades,
+        perCarUpgrades: carId ? { ...p.perCarUpgrades, [carId]: upgrades } : p.perCarUpgrades,
+        purchaseHistory: [
+          {
+            id: `pkg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            kind: 'package' as const,
+            label: 'Full Performance Package (+1 All)',
+            cost: FULL_PERFORMANCE_PACKAGE_COST,
+            currency: 'coins' as const,
+            carId,
+            timestamp: Date.now(),
+          },
+          ...p.purchaseHistory,
+        ].slice(0, 120),
+      };
+    });
+    return true;
+  }, [updateProfile]);
 
   const handleRepairCar = useCallback(() => {
     engineRef.current?.repairPlayerCar();
@@ -1020,6 +1161,17 @@ export default function App() {
         setActiveTab('cars');
         setCarError('Import at least one GLB car model in the Garage before driving.');
         return;
+      }
+      const curCar = activeCarRef.current;
+      const isCurOwned = profileRef.current.ownedCarIds.includes(curCar.id) || Boolean(curCar.isStarter);
+      if (!isCurOwned) {
+        const ownedFallback =
+          publishedCarsRef.current.find(
+            (c) => profileRef.current.ownedCarIds.includes(c.id) || c.isStarter
+          ) || publishedCarsRef.current[0];
+        if (ownedFallback) {
+          void handleSelectCar(ownedFallback);
+        }
       }
 
       if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
@@ -1364,12 +1516,15 @@ export default function App() {
         </div>
       )}
 
-      {/* Startup / Loading Screen */}
+      {/* Cinematic Intro / Startup Screen */}
       {showStartup && (
         <StartupScreen
           progress={startupProgress}
           statusText={startupStatus}
           ready={startupReady}
+          skipIntroPreference={profile.skipIntro}
+          onToggleSkipPreference={(val) => updateProfile((p) => ({ ...p, skipIntro: val }))}
+          onPlayStartupAudio={() => engineRef.current?.playCinematicStartup()}
           onEnter={() => setShowStartup(false)}
         />
       )}
@@ -1390,16 +1545,132 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Menu / Lobby Chrome when NOT racing */}
-      {!showStartup && !isRacing && (
+      {/* DRAVYRON RACING Main Menu (Reference 2) */}
+      {!showStartup && !isRacing && activeTab === 'drive' && (
+        <>
+          <MainMenu
+            profile={profile}
+            carCount={allImportedCars.length}
+            ownedCount={allImportedCars.filter((c) => profile.ownedCarIds.includes(c.id) || c.isStarter).length}
+            liveRoomsCount={liveLobbyCount}
+            hasDailyReward={profile.lastDailyClaimDay !== new Date().toISOString().slice(0, 10)}
+            unreadNotifications={NOTIFICATIONS_LIST.filter((n) => !profile.readNotificationIds.includes(n.id)).length}
+            announcement={settings.announcement}
+            onStartRace={handlePrimaryRaceClick}
+            onOpenWorld={() =>
+              startSession('free_drive', {
+                openWorld: false,
+                skipCountdown: true,
+                aiCount: 0,
+                track: activeMapForUi,
+              })
+            }
+            onOpenCareer={() => setInfoModal('career100')}
+            onOpenMultiplayer={() => setActiveTab('multiplayer')}
+            onOpenGarage={() => {
+              setGarageInitialSection('garage');
+              setActiveTab('cars');
+            }}
+            onOpenDealership={() => {
+              setGarageInitialSection('dealership');
+              setActiveTab('cars');
+            }}
+            onOpenTracks={() => setActiveTab('tracks')}
+            onOpenSettings={() => setActiveTab('settings')}
+            onOpenProfile={() => setActiveTab('profile')}
+            onOpenDaily={() => setActiveTab('daily')}
+            onOpenAdmin={() => {
+              setAdminInitialSection('overview');
+              setActiveTab('admin');
+            }}
+            onOpenModal={(m) => setInfoModal(m)}
+            onPlayNow={() =>
+              startSession('street_racing', {
+                openWorld: false,
+                track: activeMapForUi,
+                aiCount: Math.max(3, assists.aiOpponents),
+                laps: assists.laps,
+              })
+            }
+          />
+          <DravyronModals
+            modal={infoModal}
+            profile={profile}
+            onClose={() => setInfoModal(null)}
+            onLaunchCareerEvent={handleLaunchCareerEvent}
+            onClaimDaily={() => setActiveTab('daily')}
+            onMarkNotificationsRead={() =>
+              updateProfile((p) => ({
+                ...p,
+                readNotificationIds: NOTIFICATIONS_LIST.map((n) => n.id),
+              }))
+            }
+          />
+        </>
+      )}
+
+      {/* Full-Bleed Luxury Indoor Showroom Garage (Reference 1) */}
+      {!showStartup && !isRacing && activeTab === 'cars' && (
+        <>
+          <PlayerGaragePanel
+            initialSection={garageInitialSection}
+            cars={allImportedCars}
+            ownedCarIds={profile.ownedCarIds}
+            activeCar={activeCar}
+            customization={profile.customization}
+            upgrades={profile.upgrades}
+            credits={profile.credits}
+            diamonds={profile.diamonds}
+            playerName={profile.playerName}
+            playerLevel={profile.level}
+            xpPct={Math.min(100, Math.round((profile.xp / Math.max(1, xpForNextLevel(profile.level))) * 100))}
+            damagePct={telemetry.damage}
+            availableNodes={availableNodes}
+            wheelMapping={wheelMapping}
+            purchaseHistory={profile.purchaseHistory}
+            loadingCar={loadingCar}
+            loadProgress={carLoadProgress}
+            carError={carError}
+            onSelectCar={(spec) => void handleSelectCar(spec)}
+            onPurchaseCar={handlePurchaseCar}
+            onRotateGarage={(deltaRad) => engineRef.current?.adjustShowcaseAngle(deltaRad)}
+            onSetCameraPreset={(preset) => engineRef.current?.setShowcasePreset(preset)}
+            onZoomGarage={(delta) => engineRef.current?.adjustShowcaseZoom(delta)}
+            onChangeCustomization={handleChangeCustomization}
+            onUpgradePart={handleUpgradePart}
+            onBuyFullPackage={handleBuyFullPackage}
+            onRepairCar={handleRepairCar}
+            onApplyWheelMapping={handleApplyWheelMapping}
+            onHome={() => setActiveTab('drive')}
+            onOpenSettings={() => setActiveTab('settings')}
+            onOpenLeaderboard={() => setInfoModal('leaderboard')}
+          />
+          <DravyronModals
+            modal={infoModal}
+            profile={profile}
+            onClose={() => setInfoModal(null)}
+            onLaunchCareerEvent={handleLaunchCareerEvent}
+            onClaimDaily={() => setActiveTab('daily')}
+            onMarkNotificationsRead={() =>
+              updateProfile((p) => ({
+                ...p,
+                readNotificationIds: NOTIFICATIONS_LIST.map((n) => n.id),
+              }))
+            }
+          />
+        </>
+      )}
+
+      {/* Sub-Panels (Modes, Tracks, PreRace, Collection, Daily, Profile, Weather, Multiplayer, Settings, Admin) */}
+      {!showStartup && !isRacing && activeTab !== 'drive' && activeTab !== 'cars' && (
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col">
-          {/* Top Metallic Gold Header */}
-          <header className="landscape-compact-header pointer-events-auto flex items-center justify-between gap-3 border-b border-amber-500/20 bg-zinc-950/90 px-4 py-3 sm:px-6">
+          {/* Top Metallic Header */}
+          <header className="landscape-compact-header pointer-events-auto flex items-center justify-between gap-3 border-b border-amber-500/25 bg-zinc-950/92 px-4 py-3 sm:px-6">
             <button
               onClick={() => setActiveTab('drive')}
-              className="font-display shrink-0 whitespace-nowrap bg-gradient-to-r from-amber-200 via-amber-400 to-amber-500 bg-clip-text text-base font-bold tracking-[0.1em] text-transparent sm:text-xl"
+              className="font-display shrink-0 whitespace-nowrap bg-gradient-to-r from-white via-zinc-200 to-red-500 bg-clip-text text-base font-black italic tracking-[0.08em] text-transparent sm:text-xl"
             >
-              REAL DRIVE RACING
+              DRAVYRON RACING
             </button>
 
             <div className="flex shrink-0 items-center gap-2 sm:gap-3">
@@ -1413,14 +1684,12 @@ export default function App() {
               <span className="font-mono-tech text-xs font-semibold text-amber-300">
                 {profile.credits.toLocaleString()} CR
               </span>
-              {activeTab !== 'drive' && (
-                <button
-                  onClick={() => setActiveTab('drive')}
-                  className="rounded-lg border border-amber-500/35 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-zinc-800"
-                >
-                  Menu
-                </button>
-              )}
+              <button
+                onClick={() => setActiveTab('drive')}
+                className="rounded-lg border border-amber-500/35 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-zinc-800"
+              >
+                Menu
+              </button>
               <button
                 onClick={() => {
                   setAdminInitialSection('overview');
@@ -1439,87 +1708,8 @@ export default function App() {
             </div>
           </header>
 
-          {/* Main Menu / Active Panel Content */}
+          {/* Active Sub-Panel Content */}
           <main className="landscape-compact-main relative flex min-h-0 flex-1 flex-col justify-between p-4 sm:p-6">
-            {activeTab === 'drive' && (
-              <div className="flex h-full flex-col justify-between gap-3 md:flex-row md:items-end lg:gap-4">
-                {/* 11-Button Black & Metallic Gold Main Menu */}
-                <div className="landscape-compact-card pointer-events-auto track-scroll max-h-[calc(100dvh-5.2rem)] w-full overflow-y-auto rounded-xl border border-amber-500/25 bg-zinc-950/90 p-3 shadow-2xl sm:p-4 md:max-h-full md:w-72">
-                  <div className="mb-2 flex items-center justify-between border-b border-amber-500/15 pb-1.5">
-                    <span className="font-display text-xs font-bold tracking-[0.2em] text-amber-300">
-                      MAIN MENU
-                    </span>
-                    <span className="font-mono-tech text-[10px] text-zinc-400">
-                      {allImportedCars.length} GLB {allImportedCars.length === 1 ? 'CAR' : 'CARS'}
-                    </span>
-                  </div>
-                  {settings.announcement && (
-                    <div className="mb-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200">
-                      {settings.announcement}
-                    </div>
-                  )}
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-1">
-                    {mainMenuButtons.map((btn) => {
-                      const Icon = btn.icon;
-                      return (
-                        <button
-                          key={btn.id}
-                          onClick={btn.onClick}
-                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left font-display text-[11px] font-bold tracking-wider transition sm:px-3 sm:py-2 sm:text-xs ${
-                            btn.accent
-                              ? 'border-amber-300/70 bg-gradient-to-r from-amber-600 via-amber-500 to-amber-600 text-zinc-950 hover:brightness-110'
-                              : btn.id === 'exit'
-                                ? 'border-white/10 bg-zinc-900/70 text-zinc-400 hover:border-red-500/40 hover:text-red-300'
-                                : 'border-white/10 bg-zinc-900/75 text-zinc-100 hover:border-amber-400/50 hover:bg-zinc-900 hover:text-amber-200'
-                          }`}
-                        >
-                          <Icon className={`h-3.5 w-3.5 shrink-0 ${btn.accent ? 'fill-current' : 'text-amber-400'}`} />
-                          <span className="truncate">{btn.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Right-bottom Live Showcase Status Card */}
-                <div className="landscape-compact-card pointer-events-auto flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-zinc-950/90 px-4 py-3 shadow-2xl sm:px-5 sm:py-4 md:max-w-md lg:max-w-xl">
-                  <div className="min-w-0">
-                    <div className="font-display text-base font-bold tracking-tight text-white sm:text-xl">
-                      {activeMapForUi.name}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-zinc-400 sm:mt-1 sm:text-xs">
-                      {activeCar ? activeCar.name : 'No imported GLB car yet'} ·{' '}
-                      {`${BIOME_META[activeMapForUi.biome].label} · ${activeMapForUi.lengthKm.toFixed(1)} km`}{' '}
-                      · {weatherLabel}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      onClick={() =>
-                        startSession('street_racing', {
-                          openWorld: false,
-                          track: activeMapForUi,
-                          aiCount: Math.max(1, assists.aiOpponents),
-                          laps: assists.laps,
-                        })
-                      }
-                      className="flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-400 sm:px-3.5 sm:py-2"
-                    >
-                      <Flag className="h-3.5 w-3.5" />
-                      Quick Race
-                    </button>
-                    {settings.allowWeatherChange && (
-                      <button
-                        onClick={() => setActiveTab('weather')}
-                        className="rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:border-amber-500/40 sm:py-2"
-                      >
-                        Weather
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
 
             {activeTab === 'prerace' && (
               <div className="pointer-events-auto my-auto max-h-[calc(100dvh-4.75rem)] w-full">
@@ -1626,35 +1816,7 @@ export default function App() {
               </div>
             )}
 
-            {activeTab === 'cars' && (
-              <div className="pointer-events-auto my-auto max-h-[calc(100dvh-4.75rem)] w-full">
-                <PlayerGaragePanel
-                  cars={allImportedCars}
-                  activeCar={activeCar}
-                  customization={profile.customization}
-                  upgrades={profile.upgrades}
-                  credits={profile.credits}
-                  damagePct={telemetry.damage}
-                  availableNodes={availableNodes}
-                  wheelMapping={wheelMapping}
-                  loadingCar={loadingCar}
-                  loadProgress={carLoadProgress}
-                  carError={carError}
-                  onSelectCar={(spec) => void handleSelectCar(spec)}
-                  isAdmin={Boolean(adminToken)}
-                  allowCustomization={settings.allowCarCustomization ?? true}
-                  onOpenAdminCars={() => {
-                    setAdminInitialSection('cars');
-                    setActiveTab('admin');
-                  }}
-                  onRotateGarage={(deltaRad) => engineRef.current?.adjustShowcaseAngle(deltaRad)}
-                  onChangeCustomization={handleChangeCustomization}
-                  onUpgradePart={handleUpgradePart}
-                  onRepairCar={handleRepairCar}
-                  onApplyWheelMapping={handleApplyWheelMapping}
-                />
-              </div>
-            )}
+            {/* Garage rendered full-bleed above */}
 
             {activeTab === 'daily' && (
               <div className="pointer-events-auto my-auto max-h-[calc(100dvh-4.75rem)] w-full">

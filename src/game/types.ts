@@ -120,6 +120,9 @@ export type TrafficDensity = 'off' | 'low' | 'medium' | 'high';
 export type SpoilerStyle = 'none' | 'gt_wing' | 'ducktail';
 export type BodyKitStyle = 'stock' | 'street' | 'widebody';
 export type WheelStyle = 'stock' | 'sport' | 'deep_dish';
+export type PaintFinish = 'standard' | 'metallic' | 'matte' | 'gloss' | 'premium';
+export type CarDecalStyle = 'none' | 'racing_stripes' | 'side_graphics' | 'pro_livery';
+export type CarRarity = 'COMMON' | 'UNCOMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
 
 export interface GraphicsSettings {
   quality: GraphicsQuality;
@@ -175,30 +178,66 @@ export interface RaceResultSummary {
 
 export const CAR_CATEGORIES = [
   'All',
+  'Starter Cars',
+  'Economy Cars',
+  'Street Cars',
   'Sports Cars',
+  'Muscle Cars',
   'Supercars',
   'Hypercars',
-  'SUVs',
-  'Sedans',
-  'Muscle Cars',
-  'Off-road Cars',
-  'Custom Cars',
-  'Imported GLB Cars',
+  'Professional Racing Cars',
+  'Legendary Cars',
 ] as const;
 
 export interface CarCustomization {
   paintHex: string;
+  paintFinish: PaintFinish;
+  decal: CarDecalStyle;
   spoiler: SpoilerStyle;
   bodyKit: BodyKitStyle;
   wheelStyle: WheelStyle;
   rimColor: string;
+  neonColor: string | null;
+  plateText: string;
 }
 
 export interface CarUpgrades {
   engine: number; // 1..5
+  turbo: number; // 1..5
   brakes: number; // 1..5
-  suspension: number; // 1..5
   tires: number; // 1..5
+  suspension: number; // 1..5
+  gearbox: number; // 1..5
+  ecu: number; // 1..5
+}
+
+export const UPGRADE_PRICES: Record<keyof CarUpgrades, number> = {
+  engine: 2000,
+  turbo: 3000,
+  brakes: 1500,
+  tires: 1000,
+  suspension: 2000,
+  gearbox: 2500,
+  ecu: 3500,
+};
+
+export const FULL_PERFORMANCE_PACKAGE_COST = 12000;
+
+export const CUSTOMIZATION_PRICES = {
+  paintStandard: 300,
+  paintMetallic: 800,
+  paintPremium: 1500,
+  decal: 1000,
+  wheels: 1500,
+  spoiler: 2000,
+  bodyKit: 4000,
+  neon: 2500,
+  plate: 500,
+} as const;
+
+export function aiCountForCareerLevel(level: number): number {
+  const lv = Math.max(1, Math.min(100, Math.floor(level)));
+  return Math.min(12, 3 + Math.floor((lv - 1) / 10));
 }
 
 export interface WheelMapping {
@@ -210,11 +249,13 @@ export interface WheelMapping {
 
 export interface CareerEvent {
   id: string;
+  level?: number;
   title: string;
   mode: GameMode;
   trackId: string;
   description: string;
   rewardCredits: number;
+  rewardDiamonds?: number;
   targetText: string;
   targetValue: number;
   laps: number;
@@ -449,6 +490,10 @@ export interface CarModelSpec {
   braking?: number; // 1..10
   weightKg?: number;
   powerHp?: number;
+  price?: number;
+  rarity?: CarRarity;
+  stars?: number; // 1..5
+  isStarter?: boolean;
   published?: boolean;
   localIdb?: boolean;
   fileSize?: number;
@@ -482,6 +527,14 @@ export interface ServerCarItem {
   topSpeed: number;
   acceleration: number;
   handling: number;
+  braking?: number;
+  powerHp?: number;
+  weightKg?: number;
+  price?: number;
+  rarity?: CarRarity;
+  stars?: number;
+  isStarter?: boolean;
+  wheelMapping?: WheelMapping;
   published: boolean;
   sourceLabel: string;
   createdAt: number;
@@ -532,11 +585,11 @@ export interface CatalogResponse {
 }
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
-  title: 'Ultimate Real Drive Racing',
-  subtitle: '3D Open World Motorsport Simulator',
+  title: 'DRAVYRON RACING',
+  subtitle: 'FEEL THE ROAD. OWN THE RACE.',
   defaultWeatherPreset: 'clear',
   defaultLaps: 3,
-  defaultAiOpponents: 3,
+  defaultAiOpponents: 5,
   allowWeatherChange: true,
   allowMultiplayer: true,
   builtinTracksEnabled: true,
@@ -586,18 +639,24 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
 
 export const DEFAULT_CAR_CUSTOMIZATION: CarCustomization = {
   paintHex: '#e1111e',
-  spoiler: 'stock' as unknown as SpoilerStyle, // normalized below
+  paintFinish: 'gloss',
+  decal: 'none',
+  spoiler: 'none',
   bodyKit: 'stock',
   wheelStyle: 'stock',
   rimColor: '#dbe3ee',
+  neonColor: null,
+  plateText: 'DRAVYRON',
 };
-DEFAULT_CAR_CUSTOMIZATION.spoiler = 'gt_wing';
 
 export const DEFAULT_CAR_UPGRADES: CarUpgrades = {
   engine: 1,
+  turbo: 1,
   brakes: 1,
-  suspension: 1,
   tires: 1,
+  suspension: 1,
+  gearbox: 1,
+  ecu: 1,
 };
 
 export const BUILTIN_GT_CAR: CarModelSpec = {

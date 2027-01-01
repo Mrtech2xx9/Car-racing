@@ -363,11 +363,11 @@ const ALLOWED_FORMATS = new Set<ModelFormat>(['glb', 'gltf', 'obj', 'stl']);
 const ALLOWED_PROP_KINDS = new Set<EnvPropKind>(['tree', 'house', 'shop', 'banner']);
 
 const DEFAULT_SETTINGS: GameSettings = {
-  title: 'Apex Circuit',
-  subtitle: 'Pro 3D Motorsport',
+  title: 'DRAVYRON RACING',
+  subtitle: 'FEEL THE ROAD. OWN THE RACE.',
   defaultWeatherPreset: 'clear',
   defaultLaps: 3,
-  defaultAiOpponents: 3,
+  defaultAiOpponents: 5,
   allowWeatherChange: true,
   allowMultiplayer: true,
   builtinTracksEnabled: true,

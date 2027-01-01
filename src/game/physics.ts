@@ -199,11 +199,15 @@ export class VehiclePhysics {
   }
 
   public setUpgrades(upgrades: CarUpgrades): void {
-    const lv = (n: number) => Math.max(1, Math.min(5, n || 1)) - 1;
-    this.upgradeEngineMult = 1 + lv(upgrades.engine) * 0.085;
-    this.upgradeBrakeMult = 1 + lv(upgrades.brakes) * 0.1;
-    this.upgradeSuspMult = 1 + lv(upgrades.suspension) * 0.08;
-    this.upgradeTireMult = 1 + lv(upgrades.tires) * 0.07;
+    const lv = (n: number | undefined) => Math.max(1, Math.min(5, n || 1)) - 1;
+    const engLv = lv(upgrades.engine);
+    const turboLv = lv(upgrades.turbo);
+    const gearboxLv = lv(upgrades.gearbox);
+    const ecuLv = lv(upgrades.ecu);
+    this.upgradeEngineMult = 1 + engLv * 0.06 + turboLv * 0.055 + ecuLv * 0.04;
+    this.upgradeBrakeMult = 1 + lv(upgrades.brakes) * 0.1 + ecuLv * 0.02;
+    this.upgradeSuspMult = 1 + lv(upgrades.suspension) * 0.08 + gearboxLv * 0.02;
+    this.upgradeTireMult = 1 + lv(upgrades.tires) * 0.07 + ecuLv * 0.025;
   }
 
   public repair(): void {

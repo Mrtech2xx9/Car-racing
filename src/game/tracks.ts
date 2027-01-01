@@ -623,3 +623,55 @@ export function getTrackById(
     BUILTIN_TRACKS[0]
   );
 }
+
+export function buildCareerChampionship100() {
+  const tiers = [
+    'Rookie Division',
+    'Street Series',
+    'Club GT Cup',
+    'National Tour',
+    'Pro Challenge',
+    'Continental GP',
+    'Supercar Masters',
+    'Hypercar League',
+    'Apex Invitational',
+    'Dravyron World Final',
+  ];
+  return BUILTIN_TRACKS.slice(0, 100).map((track, idx) => {
+    const level = idx + 1;
+    const aiCount = Math.min(12, 3 + Math.floor((level - 1) / 10));
+    const tierIdx = Math.min(tiers.length - 1, Math.floor((level - 1) / 10));
+    const isBoss = level % 10 === 0;
+    const laps = level <= 20 ? 2 : level <= 70 ? 3 : 4;
+    const rewardCredits = Math.round(1500 + level * 650 + (isBoss ? 12000 : 0));
+    const rewardDiamonds = isBoss ? 25 + Math.floor(level / 10) * 10 : level % 5 === 0 ? 10 : 0;
+    const mode: 'street_racing' | 'drift_challenge' | 'time_trial' =
+      level % 10 === 4 ? 'drift_challenge' : level % 10 === 7 ? 'time_trial' : 'street_racing';
+    return {
+      id: `career-lv-${String(level).padStart(3, '0')}`,
+      level,
+      title: `LV ${level} · ${track.name}`,
+      mode,
+      trackId: track.id,
+      description:
+        mode === 'drift_challenge'
+          ? `${tiers[tierIdx]} — Score ${2500 + level * 50} drift pts at ${track.name}.`
+          : mode === 'time_trial'
+            ? `${tiers[tierIdx]} — Set a clean flying lap around ${track.name}.`
+            : `${tiers[tierIdx]} — Beat ${aiCount} rival drivers over ${laps} laps.`,
+      rewardCredits,
+      rewardDiamonds,
+      targetText:
+        mode === 'drift_challenge'
+          ? `${(2500 + level * 50).toLocaleString()} drift pts`
+          : mode === 'time_trial'
+            ? `1 Clean Lap`
+            : `${laps} Laps · ${aiCount} AI`,
+      targetValue: mode === 'drift_challenge' ? 2500 + level * 50 : mode === 'time_trial' ? 1 : laps,
+      laps: mode === 'time_trial' ? 1 : laps,
+      aiCount: mode === 'street_racing' ? aiCount : 0,
+    };
+  });
+}
+
+export const CAREER_CHAMPIONSHIP_100 = buildCareerChampionship100();
