@@ -33,3 +33,9 @@ services:
         sync: false
       - key: ADMOB_APP_OPEN_UNIT_ID
         sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        value: Mrtech2xx9/Car-racing
+      - key: GITHUB_BRANCH
+        value: main

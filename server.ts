@@ -69,6 +69,7 @@ import {
   normalizeUsernameKey,
   validateUsernameFormat,
 } from './src/game/usernameUtils.ts';
+import { seedFromRepoData, syncPublishedDataToGitHub } from './repoDataSync.ts';
 
 interface WeatherSettings {
   preset: string;
@@ -1508,11 +1509,17 @@ const DEFAULT_SETTINGS: GameSettings = {
 const adminSessions = new Map<string, AdminSessionInfo>();
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
+let repoDataSeeded = false;
+
 function ensureDataDirs(): void {
   fs.mkdirSync(UPLOADS_CARS_DIR, { recursive: true });
   fs.mkdirSync(UPLOADS_MAPS_DIR, { recursive: true });
   fs.mkdirSync(UPLOADS_PROPS_DIR, { recursive: true });
   ensurePart3Dirs();
+  if (!repoDataSeeded) {
+    repoDataSeeded = true;
+    seedFromRepoData(DATA_ROOT);
+  }
 }
 
 function readCatalog(): ServerCatalog {
@@ -5137,6 +5144,22 @@ async function startServer() {
       publishedBy: meta.publishedBy,
       summary: meta.summary,
       checksum: meta.checksum,
+    });
+
+    // Optional 100% free permanent backup to GitHub repo-data/ (when GITHUB_TOKEN is set on server)
+    const syncAssets: Array<{ kind: 'cars' | 'maps' | 'props' | 'banners' | 'shop'; fileName: string }> = [
+      ...draft.cars.filter((c) => c.published && c.fileName).map((c) => ({ kind: 'cars' as const, fileName: c.fileName })),
+      ...draft.maps.filter((m) => m.published && m.fileName).map((m) => ({ kind: 'maps' as const, fileName: m.fileName })),
+      ...draft.props.filter((p) => p.published && p.fileName).map((p) => ({ kind: 'props' as const, fileName: p.fileName })),
+      ...draft.banners.filter((b) => b.published && b.imageFileName).map((b) => ({ kind: 'banners' as const, fileName: b.imageFileName! })),
+      ...draft.shopItems.filter((s) => s.published && s.thumbnailFileName).map((s) => ({ kind: 'shop' as const, fileName: s.thumbnailFileName! })),
+    ];
+    void syncPublishedDataToGitHub({
+      dataRoot: DATA_ROOT,
+      versionTag: meta.versionTag,
+      assetFiles: syncAssets,
+    }).catch((err) => {
+      console.warn('[repo-data] Background GitHub sync error:', err instanceof Error ? err.message : err);
     });
 
     res.json({
