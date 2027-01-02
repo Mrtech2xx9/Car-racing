@@ -42,7 +42,7 @@ jobs:
 
       - name: Generate Capacitor Android project & wire AdMob SDK
         env:
-          ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID || 'ca-app-pub-3940256099942547~3347511713' }}
+          ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID || 'ca-app-pub-5084750569229741~2284126671' }}
           CAPACITOR_SERVER_URL: ${{ vars.CAPACITOR_SERVER_URL || '' }}
         run: |
           rm -rf android
