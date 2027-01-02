@@ -15,12 +15,15 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  type RepoStorageSyncStatus,
   discardAdminDraft,
   fetchAdminPublishPreview,
   fetchAdminPublishStatus,
+  fetchAdminStorageStatus,
   fetchPublicCatalog,
   publishAdminGlobal,
   rollbackAdminPublish,
+  triggerAdminStorageSync,
   validateAdminDraft,
 } from '../game/catalogClient';
 import {
@@ -68,9 +71,20 @@ export function AdminPublishBar({
       const res = await publishAdminGlobal(token, 'Published from Admin Control Center');
       setStage('Syncing live catalog...');
       await onRefresh();
-      onSuccess(
-        `Published ${res.publishedVersion.versionTag} globally (verified checksum ${res.publishedVersion.checksum}). All connected and new players now receive this version.`
-      );
+      const gh = res.githubSync;
+      if (gh && !gh.enabled) {
+        onSuccess(
+          `Published ${res.publishedVersion.versionTag} locally — WARNING: GITHUB_TOKEN not set, data will reset on restart.`
+        );
+      } else if (gh && !gh.ok) {
+        onError(
+          `Published ${res.publishedVersion.versionTag}, but GitHub backup failed: ${gh.error || 'Check GITHUB_TOKEN permissions.'}`
+        );
+      } else {
+        onSuccess(
+          `Published ${res.publishedVersion.versionTag} globally${gh?.commitSha ? ` & backed up to GitHub (${gh.commitSha})` : gh?.pending ? ' (GitHub backup running in background)' : ''}!`
+        );
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Global publish failed.');
     } finally {
@@ -168,12 +182,16 @@ export function AdminPublishSection({
   const [loading, setLoading] = useState(true);
   const [assetStatus, setAssetStatus] = useState<AssetDownloadStatus>(() => getAssetDownloadStatus());
 
+  const [storageStatus, setStorageStatus] = useState<RepoStorageSyncStatus | null>(null);
+  const [storageAccess, setStorageAccess] = useState<{ ok: boolean; error?: string } | null>(null);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [st, pv] = await Promise.all([
+      const [st, pv, ss] = await Promise.all([
         fetchAdminPublishStatus(token),
         fetchAdminPublishPreview(token),
+        fetchAdminStorageStatus(token).catch(() => null),
       ]);
       setStatus(st.publishStatus);
       setVersions(st.versions);
@@ -183,6 +201,7 @@ export function AdminPublishSection({
         liveStats: pv.liveStats,
         currentLiveVersion: pv.currentLiveVersion,
       });
+      if (ss) setStorageStatus(ss.syncStatus);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to load publish manager.');
     } finally {
@@ -193,6 +212,42 @@ export function AdminPublishSection({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const handleCheckGitHub = async () => {
+    setStage('Checking GitHub storage token...');
+    try {
+      const res = await fetchAdminStorageStatus(token, true);
+      setStorageStatus(res.syncStatus);
+      if (res.accessCheck?.ok) {
+        setStorageAccess({ ok: true });
+        onSuccess(`GitHub storage connected (${res.accessCheck.repo} · ${res.accessCheck.branch}).`);
+      } else {
+        setStorageAccess({ ok: false, error: res.accessCheck?.error || 'GitHub access check failed.' });
+        onError(res.accessCheck?.error || 'GitHub token check failed.');
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to check GitHub storage.');
+    } finally {
+      setStage(null);
+    }
+  };
+
+  const handleSyncGitHubNow = async () => {
+    setStage('Syncing catalog & all 3D models to GitHub...');
+    try {
+      const res = await triggerAdminStorageSync(token);
+      setStorageStatus(res.syncStatus);
+      if (res.ok) {
+        onSuccess(`Synced ${res.synced} file(s) to GitHub${res.commitSha ? ` (commit ${res.commitSha})` : ''}.`);
+      } else {
+        onError(res.error || 'GitHub sync failed.');
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'GitHub sync failed.');
+    } finally {
+      setStage(null);
+    }
+  };
 
   useEffect(() => subscribeAssetDownloadStatus(() => setAssetStatus(getAssetDownloadStatus())), []);
 
@@ -240,11 +295,23 @@ export function AdminPublishSection({
       setNotes('');
       setStatus(res.publishStatus);
       setVersions(res.versions);
+      if (res.syncStatus) setStorageStatus(res.syncStatus);
       await onRefresh();
       await loadAll();
-      onSuccess(
-        `Published ${res.publishedVersion.versionTag} globally! Verified checksum: ${res.publishedVersion.checksum}. All active and new players receive this version.`
-      );
+      const gh = res.githubSync;
+      if (gh && !gh.enabled) {
+        onError(
+          `Published ${res.publishedVersion.versionTag}, but GITHUB_TOKEN is NOT set — cars will disappear on server restart!`
+        );
+      } else if (gh && !gh.ok) {
+        onError(
+          `Published ${res.publishedVersion.versionTag}, but GitHub backup failed: ${gh.error || 'Check GITHUB_TOKEN permissions.'}`
+        );
+      } else {
+        onSuccess(
+          `Published ${res.publishedVersion.versionTag} globally${gh?.commitSha ? ` & backed up to GitHub (${gh.commitSha})` : gh?.pending ? ' (GitHub backup continuing in background)' : ''}!`
+        );
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Global publish failed.');
     } finally {
@@ -347,6 +414,74 @@ export function AdminPublishSection({
           </div>
         </div>
       </div>
+
+      {/* Free Permanent GitHub Storage Status */}
+      {storageStatus && (
+        <div
+          className={`rounded-xl border p-4 text-xs ${
+            !storageStatus.configured || storageStatus.state === 'error'
+              ? 'border-red-500/40 bg-red-950/25 text-red-100'
+              : storageStatus.state === 'ok'
+                ? 'border-emerald-500/35 bg-emerald-950/20 text-emerald-100'
+                : 'border-sky-500/30 bg-sky-950/20 text-sky-100'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold">
+              <Database className="h-4 w-4 shrink-0" />
+              <span>
+                Permanent GitHub Backup ({storageStatus.repo} · {storageStatus.branch})
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={stage !== null}
+                onClick={() => void handleCheckGitHub()}
+                className="rounded-lg border border-white/20 bg-black/40 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/10 disabled:opacity-50"
+              >
+                Check Token
+              </button>
+              <button
+                type="button"
+                disabled={stage !== null || !storageStatus.configured}
+                onClick={() => void handleSyncGitHubNow()}
+                className="rounded-lg border border-emerald-400/40 bg-emerald-600/25 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-600/40 disabled:opacity-50"
+              >
+                Sync Now
+              </button>
+            </div>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-300">
+            <span>
+              Token:{' '}
+              <strong className={storageStatus.configured ? 'text-emerald-300' : 'text-red-300'}>
+                {storageStatus.configured ? 'Set' : 'MISSING'}
+              </strong>
+            </span>
+            <span>
+              State: <strong className="uppercase">{storageStatus.state}</strong>
+            </span>
+            {storageStatus.lastCommitSha && (
+              <span>
+                Last Commit: <strong className="font-mono-tech">{storageStatus.lastCommitSha}</strong>
+              </span>
+            )}
+            {storageStatus.lastSyncedAt && (
+              <span>Synced: {new Date(storageStatus.lastSyncedAt).toLocaleString()}</span>
+            )}
+            {storageStatus.restoredFromRemoteCount > 0 && (
+              <span>Restored: {storageStatus.restoredFromRemoteCount} file(s)</span>
+            )}
+          </div>
+          {(storageStatus.lastError || (storageAccess && !storageAccess.ok && storageAccess.error)) && (
+            <div className="mt-2 flex items-start gap-1.5 rounded border border-red-500/40 bg-black/40 px-2.5 py-1.5 text-[11px] text-red-200">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+              <span>{storageAccess && !storageAccess.ok ? storageAccess.error : storageStatus.lastError}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Pending Draft Diff + Release Action */}
       <div className="grid gap-4 lg:grid-cols-2">

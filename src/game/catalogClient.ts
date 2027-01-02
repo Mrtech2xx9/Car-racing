@@ -1146,6 +1146,76 @@ export async function fetchAdminPublishPreview(token: string): Promise<{
   };
 }
 
+export interface RepoStorageSyncStatus {
+  configured: boolean;
+  repo: string;
+  branch: string;
+  state: 'idle' | 'syncing' | 'ok' | 'error';
+  lastSyncedAt: number | null;
+  lastVersionTag: string | null;
+  lastCommitSha: string | null;
+  lastSyncedCount: number;
+  lastSkippedCount: number;
+  lastFailedCount: number;
+  lastError: string | null;
+  restoredFromRemoteCount: number;
+  lastRestoredAt: number | null;
+}
+
+export async function fetchAdminStorageStatus(
+  token: string,
+  checkLive = false
+): Promise<{
+  ok: boolean;
+  draftCars: number;
+  publishedCars: number;
+  draftMaps: number;
+  draftProps: number;
+  syncStatus: RepoStorageSyncStatus;
+  accessCheck?: { ok: boolean; configured: boolean; repo: string; branch: string; canPush: boolean; error?: string };
+}> {
+  const resp = await fetch(`/api/admin/storage-status${checkLive ? '?check=1' : ''}`, {
+    headers: authHeaders(token),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Unable to read storage status.'));
+  return (await resp.json()) as {
+    ok: boolean;
+    draftCars: number;
+    publishedCars: number;
+    draftMaps: number;
+    draftProps: number;
+    syncStatus: RepoStorageSyncStatus;
+    accessCheck?: { ok: boolean; configured: boolean; repo: string; branch: string; canPush: boolean; error?: string };
+  };
+}
+
+export async function triggerAdminStorageSync(token: string): Promise<{
+  enabled: boolean;
+  ok: boolean;
+  synced: number;
+  skipped: number;
+  failed: number;
+  commitSha?: string;
+  error?: string;
+  syncStatus: RepoStorageSyncStatus;
+}> {
+  const resp = await fetch('/api/admin/storage-sync', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'GitHub sync request failed.'));
+  return (await resp.json()) as {
+    enabled: boolean;
+    ok: boolean;
+    synced: number;
+    skipped: number;
+    failed: number;
+    commitSha?: string;
+    error?: string;
+    syncStatus: RepoStorageSyncStatus;
+  };
+}
+
 export async function publishAdminGlobal(
   token: string,
   notes: string
@@ -1156,6 +1226,8 @@ export async function publishAdminGlobal(
   publishStatus: PublishStatusSummary;
   versions: PublishedVersionMeta[];
   warnings?: string[];
+  githubSync?: { enabled: boolean; ok: boolean; synced: number; skipped: number; failed: number; commitSha?: string; pending?: boolean; error?: string };
+  syncStatus?: RepoStorageSyncStatus;
 }> {
   const resp = await fetch('/api/admin/publish', {
     method: 'POST',
@@ -1173,6 +1245,8 @@ export async function publishAdminGlobal(
     publishStatus?: PublishStatusSummary;
     versions?: PublishedVersionMeta[];
     warnings?: string[];
+    githubSync?: { enabled: boolean; ok: boolean; synced: number; skipped: number; failed: number; commitSha?: string; pending?: boolean; error?: string };
+    syncStatus?: RepoStorageSyncStatus;
   };
   if (!resp.ok || !body.ok || !body.verified) {
     throw new Error(body.error || 'Publish could not be verified on the server.');
@@ -1184,6 +1258,8 @@ export async function publishAdminGlobal(
     publishStatus: PublishStatusSummary;
     versions: PublishedVersionMeta[];
     warnings?: string[];
+    githubSync?: { enabled: boolean; ok: boolean; synced: number; skipped: number; failed: number; commitSha?: string; pending?: boolean; error?: string };
+    syncStatus?: RepoStorageSyncStatus;
   };
 }
 

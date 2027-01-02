@@ -69,7 +69,16 @@ import {
   normalizeUsernameKey,
   validateUsernameFormat,
 } from './src/game/usernameUtils.ts';
-import { seedFromRepoData, syncPublishedDataToGitHub } from './repoDataSync.ts';
+import {
+  type UploadKind,
+  checkGitHubStorageAccess,
+  fetchAssetFromGitHub,
+  getRepoSyncStatus,
+  restoreFromGitHubIfNeeded,
+  scheduleDraftSyncToGitHub,
+  seedFromRepoData,
+  syncPublishedDataToGitHub,
+} from './repoDataSync.ts';
 
 interface WeatherSettings {
   preset: string;
@@ -1607,16 +1616,68 @@ function readCatalog(): ServerCatalog {
       trafficConfig: sanitizeTrafficConfig(raw.trafficConfig),
       adConfig: raw.adConfig && typeof raw.adConfig === 'object' ? raw.adConfig : undefined,
     };
-  } catch {
+  } catch (err) {
+    console.warn('[catalog] Failed to parse catalog.json, checking backup:', err instanceof Error ? err.message : err);
+    try {
+      const bakFile = `${CATALOG_FILE}.bak`;
+      if (fs.existsSync(bakFile)) {
+        const bakRaw = JSON.parse(fs.readFileSync(bakFile, 'utf8')) as Partial<ServerCatalog>;
+        if (Array.isArray(bakRaw.cars)) {
+          return {
+            ...empty,
+            ...bakRaw,
+            cars: bakRaw.cars,
+            maps: Array.isArray(bakRaw.maps) ? bakRaw.maps : [],
+            props: Array.isArray(bakRaw.props) ? bakRaw.props : [],
+            banners: Array.isArray(bakRaw.banners) ? bakRaw.banners : [],
+            shopItems: Array.isArray(bakRaw.shopItems) ? bakRaw.shopItems : [],
+            news: Array.isArray(bakRaw.news) ? bakRaw.news : [],
+          };
+        }
+      }
+    } catch {
+      // fall back to empty
+    }
     return empty;
   }
 }
 
+let serverReadyForAutoSync = false;
+
+function collectSyncAssetsFromCatalog(catalog: ServerCatalog): Array<{ kind: UploadKind; fileName: string }> {
+  return [
+    ...catalog.cars.filter((c) => Boolean(c.fileName)).map((c) => ({ kind: 'cars' as const, fileName: c.fileName })),
+    ...catalog.maps.filter((m) => Boolean(m.fileName)).map((m) => ({ kind: 'maps' as const, fileName: m.fileName })),
+    ...catalog.props.filter((p) => Boolean(p.fileName)).map((p) => ({ kind: 'props' as const, fileName: p.fileName })),
+    ...catalog.banners.filter((b) => Boolean(b.imageFileName)).map((b) => ({ kind: 'banners' as const, fileName: b.imageFileName! })),
+    ...catalog.shopItems.filter((s) => Boolean(s.thumbnailFileName)).map((s) => ({ kind: 'shop' as const, fileName: s.thumbnailFileName! })),
+  ];
+}
+
 function writeCatalog(catalog: ServerCatalog): void {
   ensureDataDirs();
+  const raw = JSON.stringify(catalog, null, 2);
+  try {
+    if (fs.existsSync(CATALOG_FILE)) {
+      fs.copyFileSync(CATALOG_FILE, `${CATALOG_FILE}.bak`);
+    }
+  } catch {
+    // ignore backup copy errors
+  }
   const tmpFile = `${CATALOG_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(catalog, null, 2), 'utf8');
+  fs.writeFileSync(tmpFile, raw, 'utf8');
   fs.renameSync(tmpFile, CATALOG_FILE);
+  if (serverReadyForAutoSync) {
+    scheduleDraftSyncToGitHub(() => {
+      const latest = readCatalog();
+      return {
+        dataRoot: DATA_ROOT,
+        versionTag: `draft-${latest.cars.length}cars`,
+        reason: 'auto-save draft',
+        assetFiles: collectSyncAssetsFromCatalog(latest),
+      };
+    }, 6_000);
+  }
 }
 
 function readAdminAuthRecord(): AdminAuthRecord | null {
@@ -1957,6 +2018,12 @@ async function fetchExternalBinarySafe(rawUrl: string, maxBytes = 30 * 1024 * 10
 
 async function startServer() {
   ensureDataDirs();
+  try {
+    await restoreFromGitHubIfNeeded(DATA_ROOT);
+  } catch (err) {
+    console.warn('[repo-data] Startup restore error:', err instanceof Error ? err.message : err);
+  }
+  serverReadyForAutoSync = true;
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
@@ -2087,12 +2154,15 @@ async function startServer() {
     });
   });
 
-  app.get('/api/files/:kind/:filename', (req, res) => {
+  app.get('/api/files/:kind/:filename', async (req, res) => {
     const kind = req.params.kind;
     const filename = req.params.filename;
     if (kind === 'banners' || kind === 'shop') {
       const imgDir = kind === 'banners' ? UPLOADS_BANNERS_DIR : UPLOADS_SHOP_DIR;
-      const target = resolveConfinedImageFile(imgDir, filename);
+      let target = resolveConfinedImageFile(imgDir, filename);
+      if (target && !fs.existsSync(target)) {
+        await fetchAssetFromGitHub(DATA_ROOT, kind, filename);
+      }
       if (!target || !fs.existsSync(target)) {
         res.status(404).end();
         return;
@@ -2116,6 +2186,9 @@ async function startServer() {
       return;
     }
     const target = resolveConfinedFile(baseDir, filename);
+    if (target && !fs.existsSync(target)) {
+      await fetchAssetFromGitHub(DATA_ROOT, kind as UploadKind, filename);
+    }
     if (!target || !fs.existsSync(target)) {
       res.status(404).end();
       return;
@@ -5041,10 +5114,57 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/publish', requirePerm('settings'), (req, res) => {
+  app.get('/api/admin/storage-status', requireAdmin, async (req, res) => {
+    const draft = readCatalog();
+    const live = readPublishedRelease();
+    const checkLive = req.query.check === '1' || req.query.check === 'true';
+    const accessCheck = checkLive ? await checkGitHubStorageAccess() : undefined;
+    res.json({
+      ok: true,
+      dataRoot: path.basename(DATA_ROOT),
+      draftCars: draft.cars.length,
+      publishedCars: live.catalog.cars.length,
+      draftMaps: draft.maps.length,
+      draftProps: draft.props.length,
+      syncStatus: getRepoSyncStatus(),
+      accessCheck,
+    });
+  });
+
+  app.post('/api/admin/storage-sync', requirePerm('settings'), async (_req, res) => {
+    const draft = readCatalog();
+    const live = readPublishedRelease();
+    const mergedAssets = [
+      ...collectSyncAssetsFromCatalog(draft),
+      ...collectSyncAssetsFromCatalog(live.catalog),
+    ];
+    const result = await syncPublishedDataToGitHub({
+      dataRoot: DATA_ROOT,
+      versionTag: live.meta.versionTag,
+      reason: 'manual sync',
+      assetFiles: mergedAssets,
+    });
+    res.json({
+      ...result,
+      syncStatus: getRepoSyncStatus(),
+    });
+  });
+
+  app.post('/api/admin/publish', requirePerm('settings'), async (req, res) => {
     const actor = getRequestAdmin(req)!;
     const draft = readCatalog();
     const live = readPublishedRelease();
+
+    // Guard against accidentally wiping live vehicles if draft was reset by a restart
+    const confirmEmpty = req.body?.confirmEmptyCatalog === true;
+    if (draft.cars.length === 0 && live.catalog.cars.length > 0 && !confirmEmpty) {
+      res.status(409).json({
+        ok: false,
+        error: `Safety block: Draft has 0 vehicles while live ${live.meta.versionTag} has ${live.catalog.cars.length}. Refresh or restore first.`,
+      });
+      return;
+    }
+
     const validation = validateDraftForPublish(draft, live.catalog);
     if (!validation.ok) {
       res.status(400).json({
@@ -5146,21 +5266,30 @@ async function startServer() {
       checksum: meta.checksum,
     });
 
-    // Optional 100% free permanent backup to GitHub repo-data/ (when GITHUB_TOKEN is set on server)
-    const syncAssets: Array<{ kind: 'cars' | 'maps' | 'props' | 'banners' | 'shop'; fileName: string }> = [
-      ...draft.cars.filter((c) => c.published && c.fileName).map((c) => ({ kind: 'cars' as const, fileName: c.fileName })),
-      ...draft.maps.filter((m) => m.published && m.fileName).map((m) => ({ kind: 'maps' as const, fileName: m.fileName })),
-      ...draft.props.filter((p) => p.published && p.fileName).map((p) => ({ kind: 'props' as const, fileName: p.fileName })),
-      ...draft.banners.filter((b) => b.published && b.imageFileName).map((b) => ({ kind: 'banners' as const, fileName: b.imageFileName! })),
-      ...draft.shopItems.filter((s) => s.published && s.thumbnailFileName).map((s) => ({ kind: 'shop' as const, fileName: s.thumbnailFileName! })),
-    ];
-    void syncPublishedDataToGitHub({
+    // Atomic permanent backup to GitHub repo-data/ (includes ALL draft + published assets)
+    const syncAssets = collectSyncAssetsFromCatalog(draft);
+    const syncPromise = syncPublishedDataToGitHub({
       dataRoot: DATA_ROOT,
       versionTag: meta.versionTag,
+      reason: 'publish',
       assetFiles: syncAssets,
-    }).catch((err) => {
-      console.warn('[repo-data] Background GitHub sync error:', err instanceof Error ? err.message : err);
     });
+    const githubSync = await Promise.race([
+      syncPromise,
+      new Promise<{ enabled: boolean; ok: boolean; synced: number; skipped: number; failed: number; pending?: boolean }>((resolve) =>
+        setTimeout(
+          () => resolve({ enabled: Boolean((process.env.GITHUB_TOKEN || '').trim()), ok: true, synced: 0, skipped: 0, failed: 0, pending: true }),
+          20_000
+        )
+      ),
+    ]);
+
+    const warnings = [...validation.warnings];
+    if (githubSync.enabled && !githubSync.ok) {
+      warnings.push(`GitHub permanent backup failed: ${'error' in githubSync && githubSync.error ? githubSync.error : 'Check GITHUB_TOKEN permissions.'}`);
+    } else if (!githubSync.enabled) {
+      warnings.push('GITHUB_TOKEN is not set — data is only on temporary disk and will reset on server restart.');
+    }
 
     res.json({
       ok: true,
@@ -5168,7 +5297,9 @@ async function startServer() {
       publishedVersion: meta,
       publishStatus: buildPublishStatusSummary(draft, verifiedLive),
       versions,
-      warnings: validation.warnings,
+      warnings,
+      githubSync,
+      syncStatus: getRepoSyncStatus(),
     });
   });
 
