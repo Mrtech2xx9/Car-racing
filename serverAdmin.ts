@@ -130,7 +130,7 @@ export interface SupportTicket {
   updatedAt: number;
 }
 
-const DATA_ROOT = path.resolve(process.cwd(), 'data');
+const DATA_ROOT = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 export const UPLOADS_BANNERS_DIR = path.resolve(DATA_ROOT, 'uploads', 'banners');
 export const UPLOADS_SHOP_DIR = path.resolve(DATA_ROOT, 'uploads', 'shop');
 export const BACKUPS_DIR = path.resolve(DATA_ROOT, 'backups');

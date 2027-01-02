@@ -11,14 +11,14 @@ import { createServer as createViteServer } from 'vite';
 import JSZip from 'jszip';
 import {
   ALL_ADMIN_ROLES,
-  AdminAccountRecord,
-  AdminRole,
-  AdminSessionInfo,
+  type AdminAccountRecord,
+  type AdminRole,
+  type AdminSessionInfo,
   BACKUPS_DIR,
-  BackupRecord,
-  PlayerDirectoryEntry,
+  type BackupRecord,
+  type PlayerDirectoryEntry,
   ROLE_PERMISSIONS,
-  SupportTicket,
+  type SupportTicket,
   UPLOADS_BANNERS_DIR,
   UPLOADS_SHOP_DIR,
   appendAuditLog,
@@ -49,11 +49,11 @@ import {
   writeSupportTickets,
 } from './serverAdmin.ts';
 import {
-  CarUpgradeConfig,
+  type CarUpgradeConfig,
   DEFAULT_UPGRADE_POLICY,
   UPGRADE_PART_KEYS,
-  UpgradePartKey,
-  UpgradeProgressionPolicy,
+  type UpgradePartKey,
+  type UpgradeProgressionPolicy,
   buildDefaultCarUpgradeConfig,
   computeDefaultMaxSpeedAfterUpgradesKmh,
   computeExpectedUpgradeGain,
@@ -911,7 +911,7 @@ interface AdminAuthRecord {
   createdAt: number;
 }
 
-const DATA_ROOT = path.resolve(process.cwd(), 'data');
+const DATA_ROOT = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 const UPLOADS_CARS_DIR = path.resolve(DATA_ROOT, 'uploads', 'cars');
 const UPLOADS_MAPS_DIR = path.resolve(DATA_ROOT, 'uploads', 'maps');
 const UPLOADS_PROPS_DIR = path.resolve(DATA_ROOT, 'uploads', 'props');
@@ -1956,6 +1956,11 @@ async function startServer() {
   // =========================================================
   // Public Read-Only Game Catalog & Uploaded Model Serving
   // =========================================================
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, uptime: Math.round(process.uptime()), time: Date.now() });
+  });
+
   app.get('/api/catalog/version', (_req, res) => {
     const live = readPublishedRelease();
     res.setHeader('Cache-Control', 'no-store');

@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: dravyron-racing
+    runtime: node
+    plan: free
+    region: singapore
+    autoDeploy: true
+    buildCommand: npm install --no-audit --no-fund && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.14.0
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMOB_ENABLED
+        value: "true"
+      - key: ADMOB_TEST_MODE
+        value: "true"
+      - key: ADMOB_APP_ID
+        sync: false
+      - key: ADMOB_BANNER_UNIT_ID
+        sync: false
+      - key: ADMOB_ADAPTIVE_BANNER_UNIT_ID
+        sync: false
+      - key: ADMOB_INTERSTITIAL_UNIT_ID
+        sync: false
+      - key: ADMOB_REWARDED_UNIT_ID
+        sync: false
+      - key: ADMOB_NATIVE_UNIT_ID
+        sync: false
+      - key: ADMOB_APP_OPEN_UNIT_ID
+        sync: false
