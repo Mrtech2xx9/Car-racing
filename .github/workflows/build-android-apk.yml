@@ -46,6 +46,7 @@ jobs:
           CAPACITOR_SERVER_URL: ${{ vars.CAPACITOR_SERVER_URL || '' }}
         run: |
           rm -rf android
+          node -e 'const fs=require("fs");const u=(process.env.CAPACITOR_SERVER_URL||"").trim();if(u){const c=JSON.parse(fs.readFileSync("capacitor.config.json","utf8"));c.server={...c.server,url:u,cleartext:false};fs.writeFileSync("capacitor.config.json",JSON.stringify(c,null,2)+"\n");}'
           npm install --no-save --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           npx cap add android
           node android-template/setup-capacitor-ads.mjs

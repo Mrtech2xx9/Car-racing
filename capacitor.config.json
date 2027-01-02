@@ -1,0 +1,13 @@
+{
+  "appId": "com.dravyron.racing",
+  "appName": "DRAVYRON RACING",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#09090b",
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

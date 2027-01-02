@@ -2,7 +2,7 @@
 
 This repository is configured to build a fullscreen landscape **Android APK** using **Capacitor 7**, **Java 21**, **Google Mobile Ads SDK**, and **UMP consent**:
 
-- `capacitor.config.ts` — App ID `com.dravyron.racing`, dark theme `#09090b`, optional `CAPACITOR_SERVER_URL`
+- `capacitor.config.json` — App ID `com.dravyron.racing`, dark theme `#09090b` (JSON avoids TypeScript 7 loader issues in Capacitor CLI 7)
 - `android-template/DravyronNativeBridge.java` — Persistent player storage, AdMob Banner/Interstitial/Rewarded/App Open, UMP consent, immersive fullscreen mode
 - `android-template/setup-capacitor-ads.mjs` — Automatically wires `MainActivity.java`, `build.gradle`, `AndroidManifest.xml`, and `gradle.properties`
 - `.github/workflows/build-android-apk.yml` — Automated GitHub Actions APK build
