@@ -1,0 +1,223 @@
+{
+  "meta": {
+    "version": 2,
+    "versionTag": "v2",
+    "publishedAt": 1798885823510,
+    "publishedBy": "SuperAdmin",
+    "notes": "Published from Admin Control Center",
+    "summary": [
+      "Verified republish of current draft"
+    ],
+    "checksum": "f745b5965458baa7",
+    "sizeBytes": 0,
+    "stats": {
+      "carsCount": 0,
+      "mapsCount": 0,
+      "propsCount": 0,
+      "bannersCount": 0,
+      "shopItemsCount": 0,
+      "placementsCount": 0,
+      "activeOpenWorldMapId": "builtin"
+    }
+  },
+  "catalog": {
+    "cars": [],
+    "maps": [],
+    "props": [],
+    "banners": [],
+    "shopItems": [],
+    "careerOverrides": {},
+    "weatherOverrides": {
+      "dynamicWeatherEnabled": true,
+      "transitionSpeed": 1,
+      "rainIntensityScale": 1,
+      "fogDensityScale": 1,
+      "windStrengthScale": 1,
+      "visibilityScale": 1,
+      "roadGripScale": 1,
+      "wetEffectsScale": 1,
+      "lightingIntensityScale": 1
+    },
+    "economyConfig": {
+      "dailyRewards7Day": [
+        1000,
+        1500,
+        2000,
+        2500,
+        3500,
+        4500,
+        7500
+      ],
+      "mpPositionRewards": {
+        "1": 6000,
+        "2": 4500,
+        "3": 3500,
+        "4": 2500,
+        "5": 1500,
+        "6": 1500,
+        "7": 1500,
+        "8": 1500
+      },
+      "careerCleanRaceBonus": 500,
+      "careerAllObjectivesBonus": 1000,
+      "careerFirstCompletionBonus": 2000,
+      "careerChampionshipBonus": 5000,
+      "openWorldDiscoverCoins": 500,
+      "openWorldLandmarkCoins": 1000,
+      "openWorldDistanceCoins": 2000,
+      "openWorldCleanBonus": 1000,
+      "upgradePrices": {
+        "engine": 2000,
+        "turbo": 3000,
+        "brakes": 1500,
+        "tires": 1000,
+        "suspension": 2000,
+        "gearbox": 2500,
+        "ecu": 3500
+      },
+      "customizationPrices": {
+        "paintStandard": 300,
+        "paintMetallic": 800,
+        "paintPremium": 1500,
+        "decal": 1000,
+        "wheels": 1500,
+        "spoiler": 2000,
+        "bodyKit": 4000,
+        "neon": 2500,
+        "plate": 500
+      },
+      "history": []
+    },
+    "upgradePolicy": {
+      "enabled": true,
+      "formulaMode": "table",
+      "basePrice": 500,
+      "priceStep": 500,
+      "priceMultiplier": 1,
+      "positionPriceScale": 0.02,
+      "linearStartLevel": 3,
+      "linearMaxLevel": 35,
+      "anchorTable": [
+        {
+          "position": 1,
+          "maxLevel": 3
+        },
+        {
+          "position": 2,
+          "maxLevel": 4
+        },
+        {
+          "position": 3,
+          "maxLevel": 5
+        },
+        {
+          "position": 4,
+          "maxLevel": 6
+        },
+        {
+          "position": 5,
+          "maxLevel": 7
+        },
+        {
+          "position": 10,
+          "maxLevel": 10
+        },
+        {
+          "position": 20,
+          "maxLevel": 12
+        },
+        {
+          "position": 30,
+          "maxLevel": 15
+        },
+        {
+          "position": 40,
+          "maxLevel": 17
+        },
+        {
+          "position": 50,
+          "maxLevel": 20
+        },
+        {
+          "position": 60,
+          "maxLevel": 22
+        },
+        {
+          "position": 70,
+          "maxLevel": 25
+        },
+        {
+          "position": 80,
+          "maxLevel": 27
+        },
+        {
+          "position": 90,
+          "maxLevel": 30
+        },
+        {
+          "position": 100,
+          "maxLevel": 35
+        }
+      ],
+      "categoryPriceFactors": {
+        "engine": 1,
+        "turbo": 1.05,
+        "brakes": 0.9,
+        "tires": 0.9,
+        "suspension": 0.95,
+        "gearbox": 1,
+        "ecu": 1.1
+      },
+      "gainPerLevelPct": {
+        "engine": 2.2,
+        "turbo": 1.9,
+        "brakes": 2.6,
+        "tires": 1.6,
+        "suspension": 1.8,
+        "gearbox": 1.5,
+        "ecu": 1.4
+      },
+      "gradeMaxLevels": {
+        "COMMON": 12,
+        "UNCOMMON": 18,
+        "RARE": 25,
+        "EPIC": 30,
+        "LEGENDARY": 35
+      },
+      "enforceGradeLimit": false
+    },
+    "news": [],
+    "settings": {
+      "title": "DRAVYRON RACING",
+      "subtitle": "FEEL THE ROAD. OWN THE RACE.",
+      "defaultWeatherPreset": "clear",
+      "defaultLaps": 3,
+      "defaultAiOpponents": 5,
+      "allowWeatherChange": true,
+      "allowMultiplayer": true,
+      "builtinTracksEnabled": true,
+      "disabledBuiltinBiomes": [],
+      "allowDamage": true,
+      "allowTraffic": true,
+      "allowCarCustomization": true,
+      "maxPlayersPerRoom": 8,
+      "announcement": "",
+      "gameVersion": "3.0.0",
+      "maintenanceMode": false,
+      "maintenanceMessage": "Scheduled server maintenance is in progress. Please check back shortly.",
+      "featuredCarId": "builtin-gt3",
+      "defaultStarterCarId": "builtin-gt3",
+      "defaultNewPlayerCoins": 5000,
+      "garageEnvironment": "luxury_showroom",
+      "logoUrl": "/logo.png",
+      "menuBackgroundUrl": "",
+      "introEnabled": true,
+      "notificationsEnabled": true,
+      "defaultGraphicsQuality": "high",
+      "mobileControlsEnabled": true,
+      "defaultSteeringMode": "buttons",
+      "defaultMasterVolume": 0.35,
+      "treeDensity": 1
+    }
+  }
+}
