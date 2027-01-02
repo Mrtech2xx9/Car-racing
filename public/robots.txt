@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Allow: /download
+Allow: /download.html
+Allow: /logo.png
+Allow: /app-ads.txt
+Allow: /manifest.webmanifest
+Disallow: /api/
+Disallow: /ws
+
+Sitemap: https://dravyron-racing.onrender.com/sitemap.xml

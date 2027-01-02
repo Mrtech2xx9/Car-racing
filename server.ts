@@ -6299,7 +6299,13 @@ async function startServer() {
     app.use(
       express.static(distPath, {
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html') || filePath.endsWith('.webmanifest')) {
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('download.html') ||
+            filePath.endsWith('.webmanifest') ||
+            filePath.endsWith('robots.txt') ||
+            filePath.endsWith('sitemap.xml')
+          ) {
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -6309,6 +6315,10 @@ async function startServer() {
         },
       })
     );
+    app.get(['/download', '/download/'], (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.sendFile(path.join(distPath, 'download.html'));
+    });
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
