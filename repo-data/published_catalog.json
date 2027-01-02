@@ -1,14 +1,14 @@
 {
   "meta": {
-    "version": 4,
-    "versionTag": "v4",
-    "publishedAt": 1798886043316,
+    "version": 5,
+    "versionTag": "v5",
+    "publishedAt": 1798903803409,
     "publishedBy": "SuperAdmin",
     "notes": "Published from Admin Control Center",
     "summary": [
       "Vehicles updated (1 cars in catalog)"
     ],
-    "checksum": "5853b0457eb9a625",
+    "checksum": "46edbf2b719497ae",
     "sizeBytes": 0,
     "stats": {
       "carsCount": 1,
@@ -36,7 +36,7 @@
         "topSpeed": 1.8,
         "acceleration": 2,
         "handling": 2.4,
-        "braking": 2.2,
+        "braking": 1,
         "tireGrip": 2.5,
         "suspension": 2.5,
         "gearbox": 2.5,
