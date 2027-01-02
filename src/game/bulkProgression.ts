@@ -4,7 +4,7 @@ import {
   type UpgradeProgressionPolicy,
   buildDefaultCarUpgradeConfig,
   computeMaxUpgradeLevelForPosition,
-} from './upgradeProgression';
+} from './upgradeProgression.ts';
 
 export interface GeneratedBulkVehicleSpec {
   vehicleNumber: number; // 1..100+

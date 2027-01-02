@@ -46,7 +46,7 @@ import {
   writeBackupIndex,
   writePlayers,
   writeSupportTickets,
-} from './serverAdmin.js';
+} from './serverAdmin.ts';
 import {
   CarUpgradeConfig,
   DEFAULT_UPGRADE_POLICY,
@@ -60,14 +60,14 @@ import {
   computeUpgradeStepCost,
   resolveCarMaxLevel,
   sanitizeUpgradePolicy,
-} from './src/game/upgradeProgression.js';
-import { computeOrganizedGlbCarPrice } from './src/game/bulkProgression.js';
+} from './src/game/upgradeProgression.ts';
+import { computeOrganizedGlbCarPrice } from './src/game/bulkProgression.ts';
 import {
   generateUniqueUsername,
   isLegacyDefaultUsername,
   normalizeUsernameKey,
   validateUsernameFormat,
-} from './src/game/usernameUtils.js';
+} from './src/game/usernameUtils.ts';
 
 interface WeatherSettings {
   preset: string;
