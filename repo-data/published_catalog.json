@@ -1,14 +1,14 @@
 {
   "meta": {
-    "version": 5,
-    "versionTag": "v5",
-    "publishedAt": 1798903803409,
+    "version": 6,
+    "versionTag": "v6",
+    "publishedAt": 1798904699522,
     "publishedBy": "SuperAdmin",
     "notes": "Published from Admin Control Center",
     "summary": [
       "Vehicles updated (1 cars in catalog)"
     ],
-    "checksum": "46edbf2b719497ae",
+    "checksum": "f7791e628fab6329",
     "sizeBytes": 0,
     "stats": {
       "carsCount": 1,
@@ -33,7 +33,7 @@
         "defaultColor": "#e11d2a",
         "yawOffsetDeg": 0,
         "scale": 1,
-        "topSpeed": 1.8,
+        "topSpeed": 1,
         "acceleration": 2,
         "handling": 2.4,
         "braking": 1,
