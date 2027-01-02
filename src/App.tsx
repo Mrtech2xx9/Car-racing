@@ -48,6 +48,8 @@ import {
   OPEN_WORLD_LANDMARKS,
 } from './game/economy';
 import { MultiplayerClient, MultiplayerRewardPayload } from './game/multiplayerClient';
+import { animationManager } from './game/animationManager';
+import { loadingManager } from './game/loadingManager';
 import {
   addXp,
   loadPlayerProfile,
@@ -180,9 +182,10 @@ export default function App() {
 
   // Startup loading screen state (respects saved skipIntro preference)
   const [showStartup, setShowStartup] = useState(() => !profile.skipIntro);
-  const [startupProgress, setStartupProgress] = useState(8);
+  const [startupProgress, setStartupProgress] = useState(0);
   const [startupStatus, setStartupStatus] = useState('Initializing 3D engine...');
   const [startupReady, setStartupReady] = useState(false);
+  const [startupError, setStartupError] = useState<string | null>(null);
   const [infoModal, setInfoModal] = useState<InfoModalKind>(null);
   const [garageInitialSection, setGarageInitialSection] = useState<GarageSection>('garage');
 
@@ -734,6 +737,7 @@ export default function App() {
         };
       });
 
+      engineRef.current?.playRaceFinish(Boolean(params.won));
       setRaceResult({
         resultId,
         modeTitle: careerEv ? `Career Level ${careerEv.level}` : modeTitle,
@@ -906,29 +910,45 @@ export default function App() {
     engine.setPlayerName(profile.playerName);
     engine.setHeadlightOverride('auto');
 
-    // Run real sequential startup loader
+    // Run genuine weighted task-based startup loader (never fakes 100%)
+    loadingManager.resetAll();
+    loadingManager.registerTasks([
+      { id: 'engine', label: 'Initializing 3D renderer & physics...', weight: 2 },
+      { id: 'profile', label: 'Applying player profile & preferences...', weight: 1 },
+      { id: 'catalog', label: 'Syncing GLB cars, tracks & catalog...', weight: 3 },
+    ]);
+    const unsubLoader = loadingManager.subscribe((snap) => {
+      setStartupProgress(snap.percent);
+      setStartupStatus(snap.activeLabel);
+      setStartupReady(snap.ready);
+      setStartupError(snap.errorMessage);
+    });
+    loadingManager.completeTask('engine');
+    loadingManager.completeTask('profile');
+
     let cancelled = false;
     (async () => {
-      setStartupProgress(52);
-      setStartupStatus('Syncing admin-published GLB cars, tracks & multiplayer catalog...');
+      loadingManager.startTask('catalog', 'Syncing admin-published GLB cars, tracks & multiplayer catalog...');
       try {
         await refreshCatalog();
-      } catch {
+        if (cancelled) return;
+        loadingManager.completeTask(
+          'catalog',
+          publishedCarsRef.current.length > 0
+            ? 'All systems ready — press Play Now'
+            : 'Ready — Admin can upload GLB cars in the Admin Panel'
+        );
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : 'Failed to load catalog. Check connection and retry.';
+        loadingManager.failTask('catalog', msg);
         await syncMergedCarCatalog([]);
       }
-      if (cancelled) return;
-
-      setStartupProgress(100);
-      setStartupStatus(
-        publishedCarsRef.current.length > 0
-          ? 'All systems ready — press Enter Main Menu'
-          : 'Ready — Admin can upload GLB cars in the Admin Panel'
-      );
-      setStartupReady(true);
     })();
 
     return () => {
       cancelled = true;
+      unsubLoader();
       if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
       if (goBannerTimerRef.current) window.clearTimeout(goBannerTimerRef.current);
       engine.dispose();
@@ -1374,61 +1394,68 @@ export default function App() {
 
   const handlePurchaseCar = useCallback(
     (spec: CarModelSpec): boolean => {
-      if (spec.ownershipMode === 'restricted') {
-        showEventBanner('This vehicle is currently restricted by the administrator.');
-        return false;
-      }
-      const cur = profileRef.current;
-      const starterId =
-        cur.starterCarId ||
-        resolveStarterCar(publishedCarsRef.current, settings.defaultStarterCarId)?.id ||
-        null;
-      // Prevent duplicate purchases or charging for the assigned single starter car
-      if (isCarOwned(spec, cur.ownedCarIds, starterId)) return true;
-
-      const price = Math.max(0, Math.round(spec.price ?? 0));
-      if (cur.credits < price || price < 0) return false;
-      let succeeded = false;
-      let nextSnap: PlayerProfile | null = null;
-      updateProfile((p) => {
-        const pStarterId =
-          p.starterCarId ||
+      const lockKey = `purchase-car:${spec.id}`;
+      if (!animationManager.tryAcquireLock(lockKey)) return false;
+      try {
+        if (spec.ownershipMode === 'restricted') {
+          showEventBanner('This vehicle is currently restricted by the administrator.');
+          return false;
+        }
+        const cur = profileRef.current;
+        const starterId =
+          cur.starterCarId ||
           resolveStarterCar(publishedCarsRef.current, settings.defaultStarterCarId)?.id ||
           null;
-        if (isCarOwned(spec, p.ownedCarIds, pStarterId) || p.credits < price) return p;
-        succeeded = true;
-        nextSnap = {
-          ...p,
-          credits: Math.max(0, p.credits - price),
-          totalCoinsSpent: (p.totalCoinsSpent ?? 0) + price,
-          walletTransactions: appendWalletTx(p.walletTransactions, {
-            id: `tx-car-${spec.id}-${Date.now()}`,
-            source: 'dealership',
-            label: `Purchased ${spec.name}`,
-            amount: -price,
-            currency: 'coins',
-            timestamp: Date.now(),
-          }),
-          ownedCarIds: [...p.ownedCarIds, spec.id],
-          purchaseHistory: [
-            {
-              id: `car-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              kind: 'car' as const,
+        // Prevent duplicate purchases or charging for the assigned single starter car
+        if (isCarOwned(spec, cur.ownedCarIds, starterId)) return true;
+
+        const price = Math.max(0, Math.round(spec.price ?? 0));
+        if (cur.credits < price || price < 0) return false;
+        let succeeded = false;
+        let nextSnap: PlayerProfile | null = null;
+        updateProfile((p) => {
+          const pStarterId =
+            p.starterCarId ||
+            resolveStarterCar(publishedCarsRef.current, settings.defaultStarterCarId)?.id ||
+            null;
+          if (isCarOwned(spec, p.ownedCarIds, pStarterId) || p.credits < price) return p;
+          succeeded = true;
+          nextSnap = {
+            ...p,
+            credits: Math.max(0, p.credits - price),
+            totalCoinsSpent: (p.totalCoinsSpent ?? 0) + price,
+            walletTransactions: appendWalletTx(p.walletTransactions, {
+              id: `tx-car-${spec.id}-${Date.now()}`,
+              source: 'dealership',
               label: `Purchased ${spec.name}`,
-              cost: price,
-              currency: 'coins' as const,
-              carId: spec.id,
+              amount: -price,
+              currency: 'coins',
               timestamp: Date.now(),
-            },
-            ...p.purchaseHistory,
-          ].slice(0, 120),
-        };
-        return nextSnap;
-      });
-      if (nextSnap) {
-        syncPlayerSnapshot(nextSnap, `Bought ${spec.name}`);
+            }),
+            ownedCarIds: [...p.ownedCarIds, spec.id],
+            purchaseHistory: [
+              {
+                id: `car-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                kind: 'car' as const,
+                label: `Purchased ${spec.name}`,
+                cost: price,
+                currency: 'coins' as const,
+                carId: spec.id,
+                timestamp: Date.now(),
+              },
+              ...p.purchaseHistory,
+            ].slice(0, 120),
+          };
+          return nextSnap;
+        });
+        if (succeeded && nextSnap) {
+          engineRef.current?.playPurchaseSuccess();
+          syncPlayerSnapshot(nextSnap, `Bought ${spec.name}`);
+        }
+        return succeeded || profileRef.current.ownedCarIds.includes(spec.id);
+      } finally {
+        window.setTimeout(() => animationManager.releaseLock(lockKey), 350);
       }
-      return succeeded || profileRef.current.ownedCarIds.includes(spec.id);
     },
     [updateProfile, showEventBanner, syncPlayerSnapshot, settings.defaultStarterCarId]
   );
@@ -1457,6 +1484,8 @@ export default function App() {
       }
 
       const txId = `upg-${cur.playerKey || 'local'}-${car.id}-${part}-${curLv}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const lockKey = `upgrade:${car.id}:${part}`;
+      if (!animationManager.tryAcquireLock(lockKey)) return false;
       try {
         // Sync latest player snapshot before server-side atomic coin deduction
         syncPlayerSnapshot(cur);
@@ -1515,11 +1544,14 @@ export default function App() {
                 : p.purchaseHistory,
           };
         });
+        engineRef.current?.playUpgradeSuccess();
         return true;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Upgrade failed.';
         showEventBanner(message);
         return false;
+      } finally {
+        animationManager.releaseLock(lockKey);
       }
     },
     [updateProfile, syncPlayerSnapshot, showEventBanner]
@@ -1529,59 +1561,70 @@ export default function App() {
     const car = activeCarRef.current;
     const cur = profileRef.current;
     if (!car) return false;
-    const baseUpgrades: CarUpgrades = {
-      ...DEFAULT_CAR_UPGRADES,
-      ...(cur.perCarUpgrades?.[car.id] || cur.upgrades),
-    };
-    const canUpgradeAny = UPGRADE_PART_KEYS.some(
-      (k) => (baseUpgrades[k] ?? 1) < resolveCarMaxLevel(car, k, upgradePolicyRef.current)
-    );
-    if (!canUpgradeAny) {
-      showEventBanner('All upgrades on this car are already at MAX LEVEL.');
-      return false;
-    }
-    if (cur.credits < FULL_PERFORMANCE_PACKAGE_COST) return false;
-    updateProfile((p) => {
-      if (p.credits < FULL_PERFORMANCE_PACKAGE_COST) return p;
-      const curCarUpg: CarUpgrades = {
+    const lockKey = `pkg:${car.id}`;
+    if (!animationManager.tryAcquireLock(lockKey)) return false;
+    try {
+      const baseUpgrades: CarUpgrades = {
         ...DEFAULT_CAR_UPGRADES,
-        ...(p.perCarUpgrades?.[car.id] || p.upgrades),
+        ...(cur.perCarUpgrades?.[car.id] || cur.upgrades),
       };
-      const nextUpg: CarUpgrades = { ...curCarUpg };
-      for (const k of UPGRADE_PART_KEYS) {
-        const maxLv = resolveCarMaxLevel(car, k, upgradePolicyRef.current);
-        nextUpg[k] = Math.min(maxLv, (curCarUpg[k] ?? 1) + 1);
+      const canUpgradeAny = UPGRADE_PART_KEYS.some(
+        (k) => (baseUpgrades[k] ?? 1) < resolveCarMaxLevel(car, k, upgradePolicyRef.current)
+      );
+      if (!canUpgradeAny) {
+        showEventBanner('All upgrades on this car are already at MAX LEVEL.');
+        return false;
       }
-      engineRef.current?.setCarUpgrades(nextUpg);
-      return {
-        ...p,
-        credits: p.credits - FULL_PERFORMANCE_PACKAGE_COST,
-        totalCoinsSpent: (p.totalCoinsSpent ?? 0) + FULL_PERFORMANCE_PACKAGE_COST,
-        walletTransactions: appendWalletTx(p.walletTransactions, {
-          id: `tx-pkg-${Date.now()}`,
-          source: 'upgrade',
-          label: `${car.name} · Full Performance Package (+1 All)`,
-          amount: -FULL_PERFORMANCE_PACKAGE_COST,
-          currency: 'coins',
-          timestamp: Date.now(),
-        }),
-        upgrades: nextUpg,
-        perCarUpgrades: { ...p.perCarUpgrades, [car.id]: nextUpg },
-        purchaseHistory: [
-          {
-            id: `pkg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            kind: 'package' as const,
+      if (cur.credits < FULL_PERFORMANCE_PACKAGE_COST) return false;
+      let applied = false;
+      updateProfile((p) => {
+        if (p.credits < FULL_PERFORMANCE_PACKAGE_COST) return p;
+        applied = true;
+        const curCarUpg: CarUpgrades = {
+          ...DEFAULT_CAR_UPGRADES,
+          ...(p.perCarUpgrades?.[car.id] || p.upgrades),
+        };
+        const nextUpg: CarUpgrades = { ...curCarUpg };
+        for (const k of UPGRADE_PART_KEYS) {
+          const maxLv = resolveCarMaxLevel(car, k, upgradePolicyRef.current);
+          nextUpg[k] = Math.min(maxLv, (curCarUpg[k] ?? 1) + 1);
+        }
+        engineRef.current?.setCarUpgrades(nextUpg);
+        return {
+          ...p,
+          credits: p.credits - FULL_PERFORMANCE_PACKAGE_COST,
+          totalCoinsSpent: (p.totalCoinsSpent ?? 0) + FULL_PERFORMANCE_PACKAGE_COST,
+          walletTransactions: appendWalletTx(p.walletTransactions, {
+            id: `tx-pkg-${Date.now()}`,
+            source: 'upgrade',
             label: `${car.name} · Full Performance Package (+1 All)`,
-            cost: FULL_PERFORMANCE_PACKAGE_COST,
-            currency: 'coins' as const,
-            carId: car.id,
+            amount: -FULL_PERFORMANCE_PACKAGE_COST,
+            currency: 'coins',
             timestamp: Date.now(),
-          },
-          ...p.purchaseHistory,
-        ].slice(0, 120),
-      };
-    });
-    return true;
+          }),
+          upgrades: nextUpg,
+          perCarUpgrades: { ...p.perCarUpgrades, [car.id]: nextUpg },
+          purchaseHistory: [
+            {
+              id: `pkg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              kind: 'package' as const,
+              label: `${car.name} · Full Performance Package (+1 All)`,
+              cost: FULL_PERFORMANCE_PACKAGE_COST,
+              currency: 'coins' as const,
+              carId: car.id,
+              timestamp: Date.now(),
+            },
+            ...p.purchaseHistory,
+          ].slice(0, 120),
+        };
+      });
+      if (applied) {
+        engineRef.current?.playUpgradeSuccess();
+      }
+      return applied;
+    } finally {
+      window.setTimeout(() => animationManager.releaseLock(lockKey), 350);
+    }
   }, [updateProfile, showEventBanner]);
 
   const handleRepairCar = useCallback(() => {
@@ -2134,6 +2177,20 @@ export default function App() {
           progress={startupProgress}
           statusText={startupStatus}
           ready={startupReady}
+          errorMessage={startupError}
+          onRetry={() => {
+            loadingManager.startTask('catalog', 'Retrying catalog sync...');
+            void refreshCatalog()
+              .then(() => {
+                loadingManager.completeTask('catalog', 'All systems ready — press Play Now');
+              })
+              .catch((err) => {
+                loadingManager.failTask(
+                  'catalog',
+                  err instanceof Error ? err.message : 'Retry failed. Please try again.'
+                );
+              });
+          }}
           skipIntroPreference={profile.skipIntro}
           onToggleSkipPreference={(val) => updateProfile((p) => ({ ...p, skipIntro: val }))}
           onPlayStartupAudio={() => engineRef.current?.playCinematicStartup()}

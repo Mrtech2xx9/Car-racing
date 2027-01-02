@@ -96,25 +96,26 @@ export function attachWetRoadShader(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float wetAmt = clamp(uWetness, 0.0, 1.0);
-        float puddleN = roadNoise(vRoadWorldPos.xz * 0.09) * 0.65 + roadNoise(vRoadWorldPos.xz * 0.24) * 0.35;
-        float puddleMask = smoothstep(0.42 - wetAmt * 0.26, 0.72 - wetAmt * 0.14, puddleN) * wetAmt;
+        float puddleN = roadNoise(vRoadWorldPos.xz * 0.075) * 0.55 + roadNoise(vRoadWorldPos.xz * 0.21) * 0.30 + roadNoise(vRoadWorldPos.xz * 0.52) * 0.15;
+        float puddleMask = smoothstep(0.40 - wetAmt * 0.27, 0.70 - wetAmt * 0.15, puddleN) * wetAmt;
+        float dampMask = smoothstep(0.18, 0.75, wetAmt) * (0.45 + 0.55 * puddleMask);
         float glossMask = clamp(puddleMask * uReflections, 0.0, 1.0);
-        roughnessFactor = mix(roughnessFactor, 0.045, glossMask);
-        diffuseColor.rgb *= mix(1.0, 0.62, puddleMask * 0.85);`
+        roughnessFactor = mix(roughnessFactor, mix(0.24, 0.032, glossMask), dampMask * uReflections);
+        diffuseColor.rgb *= mix(1.0, 0.56, dampMask * 0.88);`
       )
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
         vec2 rippleOffset = vec2(0.0);
-        if (uRain > 0.08 && uWetness > 0.15) {
-          vec2 rGrid = vRoadWorldPos.xz * 1.45;
+        if (uRain > 0.06 && uWetness > 0.12) {
+          vec2 rGrid = vRoadWorldPos.xz * 1.55;
           vec2 rCell = fract(rGrid) - 0.5;
           float rSeed = roadHash(floor(rGrid));
-          float rPhase = fract(uTime * 1.85 + rSeed * 6.2831);
+          float rPhase = fract(uTime * 1.95 + rSeed * 6.2831);
           float rDist = length(rCell);
-          float ripple = sin(rDist * 38.0 - rPhase * 12.0) * exp(-rDist * 7.5) * (1.0 - rPhase);
+          float ripple = sin(rDist * 42.0 - rPhase * 13.0) * exp(-rDist * 7.8) * (1.0 - rPhase);
           rippleOffset = rCell * ripple * uRain;
-          normal = normalize(normal + vec3(rippleOffset.x, 0.0, rippleOffset.y) * 0.38);
+          normal = normalize(normal + vec3(rippleOffset.x, 0.0, rippleOffset.y) * 0.44);
         }`
       )
       .replace(
@@ -123,11 +124,11 @@ export function attachWetRoadShader(
         if (uPlanarStrength > 0.01 && vReflectCoord.w > 0.001) {
           vec2 reflUv = vReflectCoord.xy / vReflectCoord.w;
           if (reflUv.x >= 0.0 && reflUv.x <= 1.0 && reflUv.y >= 0.0 && reflUv.y <= 1.0) {
-            vec2 distortedUv = clamp(reflUv + rippleOffset * 0.018, 0.002, 0.998);
+            vec2 distortedUv = clamp(reflUv + rippleOffset * 0.02, 0.002, 0.998);
             vec3 planarRefl = texture2D(uReflectMap, distortedUv).rgb;
             float ndotv = clamp(dot(normalize(geometryNormal), geometryViewDir), 0.0, 1.0);
-            float fresnel = 0.24 + 0.76 * pow(1.0 - ndotv, 2.4);
-            float reflWeight = clamp((0.22 + glossMask * 0.78) * fresnel * uPlanarStrength, 0.0, 0.92);
+            float fresnel = 0.08 + 0.92 * pow(1.0 - ndotv, 3.0);
+            float reflWeight = clamp((0.18 + glossMask * 0.82) * fresnel * uPlanarStrength, 0.0, 0.94);
             reflectedLight.indirectSpecular = mix(reflectedLight.indirectSpecular, planarRefl, reflWeight);
           }
         }`

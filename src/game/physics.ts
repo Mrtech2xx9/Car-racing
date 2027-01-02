@@ -1073,19 +1073,19 @@ export class VehiclePhysics {
       }
     }
 
-    // Visual body dynamics
-    this.prevLongAccel += (aLong - this.prevLongAccel) * Math.min(1, dt * 10);
-    this.prevLatAccel += (aLat - this.prevLatAccel) * Math.min(1, dt * 10);
+    // Visual body dynamics (authentic brake dive, throttle squat & damped corner roll)
+    this.prevLongAccel += (aLong - this.prevLongAccel) * Math.min(1, dt * 11.5);
+    this.prevLatAccel += (aLat - this.prevLatAccel) * Math.min(1, dt * 11.5);
     this.longitudinalG = this.prevLongAccel / GRAVITY;
     this.lateralG = this.prevLatAccel / GRAVITY;
 
     const suspRollDamp = 1 / Math.max(0.7, this.perfSuspMult * this.upgradeSuspMult);
-    const targetPitch = Math.max(-0.05, Math.min(0.05, -this.prevLongAccel * 0.0028 * suspRollDamp));
+    const targetPitch = Math.max(-0.058, Math.min(0.058, -this.prevLongAccel * 0.0032 * suspRollDamp));
     const targetRoll =
-      Math.max(-0.075, Math.min(0.075, this.prevLatAccel * 0.0038 * suspRollDamp)) +
+      Math.max(-0.082, Math.min(0.082, this.prevLatAccel * 0.0042 * suspRollDamp)) +
       (freeRoam ? 0 : postQ.sample.bank * 0.45);
-    this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 12);
-    this.roll += (targetRoll - this.roll) * Math.min(1, dt * 12);
+    this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 13);
+    this.roll += (targetRoll - this.roll) * Math.min(1, dt * 13);
 
     // 4-wheel independent suspension compression & kerb/off-road articulation [FL, FR, RL, RR]
     const suspFollow = Math.min(1, dt * 20);

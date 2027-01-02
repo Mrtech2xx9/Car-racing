@@ -310,7 +310,7 @@ export function getOrBuildRacingLine(sampler: TrackSampler): RacingLineNode[] {
   // Pass 4: compute speed limits along the smoothed racing line using curvature + backward braking pass
   const speeds = new Float32Array(n);
   const maxStraightSpeed = 76; // ~274 km/h reference straightaway speed (dry)
-  const nominalLatAccel = 6.9; // m/s^2 calibrated to vehicle tire friction circle (keeps Champion crisp on asphalt)
+  const nominalLatAccel = 7.05; // m/s^2 calibrated to vehicle tire friction circle (keeps Champion crisp on asphalt)
 
   for (let i = 0; i < n; i++) {
     const sPrev = samples[(i - 1 + n) % n];
@@ -341,7 +341,7 @@ export function getOrBuildRacingLine(sampler: TrackSampler): RacingLineNode[] {
   }
 
   // Backward braking propagation (2 full wraps for closed circuits) — guarantees early corner braking!
-  const maxBrakeDecel = 7.4; // m/s^2 realistic trail-braking deceleration margin
+  const maxBrakeDecel = 7.65; // m/s^2 realistic trail-braking deceleration margin
   for (let pass = 0; pass < 2; pass++) {
     for (let i = n - 1; i >= 0; i--) {
       const nextIdx = (i + 1) % n;

@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   CloudRain,
   Coins,
+  Cpu,
   Eye,
   EyeOff,
   FileArchive,
@@ -26,6 +27,7 @@ import {
   Settings,
   Shield,
   ShoppingBag,
+  Sparkles,
   Tag,
   Trash2,
   Trees,
@@ -100,15 +102,21 @@ import {
 import { BackupRestoreSection, AuditLogsSection } from './AdminSections';
 import { UpgradeProgressionSection } from './AdminUpgradeManager';
 import { AdminBulkGlbImport } from './AdminBulkGlbImport';
+import { AdminTechStackSection } from './AdminTechStackSection';
+import { AdminVehicleRealismSection } from './AdminVehicleRealismSection';
+import { AdminEnvironmentRealismSection } from './AdminEnvironmentRealismSection';
+import type { EnvAssetKind } from '../game/environmentRealismManager';
 
 type LegacySection = 'overview' | 'cars' | 'maps' | 'props' | 'settings';
 type AdminNavId =
   | 'dashboard'
   | 'cars'
+  | 'vehicle_realism'
   | 'bulk'
   | 'zip'
   | 'nature'
   | 'environment'
+  | 'env_realism'
   | 'tracks'
   | 'banners'
   | 'shop'
@@ -121,6 +129,7 @@ type AdminNavId =
   | 'multiplayer'
   | 'settings'
   | 'library'
+  | 'tech_stack'
   | 'backups'
   | 'audit'
   | 'permissions';
@@ -149,10 +158,12 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', perm: 'overview', Icon: BarChart3 },
   { id: 'cars', label: 'Car GLB Manager', perm: 'cars', Icon: CarFront },
+  { id: 'vehicle_realism', label: 'Vehicle Realism', perm: 'cars', Icon: Sparkles },
   { id: 'bulk', label: 'Bulk GLB Import', perm: 'cars', Icon: Layers },
   { id: 'zip', label: 'ZIP Import', perm: 'zip', Icon: FileArchive },
   { id: 'nature', label: 'Tree & Nature', perm: 'nature', Icon: Trees },
   { id: 'environment', label: 'Environment GLB', perm: 'env', Icon: Building2 },
+  { id: 'env_realism', label: 'Environment Realism', perm: 'env', Icon: Sparkles },
   { id: 'tracks', label: 'Track Manager', perm: 'tracks', Icon: MapIcon },
   { id: 'banners', label: 'Banner Manager', perm: 'banners', Icon: ImageIcon },
   { id: 'shop', label: 'Shop Manager', perm: 'shop', Icon: ShoppingBag },
@@ -165,6 +176,7 @@ const NAV_ITEMS: Array<{
   { id: 'multiplayer', label: 'Multiplayer', perm: 'multiplayer', Icon: Globe },
   { id: 'settings', label: 'Game Settings', perm: 'settings', Icon: Settings },
   { id: 'library', label: 'Asset Library', perm: 'assets', Icon: FolderOpen },
+  { id: 'tech_stack', label: '100 Tools & Graphics', perm: 'overview', Icon: Cpu },
   { id: 'backups', label: 'Backup & Restore', perm: 'settings', Icon: Archive },
   { id: 'audit', label: 'Activity Logs', perm: 'logs', Icon: Activity },
   { id: 'permissions', label: 'Admin Permissions', perm: 'super', Icon: Shield },
@@ -309,6 +321,10 @@ export function AdminPanel({
     url: string;
     format: 'glb' | 'gltf' | 'obj' | 'stl';
     yawOffsetDeg?: number;
+    vehicleId?: string;
+    envAssetId?: string;
+    envKind?: EnvAssetKind;
+    initialMode?: 'enhanced' | 'original';
   } | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
@@ -1660,6 +1676,30 @@ export function AdminPanel({
             />
           )}
 
+          {/* 16.4. VEHICLE REALISM ENHANCEMENT PIPELINE */}
+          {section === 'vehicle_realism' && (
+            <AdminVehicleRealismSection
+              cars={cars}
+              onPreview={setPreviewModel}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
+          )}
+
+          {/* 16.45. ENVIRONMENT REALISM & LOD PIPELINE */}
+          {section === 'env_realism' && (
+            <AdminEnvironmentRealismSection
+              maps={maps}
+              propsList={propsList}
+              onPreview={setPreviewModel}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
+          )}
+
+          {/* 16.5. 100 TOOLS & GRAPHICS AUDIT */}
+          {section === 'tech_stack' && <AdminTechStackSection />}
+
           {/* 17. BACKUP & RESTORE */}
           {section === 'backups' && (
             <BackupRestoreSection token={adminToken} onRefresh={reloadAll} onSuccess={flashSuccess} onError={flashError} />
@@ -1692,6 +1732,10 @@ export function AdminPanel({
           url={previewModel.url}
           format={previewModel.format}
           yawOffsetDeg={previewModel.yawOffsetDeg}
+          vehicleId={previewModel.vehicleId}
+          envAssetId={previewModel.envAssetId}
+          envKind={previewModel.envKind}
+          initialMode={previewModel.initialMode}
           onClose={() => setPreviewModel(null)}
         />
       )}

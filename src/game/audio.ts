@@ -1,5 +1,8 @@
+import { Howl, Howler } from 'howler';
+
 export class RacingAudioEngine {
   private ctx: AudioContext | null = null;
+  private localClipCache = new Map<string, Howl>();
   private master: GainNode | null = null;
   private engineOsc1: OscillatorNode | null = null;
   private engineOsc2: OscillatorNode | null = null;
@@ -33,6 +36,15 @@ export class RacingAudioEngine {
   private crackleCooldown = 0;
   private musicStep = 0;
   private musicAccum = 0;
+  private lastCueMs = new Map<string, number>();
+
+  private canPlayCue(key: string, minGapMs: number): boolean {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const prev = this.lastCueMs.get(key) ?? -Infinity;
+    if (now - prev < minGapMs) return false;
+    this.lastCueMs.set(key, now);
+    return true;
+  }
 
   public start(): void {
     if (this.started) {
@@ -234,6 +246,7 @@ export class RacingAudioEngine {
 
   public setMuted(muted: boolean): void {
     this.enabled = !muted;
+    Howler.mute(muted);
     if (this.master && this.ctx) {
       this.master.gain.setTargetAtTime(this.enabled ? this.masterVolume : 0, this.ctx.currentTime, 0.05);
     }
@@ -251,8 +264,30 @@ export class RacingAudioEngine {
     this.ambienceVolume = Math.max(0, Math.min(1, ambience));
     if (engine !== undefined) this.engineVolume = Math.max(0, Math.min(1, engine));
     if (music !== undefined) this.musicVolume = Math.max(0, Math.min(1, music));
+    Howler.volume(this.enabled ? this.masterVolume : 0);
     if (this.master && this.ctx && this.enabled) {
       this.master.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  /** Plays a local offline audio clip from /public/assets/audio/ using Howler.js (#58). */
+  public playLocalClip(url: string, volumeScale = 1.0, loop = false): void {
+    if (!this.enabled || !url) return;
+    try {
+      let clip = this.localClipCache.get(url);
+      if (!clip) {
+        clip = new Howl({
+          src: [url],
+          loop,
+          volume: Math.max(0, Math.min(1, this.sfxVolume * volumeScale)),
+        });
+        this.localClipCache.set(url, clip);
+      } else {
+        clip.volume(Math.max(0, Math.min(1, this.sfxVolume * volumeScale)));
+      }
+      clip.play();
+    } catch {
+      // Gracefully ignore missing or undecodable local audio files
     }
   }
 
@@ -513,6 +548,7 @@ export class RacingAudioEngine {
 
   public playShift(): void {
     if (!this.ctx || !this.master || !this.enabled || !this.noiseBuf) return;
+    if (!this.canPlayCue('shift', 140)) return;
     try {
       const now = this.ctx.currentTime;
       const src = this.ctx.createBufferSource();
@@ -535,6 +571,7 @@ export class RacingAudioEngine {
 
   public playCollision(intensity = 0.6, pan = 0): void {
     if (!this.ctx || !this.master || !this.enabled || !this.noiseBuf) return;
+    if (!this.canPlayCue('collision', 180)) return;
     try {
       const now = this.ctx.currentTime;
       const amp = Math.max(0.1, Math.min(1, intensity)) * 0.45 * this.sfxVolume;
@@ -576,6 +613,7 @@ export class RacingAudioEngine {
 
   public playServiceChime(): void {
     if (!this.ctx || !this.master || !this.enabled) return;
+    if (!this.canPlayCue('chime', 220)) return;
     try {
       const now = this.ctx.currentTime;
       [523.25, 659.25, 783.99].forEach((freq, idx) => {
@@ -595,8 +633,77 @@ export class RacingAudioEngine {
     }
   }
 
+  public playPurchaseSuccess(): void {
+    if (!this.ctx || !this.master || !this.enabled) return;
+    if (!this.canPlayCue('purchase', 350)) return;
+    try {
+      const now = this.ctx.currentTime;
+      [587.33, 739.99, 880, 1174.66].forEach((freq, idx) => {
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = 'triangle';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.13 * this.sfxVolume, now + idx * 0.065);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.065 + 0.26);
+        osc.connect(gain);
+        gain.connect(this.master!);
+        osc.start(now + idx * 0.065);
+        osc.stop(now + idx * 0.065 + 0.28);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  public playUpgradeSuccess(): void {
+    if (!this.ctx || !this.master || !this.enabled) return;
+    if (!this.canPlayCue('upgrade', 220)) return;
+    try {
+      const now = this.ctx.currentTime;
+      [440, 554.37, 659.25].forEach((freq, idx) => {
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.055);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.12, now + idx * 0.055 + 0.14);
+        gain.gain.setValueAtTime(0.12 * this.sfxVolume, now + idx * 0.055);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.055 + 0.2);
+        osc.connect(gain);
+        gain.connect(this.master!);
+        osc.start(now + idx * 0.055);
+        osc.stop(now + idx * 0.055 + 0.22);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  public playRaceFinish(won: boolean): void {
+    if (!this.ctx || !this.master || !this.enabled) return;
+    if (!this.canPlayCue('finish', 800)) return;
+    try {
+      const now = this.ctx.currentTime;
+      const notes = won ? [523.25, 659.25, 783.99, 1046.5] : [392.0, 349.23, 329.63];
+      notes.forEach((freq, idx) => {
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = won ? 'triangle' : 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.16 * this.sfxVolume, now + idx * 0.11);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.42);
+        osc.connect(gain);
+        gain.connect(this.master!);
+        osc.start(now + idx * 0.11);
+        osc.stop(now + idx * 0.11 + 0.44);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
   public playCountdownBeep(go: boolean): void {
     if (!this.ctx || !this.master || !this.enabled) return;
+    if (!this.canPlayCue(go ? 'cd-go' : 'cd-tick', 120)) return;
     try {
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
@@ -615,6 +722,7 @@ export class RacingAudioEngine {
 
   public playThunder(): void {
     if (!this.ctx || !this.master || !this.enabled || !this.noiseBuf) return;
+    if (!this.canPlayCue('thunder', 1200)) return;
     try {
       const now = this.ctx.currentTime;
       const src = this.ctx.createBufferSource();
@@ -640,6 +748,7 @@ export class RacingAudioEngine {
 
   public playUiClick(): void {
     if (!this.ctx || !this.master || !this.enabled) return;
+    if (!this.canPlayCue('ui-click', 65)) return;
     try {
       const now = this.ctx.currentTime;
       const osc = this.ctx.createOscillator();

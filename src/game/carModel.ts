@@ -3,12 +3,18 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { MeshoptDecoder } from 'meshoptimizer';
 import { CarCustomization, CarModelSpec, WheelMapping } from './types';
 import type { ProceduralTextureSet } from './textures';
 import {
   createHeadlightVolumetricCones,
   HeadlightVolumetricRig,
 } from './volumetricLighting';
+import {
+  applyOriginalSnapshot,
+  OriginalMaterialSnapshot,
+  vehicleRealismManager,
+} from './vehicleRealismManager';
 
 export interface CarRig {
   root: THREE.Group;
@@ -39,6 +45,7 @@ export interface CarRig {
   setDamage: (damagePct: number) => void;
   setVolumetricBeams?: (strength: number, fogOrDust: number, time: number, enabled: boolean) => void;
   setEnvMap?: (envMap: THREE.Texture | null) => void;
+  restoreOriginalMaterials?: () => void;
   applyWheelMapping: (mapping: WheelMapping) => void;
   updateTransform?: (yawOffsetDeg: number, scale: number) => void;
   dispose: () => void;
@@ -166,26 +173,30 @@ export function createGtCarRig(
     return m;
   };
 
-  // Glossy vivid red sports car paint (low metalness keeps red bright & saturated in sunlight)
+  // Glossy automotive basecoat + clearcoat with subtle metallic flake sheen
   const paintMaterial = trackMat(
     new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(colorHex),
-      metalness: 0.24,
-      roughness: 0.16,
+      metalness: 0.28,
+      roughness: 0.14,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.045,
+      clearcoatRoughness: 0.032,
+      ior: 1.5,
+      iridescence: 0.08,
+      iridescenceIOR: 1.36,
+      iridescenceThicknessRange: [120, 320],
       reflectivity: 1.0,
-      envMapIntensity: 1.85,
+      envMapIntensity: 2.05,
     })
   );
 
   const carbonMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x111318,
-      metalness: 0.25,
-      roughness: textures?.carbonRoughnessMap ? 0.8 : 0.42,
+      metalness: 0.28,
+      roughness: textures?.carbonRoughnessMap ? 0.78 : 0.4,
       normalMap: textures?.carbonNormalMap || null,
-      normalScale: new THREE.Vector2(0.75, 0.75),
+      normalScale: new THREE.Vector2(0.85, 0.85),
       roughnessMap: textures?.carbonRoughnessMap || null,
     })
   );
@@ -194,38 +205,41 @@ export function createGtCarRig(
     new THREE.MeshStandardMaterial({
       color: 0x090b10,
       metalness: 0.15,
-      roughness: 0.78,
+      roughness: 0.8,
     })
   );
 
   const glassMat = trackMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0x0d1a2e,
-      metalness: 0.28,
-      roughness: 0.04,
+      color: 0x0b172a,
+      metalness: 0.22,
+      roughness: 0.028,
+      ior: 1.52,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      envMapIntensity: 2.2,
+      clearcoatRoughness: 0.015,
+      reflectivity: 1.0,
+      envMapIntensity: 2.5,
     })
   );
 
   const tireMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x141519,
-      roughness: textures?.tireRoughnessMap ? 0.94 : 0.86,
-      metalness: 0.04,
+      color: 0x121317,
+      roughness: textures?.tireRoughnessMap ? 0.96 : 0.92,
+      metalness: 0.02,
       normalMap: textures?.tireNormalMap || null,
-      normalScale: new THREE.Vector2(0.9, 0.9),
+      normalScale: new THREE.Vector2(0.95, 0.95),
       roughnessMap: textures?.tireRoughnessMap || null,
+      envMapIntensity: 0.45,
     })
   );
 
   const rimMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xdbe3ee,
-      metalness: 0.9,
-      roughness: 0.18,
-      envMapIntensity: 1.7,
+      color: 0xe2e8f0,
+      metalness: 0.94,
+      roughness: 0.14,
+      envMapIntensity: 2.0,
     })
   );
 
@@ -679,6 +693,7 @@ async function fetchRawCarObject(
 
   if (spec.format === 'glb' || spec.format === 'gltf') {
     const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
     const draco = new DRACOLoader();
     draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
     loader.setDRACOLoader(draco);
@@ -782,12 +797,12 @@ function buildRigFromObject(
   const maxHoriz = Math.max(rawSize.x, rawSize.z, 0.001);
   const baseNormalizeScale = 4.55 / maxHoriz;
 
-  const paintableMats: THREE.MeshStandardMaterial[] = [];
-  const reflectiveMats: THREE.MeshStandardMaterial[] = [];
-  const origPaintColors = new Map<THREE.MeshStandardMaterial, THREE.Color>();
-  const clonedMaterials: THREE.Material[] = [];
   const nodeMap = new Map<string, THREE.Object3D>();
   const availableNodeNames: string[] = [];
+  const origPaintColors = new Map<THREE.MeshStandardMaterial, THREE.Color>();
+  const origHeadlightEmissive = new Map<THREE.MeshStandardMaterial, number>();
+  const origTaillightEmissive = new Map<THREE.MeshStandardMaterial, number>();
+  const clonedMaterials: THREE.Material[] = [];
 
   const brakeLightMat = new THREE.MeshStandardMaterial({
     color: 0x7f1d1d,
@@ -804,7 +819,7 @@ function buildRigFromObject(
     toneMapped: false,
   });
 
-  // Ground shadows, reflections, paint material detection, and collect unique named objects
+  // Collect unique named objects cleanly before material enhancement
   let unnamedIdx = 0;
   loadedObj.traverse((child) => {
     if (child !== loadedObj) {
@@ -818,99 +833,43 @@ function buildRigFromObject(
         availableNodeNames.push(cleanName);
       }
     }
-
-    if ((child as THREE.Mesh).isMesh) {
-      const mesh = child as THREE.Mesh;
-      mesh.castShadow = !isSoftwareGl && isPlayer;
-      mesh.receiveShadow = true;
-
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      const nextMats = mats.map((m) => {
-        if (!m) return m;
-        const std = m as THREE.MeshStandardMaterial;
-        const mName = (std.name || '').toLowerCase();
-        const oName = (child.name || '').toLowerCase();
-        const isPaintable =
-          spec.format === 'obj' ||
-          spec.format === 'stl' ||
-          mName.includes('body') ||
-          mName.includes('paint') ||
-          mName.includes('carpaint') ||
-          oName === 'body' ||
-          oName.includes('car_body');
-        const isGlass =
-          mName.includes('glass') ||
-          mName.includes('window') ||
-          mName.includes('windshield') ||
-          mName.includes('windscreen') ||
-          oName.includes('glass') ||
-          oName.includes('window') ||
-          (std.transparent && std.opacity < 0.9);
-        const isMirrorOrChrome =
-          mName.includes('mirror') ||
-          mName.includes('chrome') ||
-          oName.includes('mirror') ||
-          mName.includes('alloy') ||
-          mName.includes('rim');
-        const isTire =
-          mName.includes('tire') ||
-          mName.includes('tyre') ||
-          mName.includes('rubber') ||
-          oName.includes('tire') ||
-          oName.includes('tyre');
-
-        let targetMat = std;
-        // Clone only paintable materials on shared template instances so each car keeps its own paint/damage
-        if ((isSharedTemplate && isPaintable) || (isPlayer && (isGlass || isMirrorOrChrome))) {
-          targetMat = std.clone();
-          clonedMaterials.push(targetMat);
-        }
-
-        // Preserve original textures while enhancing physical response
-        if (isGlass) {
-          targetMat.roughness = Math.min(targetMat.roughness ?? 0.06, 0.04);
-          targetMat.metalness = Math.max(targetMat.metalness ?? 0.15, 0.25);
-          targetMat.envMapIntensity = 2.4;
-          if (targetMat instanceof THREE.MeshPhysicalMaterial) {
-            targetMat.clearcoat = 1.0;
-            targetMat.clearcoatRoughness = 0.02;
-          }
-          if (!reflectiveMats.includes(targetMat)) reflectiveMats.push(targetMat);
-        } else if (isMirrorOrChrome) {
-          targetMat.metalness = Math.max(targetMat.metalness ?? 0.88, 0.95);
-          targetMat.roughness = Math.min(targetMat.roughness ?? 0.12, 0.06);
-          targetMat.envMapIntensity = 2.2;
-          if (!reflectiveMats.includes(targetMat)) reflectiveMats.push(targetMat);
-        } else if (isTire) {
-          targetMat.roughness = Math.max(targetMat.roughness ?? 0.85, 0.86);
-          targetMat.metalness = Math.min(targetMat.metalness ?? 0.05, 0.05);
-          targetMat.envMapIntensity = 0.55;
-        } else if (isPaintable) {
-          targetMat.envMapIntensity = 2.15;
-          targetMat.roughness = Math.min(targetMat.roughness ?? 0.2, 0.16);
-          if (targetMat instanceof THREE.MeshPhysicalMaterial) {
-            targetMat.clearcoat = 1.0;
-            targetMat.clearcoatRoughness = Math.min(targetMat.clearcoatRoughness, 0.035);
-          }
-          if (!reflectiveMats.includes(targetMat)) reflectiveMats.push(targetMat);
-        } else if ('envMapIntensity' in targetMat) {
-          targetMat.envMapIntensity = Math.max(1.55, targetMat.envMapIntensity || 1.55);
-          if (targetMat instanceof THREE.MeshPhysicalMaterial && targetMat.roughness < 0.65) {
-            targetMat.clearcoat = Math.max(targetMat.clearcoat, 0.9);
-            targetMat.clearcoatRoughness = Math.min(targetMat.clearcoatRoughness, 0.05);
-            if (!reflectiveMats.includes(targetMat)) reflectiveMats.push(targetMat);
-          }
-        }
-
-        if (isPaintable && targetMat.color && !paintableMats.includes(targetMat)) {
-          paintableMats.push(targetMat);
-          origPaintColors.set(targetMat, targetMat.color.clone());
-        }
-        return targetMat;
-      });
-      mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
-    }
   });
+
+  // Run the automatic 20-stage identity-preserving Vehicle Realism Enhancement Pipeline
+  const shouldCloneMats = isSharedTemplate || isPlayer;
+  const enhanced = vehicleRealismManager.enhanceVehicleObject(spec, loadedObj, {
+    isSoftwareGl,
+    isPlayer,
+    cloneMaterials: shouldCloneMats,
+    persistReport: isPlayer || !vehicleRealismManager.getReport(spec.id),
+  });
+  const paintableMats = enhanced.paintableMaterials;
+  const reflectiveMats = enhanced.reflectiveMaterials;
+  const headlightMats = enhanced.headlightMaterials;
+  const taillightMats = enhanced.taillightMaterials;
+  const baselineRoughness = enhanced.baselineRoughness;
+  const originalSnapshots: Map<THREE.Material, OriginalMaterialSnapshot> = enhanced.originalSnapshots;
+
+  if (shouldCloneMats) {
+    const uniqueCloned = new Set<THREE.Material>();
+    loadedObj.traverse((child) => {
+      if (!(child as THREE.Mesh).isMesh) return;
+      const m = (child as THREE.Mesh).material;
+      if (Array.isArray(m)) m.forEach((mm) => mm && uniqueCloned.add(mm));
+      else if (m) uniqueCloned.add(m);
+    });
+    uniqueCloned.forEach((m) => clonedMaterials.push(m));
+  }
+
+  for (const mat of paintableMats) {
+    if (mat.color) origPaintColors.set(mat, mat.color.clone());
+  }
+  for (const mat of headlightMats) {
+    origHeadlightEmissive.set(mat, mat.emissiveIntensity ?? 0.5);
+  }
+  for (const mat of taillightMats) {
+    origTaillightEmissive.set(mat, mat.emissiveIntensity ?? 0.5);
+  }
 
   // Ground contact shadow plane
   const shadowGeo = new THREE.PlaneGeometry(2.8, 5.4);
@@ -1128,29 +1087,44 @@ function buildRigFromObject(
       if (finish === 'matte') {
         mat.roughness = 0.72;
         mat.metalness = 0.12;
-        if (mat instanceof THREE.MeshPhysicalMaterial) mat.clearcoat = 0.08;
+        if (mat instanceof THREE.MeshPhysicalMaterial) {
+          mat.clearcoat = 0.08;
+          mat.iridescence = 0;
+        }
       } else if (finish === 'metallic') {
-        mat.roughness = 0.22;
-        mat.metalness = 0.78;
-        if (mat instanceof THREE.MeshPhysicalMaterial) mat.clearcoat = 1.0;
+        mat.roughness = 0.2;
+        mat.metalness = 0.82;
+        if (mat instanceof THREE.MeshPhysicalMaterial) {
+          mat.clearcoat = 1.0;
+          mat.clearcoatRoughness = 0.035;
+          mat.iridescence = 0.14;
+          mat.iridescenceIOR = 1.32;
+        }
       } else if (finish === 'premium') {
-        mat.roughness = 0.1;
-        mat.metalness = 0.88;
+        mat.roughness = 0.09;
+        mat.metalness = 0.9;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
           mat.clearcoat = 1.0;
           mat.clearcoatRoughness = 0.02;
+          mat.iridescence = 0.35;
+          mat.iridescenceIOR = 1.4;
+          mat.iridescenceThicknessRange = [180, 420];
         }
       } else if (finish === 'standard') {
         mat.roughness = 0.36;
         mat.metalness = 0.18;
-        if (mat instanceof THREE.MeshPhysicalMaterial) mat.clearcoat = 0.55;
+        if (mat instanceof THREE.MeshPhysicalMaterial) {
+          mat.clearcoat = 0.55;
+          mat.iridescence = 0;
+        }
       } else {
         // gloss default
-        mat.roughness = 0.16;
-        mat.metalness = 0.32;
+        mat.roughness = 0.15;
+        mat.metalness = 0.34;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
           mat.clearcoat = 1.0;
-          mat.clearcoatRoughness = 0.04;
+          mat.clearcoatRoughness = 0.035;
+          mat.iridescence = 0.06;
         }
       }
       mat.needsUpdate = true;
@@ -1183,6 +1157,14 @@ function buildRigFromObject(
     setLights: (nightAmount: number, braking: boolean) => {
       brakeLightMat.emissiveIntensity = braking ? 4.2 : 0.72 + nightAmount * 1.2;
       headlightMat.emissiveIntensity = 0.85 + nightAmount * 4.0;
+      for (const mat of headlightMats) {
+        const base = origHeadlightEmissive.get(mat) ?? 0.5;
+        mat.emissiveIntensity = Math.max(base, base + nightAmount * 2.4);
+      }
+      for (const mat of taillightMats) {
+        const base = origTaillightEmissive.get(mat) ?? 0.4;
+        mat.emissiveIntensity = braking ? Math.max(base + 2.8, 3.2) : base + nightAmount * 1.1;
+      }
       if (headlightBeam) headlightBeam.intensity = nightAmount * 28;
     },
     setWheelState: (
@@ -1247,9 +1229,10 @@ function buildRigFromObject(
     setDamage: (damagePct: number) => {
       const d = Math.max(0, Math.min(1, damagePct / 100));
       for (const mat of paintableMats) {
-        const orig = origPaintColors.get(mat);
-        if (orig) {
-          mat.roughness = Math.min(0.9, 0.25 + d * 0.45);
+        const baseR = baselineRoughness.get(mat);
+        if (baseR !== undefined) {
+          // Preserve matte/satin/gloss finish identity at 0% damage!
+          mat.roughness = Math.min(0.95, baseR + d * 0.42);
         }
       }
     },
@@ -1260,6 +1243,11 @@ function buildRigFromObject(
       for (const mat of reflectiveMats) {
         mat.envMap = envMap;
         mat.needsUpdate = true;
+      }
+    },
+    restoreOriginalMaterials: () => {
+      for (const [mat, snap] of originalSnapshots.entries()) {
+        applyOriginalSnapshot(mat, snap);
       }
     },
     applyWheelMapping: (mapping: WheelMapping) => {
@@ -1320,14 +1308,19 @@ export async function loadCustomCarRig(
   if (!spec.url || spec.format === 'builtin') {
     throw new Error('Only imported 3D car models (GLB/GLTF/OBJ/STL) are supported.');
   }
-  const templateObj = await preloadCarTemplate(spec, onProgress);
-  onProgress?.(95);
-  return instantiateCarRigFromTemplate(
-    spec,
-    templateObj,
-    colorHex,
-    contactShadowTex,
-    isSoftwareGl,
-    true
-  );
+  try {
+    const templateObj = await preloadCarTemplate(spec, onProgress);
+    onProgress?.(95);
+    return instantiateCarRigFromTemplate(
+      spec,
+      templateObj,
+      colorHex,
+      contactShadowTex,
+      isSoftwareGl,
+      true
+    );
+  } catch (err) {
+    vehicleRealismManager.markError(spec, err instanceof Error ? err.message : 'Failed to load model binary.');
+    throw err;
+  }
 }

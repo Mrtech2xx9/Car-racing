@@ -5,6 +5,23 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { MeshoptDecoder } from 'meshoptimizer';
+import {
+  disposeBvhTrees,
+  disposeStatsOverlay,
+  enableBvhAcceleration,
+  getWebVitalsReport,
+  initWebVitalsLocal,
+  isStatsOverlayEnabled,
+  LiveEngineDiagnostics,
+  probeGraphicsCapabilities,
+  setStatsOverlayEnabled,
+  statsBegin,
+  statsEnd,
+  tweenCameraFov,
+  validateGraphicsSettingsPatch,
+} from './graphicsManager';
 import {
   CarRig,
   disposeCarTemplateCache,
@@ -58,6 +75,12 @@ import {
   TreePlacement,
 } from './worldEnvironment';
 import { buildWorldPropsGroup, PropAnchorMap } from './worldProps';
+import { environmentRealismManager } from './environmentRealismManager';
+import {
+  AnimationManager,
+  type TurnSignalMode,
+  type VehicleAnimState,
+} from './animationManager';
 import {
   createInstancedStreetlightCones,
   createSunVolumetricSystem,
@@ -206,10 +229,13 @@ export interface EngineCallbacks {
 }
 
 export class RacingSceneEngine {
+  public readonly animManager = new AnimationManager();
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private targetShowcaseAngleOffset = 0.62;
+  private showcaseAngleOffsetActive = false;
   private isSoftwareGl: boolean;
   private pmrem: THREE.PMREMGenerator;
 
@@ -409,6 +435,7 @@ export class RacingSceneEngine {
   private sessionDistanceM = 0;
   private allowDamage = true;
   private allowTraffic = true;
+  private bvhAcceleratedMeshes = 0;
 
   constructor(
     container: HTMLElement,
@@ -448,6 +475,7 @@ export class RacingSceneEngine {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     container.appendChild(this.renderer.domElement);
+    initWebVitalsLocal();
 
     const canvasEl = this.renderer.domElement;
     canvasEl.style.touchAction = 'none';
@@ -506,8 +534,8 @@ export class RacingSceneEngine {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.03;
+    this.sunLight.shadow.bias = -0.00038;
+    this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -615,10 +643,46 @@ export class RacingSceneEngine {
     this.audio.playCinematicStartup();
   }
 
+  public playPurchaseSuccess(): void {
+    this.audio.start();
+    this.audio.playPurchaseSuccess();
+  }
+
+  public playUpgradeSuccess(): void {
+    this.audio.start();
+    this.audio.playUpgradeSuccess();
+  }
+
+  public playRaceFinish(won: boolean): void {
+    this.audio.start();
+    this.audio.playRaceFinish(won);
+  }
+
+  public setTurnSignal(mode: TurnSignalMode): void {
+    this.animManager.setTurnSignal(mode);
+  }
+
+  public getAnimationDiagnostics(): {
+    state: VehicleAnimState;
+    fps: number;
+    avgFrameMs: number;
+    p95FrameMs: number;
+  } {
+    const perf = this.animManager.getPerformanceStats();
+    return {
+      state: this.animManager.getVehicleState(),
+      ...perf,
+    };
+  }
+
   public setCarColor(hex: string): void {
     this.carColor = hex;
     this.customization = { ...this.customization, paintHex: hex };
-    this.playerRig?.setColor(hex);
+    // Never overwrite original imported GLB/GLTF colors & matte/metallic finishes during load or race start.
+    // Explicit user repaints in the Garage apply through setCarCustomization().
+    if (!this.activeCarSpec || this.activeCarSpec.format === 'builtin') {
+      this.playerRig?.setColor(hex);
+    }
   }
 
   public setCarCustomization(custom: CarCustomization): void {
@@ -665,10 +729,12 @@ export class RacingSceneEngine {
   }
 
   public setGraphicsSettings(next: GraphicsSettings): void {
+    const validated = validateGraphicsSettingsPatch(next);
+    const merged: GraphicsSettings = { ...next, ...validated };
     const trafficChanged =
-      next.trafficDensity !== this.graphics.trafficDensity || next.quality !== this.graphics.quality;
+      merged.trafficDensity !== this.graphics.trafficDensity || merged.quality !== this.graphics.quality;
     const prevQuality = this.graphics.quality;
-    this.graphics = { ...next };
+    this.graphics = { ...merged };
 
     this.playerPhysics.setSteeringSensitivity(next.steeringSensitivity ?? 1.0);
 
@@ -1018,6 +1084,15 @@ export class RacingSceneEngine {
     const p = this.playerPhysics;
     nextRig.root.position.set(p.x, p.y, p.z);
     nextRig.root.rotation.y = p.yaw;
+    if (!this.isRacing) {
+      this.animManager.beginShowroomEnter();
+      const tr = this.animManager.getShowroomTransition();
+      nextRig.root.position.x = p.x + tr.offsetX;
+      nextRig.root.rotation.y = p.yaw + tr.yawOffset;
+      nextRig.root.scale.setScalar(tr.scale);
+    } else {
+      nextRig.root.scale.setScalar(1);
+    }
     this.scene.add(nextRig.root);
     this.callbacks.onCarMetaChange?.(nextRig.availableNodeNames, nextRig.wheelMapping);
     this.applyWeatherVisuals();
@@ -1094,7 +1169,29 @@ export class RacingSceneEngine {
     if (this.cameraMode !== mode) {
       this.cameraMode = mode;
       this.camModeBlend = 0;
+      const baseFov = this.graphics.fov || 62;
+      const targetFov = mode === 'cockpit' ? baseFov - 4 : mode === 'hood' ? baseFov + 4 : mode === 'far' ? baseFov + 6 : baseFov;
+      tweenCameraFov(this.camera, targetFov, 0.35);
     }
+  }
+
+  public getDiagnostics(): LiveEngineDiagnostics {
+    return {
+      capabilities: probeGraphicsCapabilities(),
+      vitals: getWebVitalsReport(),
+      bvhAcceleratedMeshes: this.bvhAcceleratedMeshes,
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+      fps: this.currentFps,
+      frameMs: Math.round(this.smoothedDt * 1000 * 10) / 10,
+      statsOverlayActive: isStatsOverlayEnabled(),
+    };
+  }
+
+  public toggleStatsOverlay(enabled: boolean): void {
+    setStatsOverlayEnabled(enabled, this.container);
   }
 
   public setAssists(assists: PhysicsAssists): void {
@@ -1246,6 +1343,7 @@ export class RacingSceneEngine {
 
   public adjustShowcaseAngle(deltaRad: number): void {
     this.showcaseAngleOffset += deltaRad;
+    this.showcaseAngleOffsetActive = false;
     if (this.showcasePreset !== 'orbit') this.showcasePreset = 'hero';
   }
 
@@ -1255,10 +1353,11 @@ export class RacingSceneEngine {
 
   public setShowcasePreset(preset: 'orbit' | 'hero' | 'front' | 'rear' | 'side'): void {
     this.showcasePreset = preset;
-    if (preset === 'front') this.showcaseAngleOffset = 0;
-    else if (preset === 'rear') this.showcaseAngleOffset = Math.PI;
-    else if (preset === 'side') this.showcaseAngleOffset = Math.PI * 0.5;
-    else if (preset === 'hero') this.showcaseAngleOffset = 0.62;
+    if (preset === 'front') this.targetShowcaseAngleOffset = 0;
+    else if (preset === 'rear') this.targetShowcaseAngleOffset = Math.PI;
+    else if (preset === 'side') this.targetShowcaseAngleOffset = Math.PI * 0.5;
+    else if (preset === 'hero') this.targetShowcaseAngleOffset = 0.62;
+    this.showcaseAngleOffsetActive = preset !== 'orbit';
   }
 
   public getSessionStats(): { maxSpeedKmh: number; distanceM: number; driftScore: number } {
@@ -1659,15 +1758,15 @@ export class RacingSceneEngine {
     this.roadMat = new THREE.MeshPhysicalMaterial({
       map: this.textures.asphaltMap,
       normalMap: this.textures.asphaltNormalMap,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      normalScale: new THREE.Vector2(1.05, 1.05),
       roughnessMap: this.textures.asphaltRoughness,
       aoMap: this.textures.asphaltAoMap,
-      aoMapIntensity: (this.graphics.ambientOcclusion ?? true) ? 0.9 : 0,
-      roughness: 0.8,
+      aoMapIntensity: (this.graphics.ambientOcclusion ?? true) ? 0.95 : 0,
+      roughness: 0.78,
       metalness: 0.08,
-      clearcoat: 0.05,
-      clearcoatRoughness: 0.22,
-      envMapIntensity: 1.0,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.2,
+      envMapIntensity: 1.15,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -2345,19 +2444,24 @@ export class RacingSceneEngine {
         rawObj.position.z - scaledCenter.z
       );
 
-      rawObj.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          const m = child as THREE.Mesh;
-          m.castShadow = !this.isSoftwareGl;
-          m.receiveShadow = true;
-          const mats = Array.isArray(m.material) ? m.material : [m.material];
-          for (const mat of mats) {
-            if (mat && 'envMapIntensity' in mat) {
-              (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.85;
-            }
-          }
+      environmentRealismManager.enhanceEnvironmentObject(
+        {
+          id: track.id,
+          name: track.name,
+          kind: 'track',
+          format: (track.modelFormat ?? 'glb') as 'glb' | 'gltf' | 'obj' | 'stl',
+          url: track.modelUrl,
+          sourceLabel: 'Custom 3D Track',
+        },
+        rawObj,
+        {
+          cloneMaterials: true,
+          persistReport: true,
+          castShadow: !this.isSoftwareGl,
+          receiveShadow: true,
+          maxAnisotropy: Math.min(8, this.renderer.capabilities.getMaxAnisotropy()),
         }
-      });
+      );
 
       const finalBox = new THREE.Box3().setFromObject(rawObj);
       const finalSize = finalBox.getSize(new THREE.Vector3());
@@ -2365,6 +2469,7 @@ export class RacingSceneEngine {
 
       const wrapper = new THREE.Group();
       wrapper.add(rawObj);
+      this.bvhAcceleratedMeshes = enableBvhAcceleration(rawObj);
       this.customModelGroup = wrapper;
       this.trackGroup.add(wrapper);
 
@@ -2389,6 +2494,7 @@ export class RacingSceneEngine {
       const url = track.modelUrl!;
       if (track.modelFormat === 'glb' || track.modelFormat === 'gltf') {
         const loader = new GLTFLoader();
+        loader.setMeshoptDecoder(MeshoptDecoder);
         const draco = new DRACOLoader();
         draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
         loader.setDRACOLoader(draco);
@@ -2426,6 +2532,17 @@ export class RacingSceneEngine {
         mountObject(mesh);
       }
     } catch (err) {
+      environmentRealismManager.markError(
+        {
+          id: track.id,
+          name: track.name,
+          kind: 'track',
+          format: (track.modelFormat ?? 'glb') as 'glb' | 'gltf' | 'obj' | 'stl',
+          url: track.modelUrl,
+          sourceLabel: 'Custom 3D Track',
+        },
+        err instanceof Error ? err.message : 'Failed to mount 3D track model.'
+      );
       console.error('Failed to mount 3D track model:', err);
     }
     this.applyWeatherVisuals();
@@ -3077,6 +3194,41 @@ export class RacingSceneEngine {
       0,
       1
     );
+
+    // Record real frame delta and advance centralized AnimationManager state machine
+    this.animManager.recordFrame(dt);
+    const animHeadlightTarget =
+      this.headlightOverride === 'on' ? 1 : this.headlightOverride === 'off' ? 0 : isDark;
+    const animSnap = this.animManager.update(
+      dt,
+      {
+        speedKmh: Math.hypot(p.vx, p.vz) * 3.6,
+        throttle: controls.throttle,
+        braking: Boolean(controls.brake || p.braking),
+        steerAngle: p.steerAngle,
+        drifting: p.isDrifting,
+        nosActive: p.nosActive,
+        barrierHitIntensity: p.barrierHitIntensity,
+        gear: p.gear,
+        isRacing: this.isRacing,
+      },
+      animHeadlightTarget
+    );
+    if (!this.isRacing && this.playerRig) {
+      this.playerRig.root.position.x = p.x + animSnap.showroom.offsetX;
+      this.playerRig.root.rotation.y = p.yaw + animSnap.showroom.yawOffset;
+      this.playerRig.root.scale.setScalar(animSnap.showroom.scale);
+    } else if (this.playerRig && this.playerRig.root.scale.x !== 1) {
+      this.playerRig.root.scale.setScalar(1);
+    }
+    if (this.showcaseAngleOffsetActive) {
+      const diff = this.targetShowcaseAngleOffset - this.showcaseAngleOffset;
+      this.showcaseAngleOffset += diff * (1 - Math.exp(-dt * 7.5));
+      if (Math.abs(diff) < 0.002) {
+        this.showcaseAngleOffset = this.targetShowcaseAngleOffset;
+        this.showcaseAngleOffsetActive = false;
+      }
+    }
     const autoLightVal = Math.max(isDark, this.weather.fog * 0.5, this.weather.rain * 0.45);
     const activeHeadlightStrength =
       this.headlightOverride === 'on' ? 1 : this.headlightOverride === 'off' ? 0 : autoLightVal;
@@ -3173,7 +3325,8 @@ export class RacingSceneEngine {
           this.sunLight.color,
           this.hemiLight.color,
           this.fog.color,
-          this.fog.density
+          this.fog.density,
+          this.weather.rain
         );
       }
       if (this.trackRiver) {
@@ -3183,7 +3336,8 @@ export class RacingSceneEngine {
           this.sunLight.color,
           this.hemiLight.color,
           this.fog.color,
-          this.fog.density
+          this.fog.density,
+          this.weather.rain
         );
       }
       if (this.roadShaderUniforms) {
@@ -4024,7 +4178,9 @@ export class RacingSceneEngine {
     });
 
     this.updateWetRoadReflection();
+    statsBegin();
     this.postFx.render(this.scene, this.camera);
+    statsEnd();
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.loop);
@@ -4215,72 +4371,87 @@ export class RacingSceneEngine {
       if (this.worldPropsGroup) this.worldPropsGroup.visible = !showIndoorGarage;
 
       if (showIndoorGarage && !this.showroomStage) {
+        RectAreaLightUniformsLib.init();
         const grp = new THREE.Group();
         const tex = this.garageFloorTextures || createGarageFloorTextures(this.maxAnisotropy, this.graphics.quality !== 'low');
         this.garageFloorTextures = tex;
 
-        // 1. Clean PBR luxury architectural concrete showroom floor (zero road markings / stripes)
+        // 1. Clean satin-clearcoat architectural concrete showroom floor (zero road markings / stripes)
         const floorGeo = new THREE.CircleGeometry(28, 64);
         floorGeo.rotateX(-Math.PI / 2);
         const uvAttr = floorGeo.attributes.uv;
         if (uvAttr) {
           floorGeo.setAttribute('uv2', new THREE.BufferAttribute(uvAttr.array.slice(0), 2));
         }
-        const floorMat = new THREE.MeshStandardMaterial({
+        const floorMat = new THREE.MeshPhysicalMaterial({
           map: tex.floorMap,
           normalMap: tex.floorNormalMap,
-          normalScale: new THREE.Vector2(0.45, 0.45),
+          normalScale: new THREE.Vector2(0.42, 0.42),
           roughnessMap: tex.floorRoughnessMap,
           aoMap: tex.floorAoMap,
-          aoMapIntensity: 0.75,
-          roughness: 0.86,
-          metalness: 0.14,
-          envMapIntensity: 1.05,
+          aoMapIntensity: 0.8,
+          roughness: 0.72,
+          metalness: 0.16,
+          clearcoat: this.isSoftwareGl ? 0.2 : 0.42,
+          clearcoatRoughness: 0.22,
+          envMapIntensity: 1.28,
         });
         const floorMesh = new THREE.Mesh(floorGeo, floorMat);
         floorMesh.position.y = -0.065;
         floorMesh.receiveShadow = true;
 
         // 2. Soft studio contact shadow disc beneath turntable (clean vertical separation -> no z-fighting)
-        const aoPlaneGeo = new THREE.PlaneGeometry(9.2, 9.2);
+        const aoPlaneGeo = new THREE.PlaneGeometry(9.4, 9.4);
         aoPlaneGeo.rotateX(-Math.PI / 2);
         const aoPlaneMat = new THREE.MeshBasicMaterial({
           map: tex.turntableAoMap,
           transparent: true,
-          opacity: 0.85,
+          opacity: 0.88,
           depthWrite: false,
         });
         const aoDisc = new THREE.Mesh(aoPlaneGeo, aoPlaneMat);
         aoDisc.position.y = -0.058;
 
         // 3. Elevated brushed-titanium circular turntable platform (top cleanly at y = -0.004)
-        const baseGeo = new THREE.CylinderGeometry(3.38, 3.58, 0.05, 64);
-        const baseMat = new THREE.MeshStandardMaterial({
-          color: 0x11151d,
-          metalness: 0.68,
-          roughness: 0.28,
-          envMapIntensity: 1.35,
+        const baseGeo = new THREE.CylinderGeometry(3.38, 3.6, 0.052, 64);
+        const baseMat = new THREE.MeshPhysicalMaterial({
+          color: 0x0f141c,
+          metalness: 0.74,
+          roughness: 0.24,
+          clearcoat: 0.35,
+          clearcoatRoughness: 0.18,
+          envMapIntensity: 1.48,
         });
         const base = new THREE.Mesh(baseGeo, baseMat);
         base.position.y = -0.029;
         base.receiveShadow = true;
 
-        // 4. Single warm brushed-champagne bevel ring (clean luxury finish, zero multi-color stripes)
-        const bevelGeo = new THREE.TorusGeometry(3.48, 0.028, 12, 64);
+        // 4. Single warm brushed-champagne bevel ring + subtle architectural cove glow ring
+        const bevelGeo = new THREE.TorusGeometry(3.49, 0.028, 12, 64);
         const bevelMat = new THREE.MeshStandardMaterial({
           color: 0xd4af37,
-          metalness: 0.84,
-          roughness: 0.24,
-          envMapIntensity: 1.4,
+          metalness: 0.88,
+          roughness: 0.2,
+          envMapIntensity: 1.55,
         });
         const bevelRing = new THREE.Mesh(bevelGeo, bevelMat);
         bevelRing.rotation.x = Math.PI / 2;
         bevelRing.position.y = -0.004;
 
+        const coveGeo = new THREE.TorusGeometry(3.62, 0.012, 8, 64);
+        const coveMat = new THREE.MeshBasicMaterial({
+          color: 0xfde68a,
+          transparent: true,
+          opacity: 0.42,
+        });
+        const coveRing = new THREE.Mesh(coveGeo, coveMat);
+        coveRing.rotation.x = Math.PI / 2;
+        coveRing.position.y = -0.052;
+
         // 5. Enclosing matte charcoal garage studio cyclorama wall (prevents track/horizon leak during 360° orbit)
         const wallGeo = new THREE.CylinderGeometry(26, 26, 14, 48, 1, true);
         const wallMat = new THREE.MeshStandardMaterial({
-          color: 0x0d1016,
+          color: 0x0c0f15,
           roughness: 0.94,
           metalness: 0.08,
           side: THREE.BackSide,
@@ -4293,9 +4464,9 @@ export class RacingSceneEngine {
         const ceilingMesh = new THREE.Mesh(ceilingGeo, wallMat);
         ceilingMesh.position.y = 13.5;
 
-        // Overhead studio softbox diffuser light bars & dedicated fill light
-        const diffuserMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
-        const diffGeo = new THREE.PlaneGeometry(5.6, 0.42);
+        // Overhead studio softbox diffuser light bars & authentic RectAreaLight linear automotive reflections
+        const diffuserMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9 });
+        const diffGeo = new THREE.PlaneGeometry(5.8, 0.46);
         diffGeo.rotateX(Math.PI / 2);
         for (const zOff of [-2.8, 0, 2.8]) {
           const bar = new THREE.Mesh(diffGeo, diffuserMat);
@@ -4303,12 +4474,35 @@ export class RacingSceneEngine {
           grp.add(bar);
         }
 
-        const keySpot = new THREE.PointLight(0xfff6e8, 2.4, 24, 1.4);
+        // Side studio vertical softbox strips (sculpt clearcoat highlights along car flanks)
+        const sideStripGeo = new THREE.PlaneGeometry(4.2, 0.32);
+        const sideStripL = new THREE.Mesh(sideStripGeo, diffuserMat);
+        sideStripL.position.set(-8.6, 2.35, 0);
+        sideStripL.rotation.y = Math.PI / 2;
+        const sideStripR = new THREE.Mesh(sideStripGeo, diffuserMat);
+        sideStripR.position.set(8.6, 2.35, 0);
+        sideStripR.rotation.y = -Math.PI / 2;
+        grp.add(sideStripL, sideStripR);
+
+        if (!this.isSoftwareGl) {
+          const topArea = new THREE.RectAreaLight(0xfffaf2, 4.2, 6.2, 4.2);
+          topArea.position.set(0, 6.75, 0);
+          topArea.lookAt(0, 0, 0);
+          const sideAreaL = new THREE.RectAreaLight(0xdbeafe, 2.8, 5.2, 1.4);
+          sideAreaL.position.set(-7.2, 2.4, 1.2);
+          sideAreaL.lookAt(0, 0.7, 0);
+          const sideAreaR = new THREE.RectAreaLight(0xffedd5, 2.5, 5.2, 1.4);
+          sideAreaR.position.set(7.2, 2.4, -1.2);
+          sideAreaR.lookAt(0, 0.7, 0);
+          grp.add(topArea, sideAreaL, sideAreaR);
+        }
+
+        const keySpot = new THREE.PointLight(0xfff6e8, 2.6, 24, 1.4);
         keySpot.position.set(3.2, 5.4, 3.6);
-        const rimFill = new THREE.PointLight(0xc7dcff, 1.35, 22, 1.5);
+        const rimFill = new THREE.PointLight(0xc7dcff, 1.55, 22, 1.5);
         rimFill.position.set(-4.2, 3.4, -3.8);
 
-        grp.add(floorMesh, aoDisc, base, bevelRing, wallMesh, ceilingMesh, keySpot, rimFill);
+        grp.add(floorMesh, aoDisc, base, bevelRing, coveRing, wallMesh, ceilingMesh, keySpot, rimFill);
         this.scene.add(grp);
         this.showroomStage = grp;
       }
@@ -4592,7 +4786,9 @@ export class RacingSceneEngine {
       this.camLook.lerp(_vecB, 1 - Math.exp(-dt * lookRate));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
-      // Maintain a stable, clean horizon (zero unwanted roll wobble)
+      // Subtle horizon-safe dynamic banking during high-G cornering (clamped ultra-low for comfort)
+      const cornerBank = Math.max(-0.022, Math.min(0.022, rRoll * 0.24 * Math.min(1, speedNorm * 1.4)));
+      this.camera.rotation.z += cornerBank;
     }
 
     // Dynamic speed-reactive FOV (smoothly pulls back during braking)
@@ -4745,6 +4941,10 @@ export class RacingSceneEngine {
     this.renderer.domElement.removeEventListener('contextmenu', this.handleCanvasPrevent);
     this.renderer.domElement.removeEventListener('selectstart', this.handleCanvasPrevent);
 
+    disposeStatsOverlay();
+    if (this.customModelGroup) {
+      disposeBvhTrees(this.customModelGroup);
+    }
     this.clearAiCars();
     this.clearRemoteRacers();
     this.clearTrackGroup();

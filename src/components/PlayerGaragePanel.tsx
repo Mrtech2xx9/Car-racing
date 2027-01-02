@@ -448,12 +448,14 @@ export function PlayerGaragePanel({
         <div className="pointer-events-auto flex items-center gap-1.5">
           <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-zinc-950/95 px-2 py-1 font-mono-tech text-xs font-bold text-amber-200">
             <span className="flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-[9px] font-black text-zinc-950">$</span>
-            <span>{credits.toLocaleString()}</span>
+            <span key={`c-${credits}`} className="animate-balance-pop inline-block">
+              {credits.toLocaleString()}
+            </span>
             {onOpenCurrency && (
               <button
                 onClick={onOpenCurrency}
                 title="Wallet & Daily Rewards"
-                className="flex h-4 w-4 items-center justify-center rounded bg-emerald-500 text-zinc-950 hover:bg-emerald-400"
+                className="btn-feedback flex h-4 w-4 items-center justify-center rounded bg-emerald-500 text-zinc-950 hover:bg-emerald-400"
               >
                 <Plus className="h-3 w-3 stroke-[3]" />
               </button>
@@ -461,7 +463,9 @@ export function PlayerGaragePanel({
           </div>
           <div className="hidden items-center gap-1.5 rounded-lg border border-sky-400/35 bg-zinc-950/95 px-2 py-1 font-mono-tech text-xs font-bold text-sky-200 sm:flex">
             <Diamond className="h-3.5 w-3.5 text-sky-400" />
-            <span>{diamonds.toLocaleString()}</span>
+            <span key={`d-${diamonds}`} className="animate-balance-pop inline-block">
+              {diamonds.toLocaleString()}
+            </span>
             {onOpenCurrency && (
               <button
                 onClick={onOpenCurrency}
@@ -1170,17 +1174,17 @@ export function PlayerGaragePanel({
             type="button"
             onClick={() => scrollCarousel(-1)}
             aria-label="Scroll cars left"
-            className="flex h-[104px] w-9 shrink-0 items-center justify-center rounded-lg border border-white/25 bg-zinc-900 text-white shadow hover:border-amber-300 hover:text-amber-300 sm:h-[116px] sm:w-10 [@media(max-height:520px)]:h-[84px]"
+            className="flex h-[108px] w-9 shrink-0 items-center justify-center rounded-lg border border-white/25 bg-zinc-900 text-white shadow hover:border-amber-300 hover:text-amber-300 sm:h-[120px] sm:w-10 [@media(max-height:520px)]:h-[88px]"
           >
             <ChevronLeft className="h-5 w-5 stroke-[2.5]" />
           </button>
 
           <div
             ref={carouselRef}
-            className="flex min-w-0 flex-1 items-stretch gap-2.5 overflow-x-auto px-1 py-0.5 scroll-smooth"
+            className="flex min-w-0 flex-1 items-stretch gap-2.5 overflow-x-auto overflow-y-hidden px-1 py-1 scroll-smooth"
           >
             {visibleCars.length === 0 ? (
-              <div className="flex h-[104px] flex-1 items-center justify-center text-xs text-zinc-400 sm:h-[116px]">
+              <div className="flex h-[108px] flex-1 items-center justify-center text-xs text-zinc-400 sm:h-[120px]">
                 No vehicles match this category.
               </div>
             ) : (
@@ -1198,17 +1202,23 @@ export function PlayerGaragePanel({
                     }}
                     type="button"
                     onClick={() => onSelectCar(car)}
-                    className={`relative flex h-[104px] w-40 shrink-0 flex-col justify-between overflow-hidden rounded-xl border-2 bg-zinc-900 text-left transition sm:h-[116px] sm:w-44 [@media(max-height:520px)]:h-[84px] [@media(max-height:520px)]:w-36 ${
+                    className={`relative flex h-[108px] w-40 shrink-0 flex-col justify-between overflow-hidden rounded-xl border-2 bg-zinc-900 text-left transition sm:h-[120px] sm:w-44 [@media(max-height:520px)]:h-[88px] [@media(max-height:520px)]:w-36 ${
                       selected
                         ? 'border-amber-300 ring-2 ring-yellow-300/65'
                         : 'border-white/25 hover:border-amber-200/75'
                     }`}
                   >
-                    <div className="flex min-h-0 flex-1 flex-col justify-between px-2.5 pt-1.5 pb-0.5">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="truncate font-display text-[10px] font-bold tracking-wide text-white">
-                          {car.vehicleNumber ? `#${String(car.vehicleNumber).padStart(3, '0')} ` : ''}
-                          {car.name}
+                    <div className="flex min-h-0 flex-1 flex-col justify-between px-2.5 pt-1.5 pb-1">
+                      <div className="flex min-w-0 items-center justify-between gap-1">
+                        <span className="flex min-w-0 items-center gap-1 font-display text-[10px] leading-tight font-bold tracking-wide text-white">
+                          <span
+                            className="inline-block h-2 w-2 shrink-0 rounded-full border border-white/40"
+                            style={{ backgroundColor: car.defaultColor || '#e11d2a' }}
+                          />
+                          <span className="truncate">
+                            {car.vehicleNumber ? `#${String(car.vehicleNumber).padStart(3, '0')} ` : ''}
+                            {car.name}
+                          </span>
                         </span>
                         <span className={`shrink-0 font-display text-[8px] font-black ${RARITY_CHIP_TEXT[car.rarity || 'RARE'] || 'text-amber-300'}`}>
                           {car.rarity || 'RARE'}
@@ -1247,7 +1257,7 @@ export function PlayerGaragePanel({
             type="button"
             onClick={() => scrollCarousel(1)}
             aria-label="Scroll cars right"
-            className="flex h-[104px] w-9 shrink-0 items-center justify-center rounded-lg border border-white/25 bg-zinc-900 text-white shadow hover:border-amber-300 hover:text-amber-300 sm:h-[116px] sm:w-10 [@media(max-height:520px)]:h-[84px]"
+            className="flex h-[108px] w-9 shrink-0 items-center justify-center rounded-lg border border-white/25 bg-zinc-900 text-white shadow hover:border-amber-300 hover:text-amber-300 sm:h-[120px] sm:w-10 [@media(max-height:520px)]:h-[88px]"
           >
             <ChevronRight className="h-5 w-5 stroke-[2.5]" />
           </button>

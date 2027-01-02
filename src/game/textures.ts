@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createSimplexSampler } from './graphicsManager';
 
 export interface ProceduralTextureSet {
   asphaltMap: THREE.CanvasTexture;
@@ -132,6 +133,22 @@ export function createProceduralTextures(
     rctx.fillRect(size * (cx - 0.12), 0, size * 0.24, size);
   }
 
+  // Organic Simplex fBM asphalt tonal weathering (#44)
+  const simplex = createSimplexSampler(918273);
+  const patchStep = Math.max(4, Math.floor(size / 64));
+  for (let py = 0; py < size; py += patchStep) {
+    for (let px = 0; px < size; px += patchStep) {
+      const n = simplex.fbm2D(px * 0.025, py * 0.025, 3);
+      if (n > 0.14) {
+        rctx.fillStyle = `rgba(255,255,255,${Math.min(0.055, n * 0.08)})`;
+        rctx.fillRect(px, py, patchStep, patchStep);
+      } else if (n < -0.14) {
+        rctx.fillStyle = `rgba(0,0,0,${Math.min(0.11, -n * 0.14)})`;
+        rctx.fillRect(px, py, patchStep, patchStep);
+      }
+    }
+  }
+
   // Stone aggregate grain
   const grainCount = Math.floor(size * size * 0.032);
   for (let i = 0; i < grainCount; i++) {
@@ -230,17 +247,18 @@ export function createProceduralTextures(
     for (let x = 0; x < pbrSize; x++) {
       const u = x / pbrSize;
       const v = y / pbrSize;
-      const n1 = Math.sin(u * 40 + Math.cos(v * 33) * 1.3) * 0.12;
+      const micro = simplex.fbm2D(u * 14, v * 14, 3);
+      const n1 = Math.sin(u * 40 + Math.cos(v * 33) * 1.3) * 0.08 + micro * 0.16;
       const pebble = rand();
       const groove =
-        Math.exp(-Math.pow((u - 0.29) / 0.075, 2)) + Math.exp(-Math.pow((u - 0.71) / 0.075, 2));
-      const h = 0.38 + pebble * 0.45 + n1 - groove * 0.12;
+        Math.exp(-Math.pow((u - 0.29) / 0.078, 2)) + Math.exp(-Math.pow((u - 0.71) / 0.078, 2));
+      const h = 0.36 + pebble * 0.44 + n1 - groove * 0.14;
       const i = y * pbrSize + x;
-      aspHeight[i] = h;
+      aspHeight[i] = Math.max(0, Math.min(1, h));
 
-      // Sleek glossy asphalt sheen in driving lanes catches bright blue sky & glowing red tail lights
-      const rough = Math.max(48, Math.min(205, Math.round(166 - groove * 72 - pebble * 26)));
-      const ao = Math.max(155, Math.min(255, Math.round(205 + h * 50 - (u < 0.05 || u > 0.95 ? 36 : 0))));
+      // Worn tire lanes polish smoother than coarse aggregate shoulders (real tarmac light response)
+      const rough = Math.max(42, Math.min(220, Math.round(176 - groove * 84 - pebble * 24 + micro * 22)));
+      const ao = Math.max(145, Math.min(255, Math.round(202 + h * 52 - (u < 0.05 || u > 0.95 ? 40 : 0))));
       const p = i * 4;
       arImg.data[p] = arImg.data[p + 1] = arImg.data[p + 2] = rough;
       arImg.data[p + 3] = 255;
@@ -251,7 +269,7 @@ export function createProceduralTextures(
   arCtx.putImageData(arImg, 0, 0);
   aaCtx.putImageData(aaImg, 0, 0);
 
-  const asphaltNormalMap = finalizeTex(heightToNormalCanvas(aspHeight, pbrSize, 2.2), maxAnisotropy);
+  const asphaltNormalMap = finalizeTex(heightToNormalCanvas(aspHeight, pbrSize, 2.55), maxAnisotropy);
   const asphaltRoughness = finalizeTex(aspRoughCanvas, maxAnisotropy);
   const asphaltAoMap = finalizeTex(aspAoCanvas, maxAnisotropy);
 
@@ -317,17 +335,32 @@ export function createProceduralTextures(
   const tctx = terCanvas.getContext('2d')!;
   tctx.fillStyle = groundHex;
   tctx.fillRect(0, 0, size, size);
-  for (let i = 0; i < 140; i++) {
+  const terSimplex = createSimplexSampler(441923);
+  for (let i = 0; i < 64; i++) {
     tctx.fillStyle = secondaryHex;
-    tctx.globalAlpha = 0.08 + rand() * 0.14;
-    const rad = (14 + rand() * 48) * (size / 512);
+    tctx.globalAlpha = 0.06 + rand() * 0.11;
+    const rad = (18 + rand() * 52) * (size / 512);
     tctx.beginPath();
     tctx.arc(rand() * size, rand() * size, rad, 0, Math.PI * 2);
     tctx.fill();
   }
   tctx.globalAlpha = 1;
-  for (let i = 0; i < 3000; i++) {
-    tctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)';
+  // Deterministic organic fBM terrain patch modulation (reduces visual tiling on wide vistas)
+  const terPatch = Math.max(4, Math.floor(size / 64));
+  for (let py = 0; py < size; py += terPatch) {
+    for (let px = 0; px < size; px += terPatch) {
+      const f = terSimplex.fbm2D((px / size) * 6, (py / size) * 6, 3);
+      if (f > 0.12) {
+        tctx.fillStyle = `rgba(255,250,235,${Math.min(0.11, f * 0.14)})`;
+        tctx.fillRect(px, py, terPatch, terPatch);
+      } else if (f < -0.12) {
+        tctx.fillStyle = `rgba(12,18,10,${Math.min(0.14, -f * 0.16)})`;
+        tctx.fillRect(px, py, terPatch, terPatch);
+      }
+    }
+  }
+  for (let i = 0; i < 2800; i++) {
+    tctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.055)' : 'rgba(0,0,0,0.065)';
     tctx.fillRect(rand() * size, rand() * size, 3, 3);
   }
   const terrainMap = finalizeTex(terCanvas, maxAnisotropy, { srgb: true, repeat: [36, 36] });
@@ -345,13 +378,12 @@ export function createProceduralTextures(
   const taImg = taCtx.createImageData(pbrSize, pbrSize);
   for (let y = 0; y < pbrSize; y++) {
     for (let x = 0; x < pbrSize; x++) {
-      const wave =
-        Math.sin((x / pbrSize) * Math.PI * 10) * Math.cos((y / pbrSize) * Math.PI * 10) * 0.2;
-      const h = Math.max(0, Math.min(1, 0.5 + wave + (rand() - 0.5) * 0.45));
+      const n = terSimplex.fbm2D((x / pbrSize) * 8, (y / pbrSize) * 8, 3);
+      const h = Math.max(0, Math.min(1, 0.5 + n * 0.34 + (rand() - 0.5) * 0.28));
       const i = y * pbrSize + x;
       terHeight[i] = h;
-      const rough = Math.round(200 + (1 - h) * 48);
-      const ao = Math.round(188 + h * 64);
+      const rough = Math.round(196 + (1 - h) * 54);
+      const ao = Math.round(182 + h * 70);
       const p = i * 4;
       trImg.data[p] = trImg.data[p + 1] = trImg.data[p + 2] = rough;
       trImg.data[p + 3] = 255;
@@ -984,6 +1016,7 @@ export function createGarageFloorTextures(
   const tilePx = size / tiles;
   const jointHalf = Math.max(1.5, size / 220);
 
+  const garageSimplex = createSimplexSampler(772104);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const idx = y * size + x;
@@ -997,31 +1030,31 @@ export function createGarageFloorTextures(
       const inJoint = edgeDist < jointHalf;
       const nearBevel = edgeDist < jointHalf * 3.0;
 
-      // Multi-scale procedural mineral aggregate & brushed epoxy variation (strictly neutral monochrome)
-      const n1 = Math.sin(x * 0.045 + y * 0.031) * 0.5 + Math.cos(x * 0.023 - y * 0.052) * 0.5;
+      // Multi-scale procedural mineral trowel variation via Simplex fBM (hand-finished architectural epoxy concrete)
+      const n1 = garageSimplex.fbm2D((x / size) * 4.5, (y / size) * 4.5, 3);
       const n2 = (rand() - 0.5) * 2.0;
-      const slabTint = ((tx + ty) & 1) === 0 ? 1.0 : 0.94;
+      const slabTint = ((tx + ty) & 1) === 0 ? 1.0 : 0.93;
 
       const hVal = inJoint
         ? 0.14
         : nearBevel
           ? 0.42 + (edgeDist / (jointHalf * 3.0)) * 0.16
-          : 0.56 + n1 * 0.035 + n2 * 0.025;
+          : 0.56 + n1 * 0.045 + n2 * 0.022;
       height[idx] = Math.max(0, Math.min(1, hVal));
 
       const baseLum = inJoint
-        ? 14
-        : Math.max(18, Math.min(44, Math.round((27 + n1 * 3.2 + n2 * 2.2) * slabTint)));
+        ? 12
+        : Math.max(16, Math.min(46, Math.round((28 + n1 * 6.5 + n2 * 2.0) * slabTint)));
       aImg.data[px] = baseLum;
-      aImg.data[px + 1] = Math.min(48, baseLum + 2);
-      aImg.data[px + 2] = Math.min(54, baseLum + 6);
+      aImg.data[px + 1] = Math.min(50, baseLum + 2);
+      aImg.data[px + 2] = Math.min(56, baseLum + 6);
       aImg.data[px + 3] = 255;
 
       const rVal = inJoint
-        ? 185
+        ? 192
         : nearBevel
-          ? 135
-          : Math.max(68, Math.min(126, Math.round(92 + n1 * 12 + n2 * 9)));
+          ? 130
+          : Math.max(52, Math.min(118, Math.round(80 + n1 * 22 + n2 * 8)));
       rImg.data[px] = rVal;
       rImg.data[px + 1] = rVal;
       rImg.data[px + 2] = rVal;

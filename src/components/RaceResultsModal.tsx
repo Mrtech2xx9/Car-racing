@@ -46,7 +46,7 @@ export function RaceResultsModal({
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-3 sm:p-4">
-      <div className="track-scroll max-h-[calc(100dvh-1.5rem)] w-full max-w-xl overflow-y-auto rounded-2xl border border-amber-400/45 bg-zinc-950 p-5 shadow-[0_0_60px_rgba(0,0,0,0.92)] sm:p-6">
+      <div className="animate-screen-enter track-scroll max-h-[calc(100dvh-1.5rem)] w-full max-w-xl overflow-y-auto rounded-2xl border border-amber-400/45 bg-zinc-950 p-5 shadow-[0_0_60px_rgba(0,0,0,0.92)] sm:p-6">
         <div className="flex flex-col items-center text-center">
           <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-full border border-amber-400/50 bg-amber-500/15">
             {result.won ? (

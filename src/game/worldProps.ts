@@ -3,7 +3,12 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { MeshoptDecoder } from 'meshoptimizer';
 import { EnvPropKind, ServerPropItem } from './types';
+import {
+  environmentRealismManager,
+  getEnvGroundSinkOffset,
+} from './environmentRealismManager';
 
 export interface PropAnchor {
   x: number;
@@ -93,9 +98,10 @@ function normalizeGroundAndExtract(rawRoot: THREE.Group, kind: EnvPropKind): Pro
     const scaledBox = new THREE.Box3().setFromObject(rawRoot);
     const scaledCenter = new THREE.Vector3();
     scaledBox.getCenter(scaledCenter);
+    const sink = getEnvGroundSinkOffset(kind, environmentRealismManager.getLodSettings().groundSinkEnabled);
     rawRoot.position.x -= scaledCenter.x;
     rawRoot.position.z -= scaledCenter.z;
-    rawRoot.position.y -= scaledBox.min.y;
+    rawRoot.position.y -= scaledBox.min.y + sink;
     wrapper.updateMatrixWorld(true);
   }
 
@@ -124,6 +130,7 @@ async function loadPropTemplate(item: ServerPropItem): Promise<PropTemplateEntry
     let raw: THREE.Group;
     if (item.format === 'glb' || item.format === 'gltf') {
       const loader = new GLTFLoader();
+      loader.setMeshoptDecoder(MeshoptDecoder);
       loader.setDRACOLoader(getDracoLoader());
       const gltf = await loader.loadAsync(item.url);
       raw = gltf.scene;
@@ -159,11 +166,39 @@ async function loadPropTemplate(item: ServerPropItem): Promise<PropTemplateEntry
       raw.add(mesh);
     }
 
+    // Automatically run non-destructive environment PBR / color-space / UV2 enhancement
+    environmentRealismManager.enhanceEnvironmentObject(
+      {
+        id: item.id,
+        name: item.name,
+        kind: item.kind,
+        format: item.format,
+        url: item.url,
+        sourceLabel: 'World Props',
+      },
+      raw,
+      {
+        cloneMaterials: true,
+        persistReport: true,
+      }
+    );
+
     return normalizeGroundAndExtract(raw, item.kind);
   })();
 
   templateCache.set(cacheKey, task);
-  task.catch(() => {
+  task.catch((err) => {
+    environmentRealismManager.markError(
+      {
+        id: item.id,
+        name: item.name,
+        kind: item.kind,
+        format: item.format,
+        url: item.url,
+        sourceLabel: 'World Props',
+      },
+      err instanceof Error ? err.message : 'Failed to load prop model.'
+    );
     templateCache.delete(cacheKey);
   });
   return task;
@@ -229,7 +264,9 @@ export async function buildWorldPropsGroup(
     return { group, dispose };
   }
 
-  const maxDist = options?.maxDrawDistance ?? 680;
+  const lodSettings = environmentRealismManager.getLodSettings();
+  const maxDist = Math.max(180, (options?.maxDrawDistance ?? 680) * lodSettings.drawDistanceMultiplier);
+  const allowCastShadow = castShadow && lodSettings.shadowsEnabled;
   const ox = options?.priorityOrigin?.x ?? 0;
   const oz = options?.priorityOrigin?.z ?? 0;
 
@@ -291,7 +328,7 @@ export async function buildWorldPropsGroup(
     for (const sub of b.template.subMeshes) {
       const inst = new THREE.InstancedMesh(sub.geometry, sub.material, b.slots.length);
       inst.frustumCulled = true;
-      inst.castShadow = castShadow && b.slots.length <= 24;
+      inst.castShadow = allowCastShadow && b.slots.length <= 24;
       inst.receiveShadow = castShadow;
 
       for (let i = 0; i < b.slots.length; i++) {

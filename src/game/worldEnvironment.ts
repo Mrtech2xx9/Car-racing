@@ -356,13 +356,15 @@ export function buildInstancedForest(
     const pTrunk = new THREE.InstancedMesh(trackGeo(buildPalmTrunkGeo()), barkMat, palms.length);
     const pCrown = new THREE.InstancedMesh(trackGeo(buildPalmCrownGeo()), palmLeafMat, palms.length);
     palms.forEach((t, i) => {
-      _d.position.set(t.x, t.y ?? -0.05, t.z);
-      _d.rotation.set(0, t.rot, 0);
+      const leanX = Math.sin(t.rot * 3.1 + i * 1.7) * 0.055;
+      const leanZ = Math.cos(t.rot * 2.3 + i * 2.1) * 0.055;
+      _d.position.set(t.x, (t.y ?? 0) - 0.1, t.z);
+      _d.rotation.set(leanX, t.rot, leanZ);
       _d.scale.setScalar(t.scale);
       _d.updateMatrix();
       pTrunk.setMatrixAt(i, _d.matrix);
       pCrown.setMatrixAt(i, _d.matrix);
-      _c.setHex(t.tint ?? 0xd8f0c8);
+      _c.setHex(t.tint ?? (i % 3 === 0 ? 0xd8f0c8 : i % 3 === 1 ? 0xc2e6a8 : 0xe0f2be));
       pCrown.setColorAt(i, _c);
     });
     pTrunk.castShadow = castShadow;
@@ -376,13 +378,15 @@ export function buildInstancedForest(
     const bTrunk = new THREE.InstancedMesh(trackGeo(buildBroadleafTrunkGeo()), barkMat, broad.length);
     const bCrown = new THREE.InstancedMesh(trackGeo(buildBroadleafCanopyGeo()), leafMat, broad.length);
     broad.forEach((t, i) => {
-      _d.position.set(t.x, t.y ?? -0.05, t.z);
-      _d.rotation.set(0, t.rot, 0);
-      _d.scale.set(t.scale * 1.05, t.scale, t.scale * 1.05);
+      const leanX = Math.sin(t.rot * 2.7 + i * 1.3) * 0.04;
+      const leanZ = Math.cos(t.rot * 1.9 + i * 2.9) * 0.04;
+      _d.position.set(t.x, (t.y ?? 0) - 0.1, t.z);
+      _d.rotation.set(leanX, t.rot, leanZ);
+      _d.scale.set(t.scale * (0.96 + (i % 5) * 0.03), t.scale, t.scale * (0.96 + ((i + 2) % 5) * 0.03));
       _d.updateMatrix();
       bTrunk.setMatrixAt(i, _d.matrix);
       bCrown.setMatrixAt(i, _d.matrix);
-      _c.setHex(t.tint ?? 0x5c8e47);
+      _c.setHex(t.tint ?? (i % 4 === 0 ? 0x5c8e47 : i % 4 === 1 ? 0x4c7a3b : i % 4 === 2 ? 0x6c9c4e : 0x7a9644));
       bCrown.setColorAt(i, _c);
     });
     bTrunk.castShadow = castShadow;
@@ -398,8 +402,10 @@ export function buildInstancedForest(
     const cTrunk = new THREE.InstancedMesh(cTrunkGeo, barkMat, conif.length);
     const cCrown = new THREE.InstancedMesh(trackGeo(buildConiferCrownGeo()), coniferLeafMat, conif.length);
     conif.forEach((t, i) => {
-      _d.position.set(t.x, t.y ?? -0.05, t.z);
-      _d.rotation.set(0, t.rot, 0);
+      const leanX = Math.sin(t.rot * 2.1 + i * 1.1) * 0.032;
+      const leanZ = Math.cos(t.rot * 3.3 + i * 1.5) * 0.032;
+      _d.position.set(t.x, (t.y ?? 0) - 0.1, t.z);
+      _d.rotation.set(leanX, t.rot, leanZ);
       _d.scale.setScalar(t.scale);
       _d.updateMatrix();
       cTrunk.setMatrixAt(i, _d.matrix);
@@ -421,12 +427,12 @@ export function buildInstancedForest(
       bushes.length
     );
     bushes.forEach((b, i) => {
-      _d.position.set(b.x, (b.y ?? -0.05) + 0.05, b.z);
+      _d.position.set(b.x, (b.y ?? 0) - 0.06, b.z);
       _d.rotation.set(0, b.rot, 0);
       _d.scale.setScalar(b.scale);
       _d.updateMatrix();
       bushMesh.setMatrixAt(i, _d.matrix);
-      _c.setHex(b.tint ?? 0x4b773b);
+      _c.setHex(b.tint ?? (i % 3 === 0 ? 0x4b773b : i % 3 === 1 ? 0x5d8442 : 0x3f6834));
       bushMesh.setColorAt(i, _c);
     });
     bushMesh.computeBoundingSphere();
@@ -441,13 +447,16 @@ export function buildInstancedForest(
       grass.length
     );
     grass.forEach((g, i) => {
-      _d.position.set(g.x, g.y ?? -0.03, g.z);
+      _d.position.set(g.x, (g.y ?? 0) - 0.04, g.z);
       _d.rotation.set(0, g.rot, 0);
       _d.scale.setScalar(g.scale);
       _d.updateMatrix();
       grassMesh.setMatrixAt(i, _d.matrix);
+      _c.setHex(i % 3 === 0 ? 0xd4e6a3 : i % 3 === 1 ? 0xc2d88e : 0xe0eba8);
+      grassMesh.setColorAt(i, _c);
     });
     grassMesh.computeBoundingSphere();
+    if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
     group.add(grassMesh);
   }
 
@@ -469,12 +478,13 @@ export interface AnimatedWaterSurface {
     sunColor: THREE.Color,
     skyColor: THREE.Color,
     fogColor: THREE.Color,
-    fogDensity: number
+    fogDensity: number,
+    rainIntensity?: number
   ) => void;
   dispose: () => void;
 }
 
-/** Flowing GLSL water surface with dual scrolling wave normals, Fresnel sky reflection, sun glint & shore foam. */
+/** Flowing GLSL water surface with multi-directional wave normals, raindrop ripples, Fresnel sky reflection, sun glint & shore foam. */
 export function createAnimatedWaterSurface(
   width: number,
   length: number,
@@ -489,6 +499,7 @@ export function createAnimatedWaterSurface(
     uniforms: {
       uTime: { value: 0 },
       uFlowSpeed: { value: flowSpeed },
+      uRain: { value: 0 },
       uShallowColor: { value: new THREE.Color(shallowColorHex) },
       uDeepColor: { value: new THREE.Color(deepColorHex) },
       uSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.52).normalize() },
@@ -520,6 +531,7 @@ export function createAnimatedWaterSurface(
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform float uFlowSpeed;
+      uniform float uRain;
       uniform vec3 uShallowColor;
       uniform vec3 uDeepColor;
       uniform vec3 uSunDir;
@@ -533,10 +545,21 @@ export function createAnimatedWaterSurface(
       varying float vFogDepth;
 
       float wave(vec2 p, float t) {
-        return sin(p.x * 0.32 + t) * 0.35 +
-               cos(p.y * 0.27 - t * 1.25) * 0.35 +
+        return sin(p.x * 0.32 + t) * 0.32 +
+               cos(p.y * 0.27 - t * 1.25) * 0.32 +
                sin((p.x + p.y) * 0.44 + t * 1.6) * 0.2 +
-               cos((p.x - p.y * 1.3) * 0.65 - t * 1.9) * 0.1;
+               cos((p.x - p.y * 1.3) * 0.65 - t * 1.9) * 0.11 +
+               sin((p.x * 1.9 - p.y * 1.4) * 0.9 + t * 2.5) * 0.05;
+      }
+
+      float rainRipples(vec2 p, float t) {
+        vec2 cell = floor(p * 0.65);
+        vec2 f = fract(p * 0.65) - 0.5;
+        float rnd = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
+        float phase = fract(t * 0.85 + rnd);
+        float d = length(f);
+        float ring = sin((d - phase * 0.48) * 42.0) * exp(-abs(d - phase * 0.48) * 18.0);
+        return ring * (1.0 - phase) * step(0.18, rnd);
       }
 
       void main() {
@@ -546,7 +569,15 @@ export function createAnimatedWaterSurface(
         float h0 = wave(wp * 0.65 + vec2(0.0, -t * 1.8), t);
         float hx = wave((wp + vec2(e, 0.0)) * 0.65 + vec2(0.0, -t * 1.8), t);
         float hz = wave((wp + vec2(0.0, e)) * 0.65 + vec2(0.0, -t * 1.8), t);
-        vec3 n = normalize(vec3((h0 - hx) * 1.1, 1.0, (h0 - hz) * 1.1));
+        if (uRain > 0.01) {
+          float rr = rainRipples(wp, uTime) * uRain * 0.26;
+          float rx = rainRipples(wp + vec2(0.12, 0.0), uTime) * uRain * 0.26;
+          float rz = rainRipples(wp + vec2(0.0, 0.12), uTime) * uRain * 0.26;
+          h0 += rr;
+          hx += rx;
+          hz += rz;
+        }
+        vec3 n = normalize(vec3((h0 - hx) * 1.15, 1.0, (h0 - hz) * 1.15));
 
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
         float fresnel = pow(1.0 - max(0.0, dot(viewDir, n)), 3.2);
@@ -554,7 +585,7 @@ export function createAnimatedWaterSurface(
 
         // Shallow edge tint & soft shoreline foam
         float edgeDist = min(vUv.x, 1.0 - vUv.x);
-        float shallowMask = 1.0 - smoothstep(0.0, 0.16, edgeDist);
+        float shallowMask = 1.0 - smoothstep(0.0, 0.18, edgeDist);
         vec3 waterBody = mix(uDeepColor, uShallowColor, shallowMask);
 
         // Blend body with sky reflection
@@ -567,7 +598,7 @@ export function createAnimatedWaterSurface(
 
         // Subtle flowing foam streaks near river banks
         float foamNoise = sin(wp.y * 0.35 - t * 2.2 + wp.x * 0.5) * 0.5 + 0.5;
-        float foam = smoothstep(0.09, 0.0, edgeDist) * smoothstep(0.35, 0.85, foamNoise) * 0.55;
+        float foam = smoothstep(0.09, 0.0, edgeDist) * smoothstep(0.35, 0.85, foamNoise) * 0.58;
         col = mix(col, vec3(0.88, 0.94, 0.98), foam);
 
         float fogFactor = 1.0 - exp(-pow(uFogDensity * vFogDepth, 2.0));
@@ -583,8 +614,9 @@ export function createAnimatedWaterSurface(
 
   return {
     mesh,
-    update: (time, sunDir, sunColor, skyColor, fogColor, fogDensity) => {
+    update: (time, sunDir, sunColor, skyColor, fogColor, fogDensity, rainIntensity = 0) => {
       mat.uniforms.uTime.value = time;
+      mat.uniforms.uRain.value = Math.max(0, Math.min(1, rainIntensity));
       mat.uniforms.uSunDir.value.copy(sunDir).normalize();
       mat.uniforms.uSunColor.value.copy(sunColor);
       mat.uniforms.uSkyColor.value.copy(skyColor);
@@ -1287,18 +1319,18 @@ export function buildInstancedBuildings(
 
   for (let i = 0; i < n; i++) {
     const b = placements[i];
-    _d.position.set(b.x, b.y - 0.15, b.z);
+    _d.position.set(b.x, b.y - 0.28, b.z);
     _d.rotation.set(0, b.yaw, 0);
-    _d.scale.set(b.w, b.h, b.d);
+    _d.scale.set(b.w, b.h + 0.14, b.d);
     _d.updateMatrix();
     walls.setMatrixAt(i, _d.matrix);
 
-    _d.scale.set(b.w, Math.max(0.75, b.h * 0.45), b.d);
+    _d.scale.set(b.w * 1.03, Math.max(1.15, b.h * 0.45), b.d * 1.03);
     _d.updateMatrix();
     bases.setMatrixAt(i, _d.matrix);
 
-    _d.position.set(b.x, b.y - 0.15 + b.h, b.z);
-    _d.scale.set(b.w * 1.08, Math.max(2.0, b.h * 0.55), b.d * 1.08);
+    _d.position.set(b.x, b.y - 0.14 + b.h, b.z);
+    _d.scale.set(b.w * 1.1, Math.max(2.0, b.h * 0.56), b.d * 1.1);
     _d.updateMatrix();
     roofs.setMatrixAt(i, _d.matrix);
 

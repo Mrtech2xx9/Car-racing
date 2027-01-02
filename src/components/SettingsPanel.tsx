@@ -62,7 +62,7 @@ export function SettingsPanel({
   const recommendation = useMemo(() => detectRecommendedGraphics(), []);
 
   return (
-    <div className="mx-auto flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-amber-500/25 bg-zinc-950/94 shadow-2xl">
+    <div className="animate-screen-enter mx-auto flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-amber-500/25 bg-zinc-950/94 shadow-2xl">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/15 px-4 py-3 sm:px-6 sm:py-4">
         <div>
           <h2 className="font-display text-lg font-bold tracking-wide text-amber-300 sm:text-2xl">

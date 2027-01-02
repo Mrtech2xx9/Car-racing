@@ -48,7 +48,7 @@ export function PreRacePanel({
   const modeMeta = GAME_MODES.find((m) => m.id === mode) || GAME_MODES[0];
 
   return (
-    <div className="mx-auto flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-amber-500/25 bg-zinc-950/94 shadow-2xl">
+    <div className="animate-screen-enter mx-auto flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-amber-500/25 bg-zinc-950/94 shadow-2xl">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-amber-500/15 px-6 py-4">
         <div>
           <h2 className="font-display text-2xl font-bold tracking-wide text-amber-300">

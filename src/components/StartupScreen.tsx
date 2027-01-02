@@ -5,6 +5,8 @@ interface StartupScreenProps {
   progress: number;
   statusText: string;
   ready: boolean;
+  errorMessage?: string | null;
+  onRetry?: () => void;
   skipIntroPreference: boolean;
   onToggleSkipPreference: (val: boolean) => void;
   onPlayStartupAudio: () => void;
@@ -17,6 +19,8 @@ export function StartupScreen({
   progress,
   statusText,
   ready,
+  errorMessage,
+  onRetry,
   skipIntroPreference,
   onToggleSkipPreference,
   onPlayStartupAudio,
@@ -153,12 +157,20 @@ export function StartupScreen({
       {/* Bottom Loading / Enter Action + Skip Intro Preference */}
       <div className="relative z-10 mx-auto w-full max-w-xl">
         <div className="mb-1.5 flex items-center justify-between text-[11px] font-mono-tech">
-          <span className="truncate pr-3 text-zinc-300">{statusText}</span>
-          <span className="shrink-0 text-amber-400">{Math.round(progress)}%</span>
+          <span className={`truncate pr-3 ${errorMessage ? 'text-red-300' : 'text-zinc-300'}`}>
+            {errorMessage || statusText}
+          </span>
+          <span className={`shrink-0 ${errorMessage ? 'text-red-400' : 'text-amber-400'}`}>
+            {Math.round(progress)}%
+          </span>
         </div>
         <div className="h-1.5 w-full overflow-hidden rounded-full border border-white/15 bg-zinc-950/90">
           <div
-            className="h-full bg-gradient-to-r from-red-600 via-amber-400 to-yellow-300 transition-all duration-300"
+            className={`h-full transition-all duration-300 ${
+              errorMessage
+                ? 'bg-gradient-to-r from-red-700 to-red-500'
+                : 'bg-gradient-to-r from-red-600 via-amber-400 to-yellow-300'
+            }`}
             style={{ width: `${Math.min(100, progress)}%` }}
           />
         </div>
@@ -177,20 +189,34 @@ export function StartupScreen({
             Skip intro on next launch
           </label>
 
-          {ready && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onPlayStartupAudio();
-                onEnter();
-              }}
-              className="flex items-center gap-2 rounded-lg border border-amber-300/80 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 px-7 py-2.5 font-display text-xs font-black tracking-[0.2em] text-zinc-950 shadow-[0_0_26px_rgba(250,204,21,0.4)] hover:border-white active:scale-95 sm:px-9 sm:text-sm"
-            >
-              PLAY NOW
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {errorMessage && onRetry && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRetry();
+                }}
+                className="btn-feedback rounded-lg border border-red-400/60 bg-red-950/70 px-4 py-2 font-display text-xs font-bold tracking-wider text-red-200 hover:bg-red-900/70"
+              >
+                RETRY
+              </button>
+            )}
+            {ready && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPlayStartupAudio();
+                  onEnter();
+                }}
+                className="btn-feedback flex items-center gap-2 rounded-lg border border-amber-300/80 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 px-7 py-2.5 font-display text-xs font-black tracking-[0.2em] text-zinc-950 shadow-[0_0_26px_rgba(250,204,21,0.4)] hover:border-white sm:px-9 sm:text-sm"
+              >
+                PLAY NOW
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
