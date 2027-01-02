@@ -2875,9 +2875,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('drive')}
-              className="btn-feedback font-display shrink-0 whitespace-nowrap bg-gradient-to-r from-white via-zinc-200 to-red-500 bg-clip-text text-base font-black italic tracking-[0.08em] text-transparent sm:text-xl"
+              className="btn-feedback flex shrink-0 items-center gap-2 whitespace-nowrap"
             >
-              DRAVYRON RACING
+              <img
+                src="/logo.png"
+                alt="DRAVYRON RACING"
+                className="h-7 w-7 shrink-0 rounded-lg object-cover ring-1 ring-amber-400/60 shadow"
+              />
+              <span className="font-display bg-gradient-to-r from-white via-zinc-200 to-red-500 bg-clip-text text-base font-black italic tracking-[0.08em] text-transparent sm:text-xl">
+                DRAVYRON RACING
+              </span>
             </button>
 
             <div className="flex shrink-0 items-center gap-2 sm:gap-3">

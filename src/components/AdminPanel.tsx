@@ -785,9 +785,11 @@ export function AdminPanel({
     return (
       <div className="mx-auto w-full max-w-md rounded-2xl border border-amber-400/25 bg-zinc-950/96 p-6 shadow-2xl">
         <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-red-600/20 text-red-400">
-            {isFirstRun ? <Shield className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
-          </div>
+          <img
+            src="/logo.png"
+            alt="DRAVYRON RACING"
+            className="h-11 w-11 shrink-0 rounded-xl object-cover ring-1 ring-amber-400/60 shadow-lg"
+          />
           <div>
             <h2 className="font-display text-xl font-black italic tracking-wide text-white">
               {isFirstRun ? 'CLAIM SUPER ADMIN' : 'ADMIN CONTROL CENTER'}
@@ -930,7 +932,11 @@ export function AdminPanel({
           >
             {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
-          <Shield className="h-5 w-5 shrink-0 text-amber-400" />
+          <img
+            src="/logo.png"
+            alt="DRAVYRON RACING"
+            className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-amber-400/55"
+          />
           <div className="min-w-0">
             <div className="truncate font-display text-sm font-black italic tracking-wider text-white sm:text-base">
               DRAVYRON ADMIN CONTROL CENTER

@@ -182,7 +182,11 @@ export function CinematicLoadingOverlay({
       {/* Header bar: Brand tag + Mute toggle + Cancel */}
       <div className="relative z-10 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 font-mono-tech text-[11px] uppercase tracking-[0.22em] text-zinc-400">
-          <span className="h-2 w-2 rounded-full bg-sky-400" />
+          <img
+            src="/logo.png"
+            alt="DRAVYRON RACING"
+            className="h-6 w-6 shrink-0 rounded-md object-cover ring-1 ring-amber-400/55"
+          />
           <span>DRAVYRON TELEMETRY LOADER</span>
         </div>
 
@@ -214,11 +218,16 @@ export function CinematicLoadingOverlay({
       {/* Center AAA Racing Showcase */}
       <div className="relative z-10 mx-auto flex w-full max-w-2xl flex-col items-center text-center">
         <div className="mb-4 flex items-center justify-center gap-4">
+          <img
+            src="/logo.png"
+            alt="DRAVYRON RACING"
+            className="h-16 w-16 shrink-0 rounded-2xl object-cover ring-1 ring-amber-400/60 shadow-[0_0_24px_rgba(250,204,21,0.3)] sm:h-20 sm:w-20"
+          />
           <PrecisionRacingWheel
             spinning={!snapshot.hasError && !isReady}
             reducedMotion={reducedMotion}
             accent={snapshot.hasError ? 'error' : isReady ? 'blue' : 'gold'}
-            size={68}
+            size={56}
           />
           <div className="text-left">
             <div

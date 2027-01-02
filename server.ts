@@ -1495,7 +1495,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   defaultStarterCarId: 'builtin-gt3',
   defaultNewPlayerCoins: 5000,
   garageEnvironment: 'luxury_showroom',
-  logoUrl: '',
+  logoUrl: '/logo.png',
   menuBackgroundUrl: '',
   introEnabled: true,
   notificationsEnabled: true,

@@ -210,12 +210,19 @@ export function MainMenu({
         </button>
 
         {/* Top-Center Metallic Logo */}
-        <div className="hidden flex-col items-center text-center md:flex">
-          <div className="font-display text-2xl font-black italic tracking-[0.06em] text-zinc-100 lg:text-4xl">
-            DRAVYRON <span className="text-red-500">RACING</span>
-          </div>
-          <div className="-mt-0.5 font-display text-[10px] font-semibold italic tracking-[0.34em] text-zinc-200/95">
-            FEEL THE ROAD. OWN THE RACE.
+        <div className="flex items-center gap-2.5 text-center">
+          <img
+            src="/logo.png"
+            alt="DRAVYRON RACING"
+            className="h-9 w-9 shrink-0 rounded-xl object-cover ring-1 ring-amber-400/60 shadow-[0_0_16px_rgba(245,158,11,0.28)] sm:h-11 sm:w-11"
+          />
+          <div className="hidden flex-col items-start text-left md:flex">
+            <div className="font-display text-2xl font-black italic tracking-[0.06em] text-zinc-100 lg:text-4xl">
+              DRAVYRON <span className="text-red-500">RACING</span>
+            </div>
+            <div className="-mt-0.5 font-display text-[10px] font-semibold italic tracking-[0.34em] text-zinc-200/95">
+              FEEL THE ROAD. OWN THE RACE.
+            </div>
           </div>
         </div>
 

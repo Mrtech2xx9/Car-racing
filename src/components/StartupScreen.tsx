@@ -112,7 +112,12 @@ export function StartupScreen({
       {/* Top Controls: Audio cue + Mute + Skip Intro */}
       <div className="relative z-10 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 font-mono-tech text-[10px] tracking-[0.22em] text-zinc-400 sm:text-xs">
-          <PrecisionRacingWheel spinning={!ready && !errorMessage} size={24} accent={errorMessage ? 'error' : 'gold'} />
+          <img
+            src="/logo.png"
+            alt="DRAVYRON RACING"
+            className="h-7 w-7 shrink-0 rounded-lg object-cover ring-1 ring-amber-400/60 shadow"
+          />
+          <PrecisionRacingWheel spinning={!ready && !errorMessage} size={22} accent={errorMessage ? 'error' : 'gold'} />
           <span className="text-red-500">DRAVYRON</span>
           <span className="text-zinc-600">|</span>
           <span>ENGINE v3</span>
@@ -164,10 +169,15 @@ export function StartupScreen({
       {/* Center Metallic Logo & Tagline */}
       <div className="relative z-10 flex flex-col items-center text-center">
         <div
-          className={`transition-all duration-700 ${
+          className={`flex flex-col items-center transition-all duration-700 ${
             showLogo ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-6 scale-95 opacity-0'
           }`}
         >
+          <img
+            src="/logo.png"
+            alt="DRAVYRON RACING Logo"
+            className="mb-2.5 h-20 w-20 rounded-2xl border border-amber-400/60 object-cover shadow-[0_0_32px_rgba(245,158,11,0.35)] sm:mb-3 sm:h-28 sm:w-28"
+          />
           <div className="font-display text-4xl font-black italic tracking-[0.06em] text-zinc-100 sm:text-7xl">
             DRAVYRON
           </div>

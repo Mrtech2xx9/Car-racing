@@ -178,3 +178,52 @@ if (!existingProguard.includes(keepMarker)) {
   fs.writeFileSync(proguardPath, existingProguard + keepRules, 'utf8');
   console.log('[setup] Added native bridge & AdMob keep rules to proguard-rules.pro');
 }
+
+// 7. Install DRAVYRON RACING launcher icons, adaptive icons, and splash screens into Android res/
+const resDir = path.join(androidDir, 'app/src/main/res');
+const iconsSrcDir = path.join(root, 'android-template/icons');
+if (fs.existsSync(iconsSrcDir) && fs.existsSync(resDir)) {
+  for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+    const srcDensityDir = path.join(iconsSrcDir, density);
+    const dstDensityDir = path.join(resDir, `mipmap-${density}`);
+    if (!fs.existsSync(srcDensityDir)) continue;
+    fs.mkdirSync(dstDensityDir, { recursive: true });
+    for (const file of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+      const srcFile = path.join(srcDensityDir, file);
+      if (fs.existsSync(srcFile)) {
+        fs.copyFileSync(srcFile, path.join(dstDensityDir, file));
+      }
+    }
+  }
+
+  const valuesDir = path.join(resDir, 'values');
+  fs.mkdirSync(valuesDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(valuesDir, 'ic_launcher_background.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#09090B</color>\n</resources>\n`,
+    'utf8'
+  );
+
+  const anydpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+  fs.mkdirSync(anydpiDir, { recursive: true });
+  const adaptiveXml = (fgName) =>
+    `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/${fgName}"/>\n</adaptive-icon>\n`;
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveXml('ic_launcher_foreground'), 'utf8');
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveXml('ic_launcher_foreground'), 'utf8');
+
+  // Replace default Capacitor splash screens across all drawable* folders
+  const landSplash = path.join(iconsSrcDir, 'splash-land.png');
+  const portSplash = path.join(iconsSrcDir, 'splash-port.png');
+  if (fs.existsSync(landSplash) && fs.existsSync(portSplash)) {
+    for (const entry of fs.readdirSync(resDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith('drawable')) continue;
+      const targetSplash = path.join(resDir, entry.name, 'splash.png');
+      if (fs.existsSync(targetSplash) || entry.name === 'drawable') {
+        const srcSplash = entry.name.includes('port') ? portSplash : landSplash;
+        fs.copyFileSync(srcSplash, targetSplash);
+      }
+    }
+  }
+  console.log('[setup] Installed DRAVYRON RACING Android launcher icons & splash screens');
+}
+

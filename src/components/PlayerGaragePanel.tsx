@@ -442,8 +442,15 @@ export function PlayerGaragePanel({
           </div>
         </div>
 
-        <div className="hidden font-display text-xl font-black italic tracking-[0.06em] text-zinc-100 md:block lg:text-3xl">
-          DRAVYRON <span className="text-red-500">RACING</span>
+        <div className="flex items-center gap-2">
+          <img
+            src="/logo.png"
+            alt="DRAVYRON RACING"
+            className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-amber-400/55 shadow"
+          />
+          <div className="hidden font-display text-xl font-black italic tracking-[0.06em] text-zinc-100 md:block lg:text-3xl">
+            DRAVYRON <span className="text-red-500">RACING</span>
+          </div>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1.5">
