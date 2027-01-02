@@ -11,7 +11,7 @@
       "defaultColor": "#e11d2a",
       "yawOffsetDeg": 0,
       "scale": 1,
-      "topSpeed": 1,
+      "topSpeed": 3,
       "acceleration": 2,
       "handling": 2.4,
       "braking": 1,
