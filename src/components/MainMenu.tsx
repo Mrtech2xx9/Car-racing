@@ -22,6 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import { getPlayerRank, PlayerProfile, xpForNextLevel } from '../game/playerProfile';
+import { AdSlot } from './AdSlot';
 
 export type InfoModalKind =
   | 'leaderboard'
@@ -172,8 +173,9 @@ export function MainMenu({
       <div className="relative z-10 flex items-start justify-between gap-2">
         {/* Top-Left Player Profile */}
         <button
+          type="button"
           onClick={onOpenProfile}
-          className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-white/15 bg-zinc-950/88 px-2.5 py-2 text-left shadow-xl hover:border-amber-400/55 sm:px-3"
+          className="btn-feedback pointer-events-auto flex items-center gap-2.5 rounded-xl border border-white/15 bg-zinc-950/88 px-2.5 py-2 text-left shadow-xl hover:border-amber-400/55 sm:px-3"
         >
           <div
             className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border bg-gradient-to-br sm:h-11 sm:w-11 ${AVATAR_BG[profile.avatarId]}`}
@@ -227,9 +229,10 @@ export function MainMenu({
               {profile.credits.toLocaleString()}
             </span>
             <button
+              type="button"
               onClick={() => onOpenModal('currency')}
               title="Earn or claim Coins"
-              className="flex h-4 w-4 items-center justify-center rounded bg-emerald-500 text-zinc-950 hover:bg-emerald-400 sm:h-5 sm:w-5"
+              className="btn-feedback flex h-4 w-4 items-center justify-center rounded bg-emerald-500 text-zinc-950 hover:bg-emerald-400 sm:h-5 sm:w-5"
             >
               <Plus className="h-3 w-3 stroke-[3]" />
             </button>
@@ -241,40 +244,45 @@ export function MainMenu({
               {profile.diamonds.toLocaleString()}
             </span>
             <button
+              type="button"
               onClick={() => onOpenModal('currency')}
               title="Earn Diamonds"
-              className="flex h-4 w-4 items-center justify-center rounded bg-emerald-500 text-zinc-950 hover:bg-emerald-400 sm:h-5 sm:w-5"
+              className="btn-feedback flex h-4 w-4 items-center justify-center rounded bg-emerald-500 text-zinc-950 hover:bg-emerald-400 sm:h-5 sm:w-5"
             >
               <Plus className="h-3 w-3 stroke-[3]" />
             </button>
           </div>
 
           <button
+            type="button"
             onClick={onOpenGarage}
             title="Open Garage"
-            className="flex h-8 items-center gap-1 rounded-lg border border-amber-400/70 bg-gradient-to-b from-amber-400 to-amber-500 px-2 font-display text-[10px] font-black tracking-wider text-zinc-950 shadow-lg hover:border-amber-200 sm:h-9 sm:px-2.5 sm:text-[11px]"
+            className="btn-feedback flex h-8 items-center gap-1 rounded-lg border border-amber-400/70 bg-gradient-to-b from-amber-400 to-amber-500 px-2 font-display text-[10px] font-black tracking-wider text-zinc-950 shadow-lg hover:border-amber-200 sm:h-9 sm:px-2.5 sm:text-[11px]"
           >
             <CarFront className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             <span>GARAGE</span>
           </button>
           <button
+            type="button"
             onClick={() => onOpenModal('leaderboard')}
             title="Championship Leaderboard"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-zinc-950/88 text-amber-400 hover:border-amber-400/50 sm:h-9 sm:w-9"
+            className="btn-feedback flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-zinc-950/88 text-amber-400 hover:border-amber-400/50 sm:h-9 sm:w-9"
           >
             <Trophy className="h-4 w-4" />
           </button>
           <button
+            type="button"
             onClick={onOpenSettings}
             title="Settings"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-zinc-950/88 text-zinc-200 hover:border-amber-400/50 sm:h-9 sm:w-9"
+            className="btn-feedback flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-zinc-950/88 text-zinc-200 hover:border-amber-400/50 sm:h-9 sm:w-9"
           >
             <Settings className="h-4 w-4" />
           </button>
           <button
+            type="button"
             onClick={() => onOpenModal('notifications')}
             title="Notifications"
-            className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-zinc-950/88 text-zinc-200 hover:border-amber-400/50 sm:h-9 sm:w-9"
+            className="btn-feedback relative flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-zinc-950/88 text-zinc-200 hover:border-amber-400/50 sm:h-9 sm:w-9"
           >
             <Bell className="h-4 w-4" />
             {unreadNotifications > 0 && (
@@ -284,9 +292,10 @@ export function MainMenu({
             )}
           </button>
           <button
+            type="button"
             onClick={onOpenAdmin}
             title="Admin Panel"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-zinc-950/88 text-zinc-400 hover:border-amber-400/50 hover:text-amber-300 sm:h-9 sm:w-9"
+            className="btn-feedback flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-zinc-950/88 text-zinc-400 hover:border-amber-400/50 hover:text-amber-300 sm:h-9 sm:w-9"
           >
             <Lock className="h-3.5 w-3.5" />
           </button>
@@ -337,8 +346,9 @@ export function MainMenu({
         {/* Right Floating Championship & Stats Cards */}
         <div className="pointer-events-auto hidden w-56 flex-col gap-2.5 sm:flex lg:w-64">
           <button
+            type="button"
             onClick={onOpenCareer}
-            className="group relative overflow-hidden rounded-xl border border-amber-400/50 bg-gradient-to-br from-red-950/92 via-zinc-950/92 to-black/95 p-3.5 text-left shadow-2xl hover:border-amber-300"
+            className="btn-feedback group relative overflow-hidden rounded-xl border border-amber-400/50 bg-gradient-to-br from-red-950/92 via-zinc-950/92 to-black/95 p-3.5 text-left shadow-2xl hover:border-amber-300"
           >
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -410,8 +420,9 @@ export function MainMenu({
             return (
               <button
                 key={btn.id}
+                type="button"
                 onClick={btn.onClick}
-                className="relative flex shrink-0 flex-col items-center gap-0.5 rounded-lg border border-white/15 bg-zinc-950/88 px-2.5 py-1.5 text-[9px] font-display font-bold tracking-wider text-zinc-200 hover:border-amber-400/55 hover:text-amber-200 sm:px-3.5 sm:py-2 sm:text-[10px]"
+                className="btn-feedback relative flex shrink-0 flex-col items-center gap-0.5 rounded-lg border border-white/15 bg-zinc-950/88 px-2.5 py-1.5 text-[9px] font-display font-bold tracking-wider text-zinc-200 hover:border-amber-400/55 hover:text-amber-200 sm:px-3.5 sm:py-2 sm:text-[10px]"
               >
                 <Icon className="h-4 w-4 text-amber-400 sm:h-5 sm:w-5" />
                 <span className="whitespace-nowrap">{btn.label}</span>
@@ -442,6 +453,9 @@ export function MainMenu({
           )}
         </button>
       </div>
+
+      {/* Optional policy-safe bottom banner (renders null when inactive) */}
+      <AdSlot placement="main_menu_banner" className="relative z-10 mt-1" />
     </div>
   );
 }

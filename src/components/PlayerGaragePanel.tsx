@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { isCarOwned, resolveStarterCar } from '../game/carOwnership';
 import { PurchaseRecord } from '../game/playerProfile';
+import { AdSlot } from './AdSlot';
 import {
   BodyKitStyle,
   CAR_CATEGORIES,
@@ -1262,6 +1263,15 @@ export function PlayerGaragePanel({
             <ChevronRight className="h-5 w-5 stroke-[2.5]" />
           </button>
         </div>
+
+        {/* Dedicated non-overlapping ad space below carousel (renders null when inactive) */}
+        {(section === 'garage' || section === 'dealership') && (
+          <AdSlot
+            placement={section === 'dealership' ? 'dealership_native' : 'garage_native'}
+            compact
+            className="mt-1.5"
+          />
+        )}
       </div>
 
       {/* Purchase Confirmation Modal */}

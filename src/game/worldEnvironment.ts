@@ -298,6 +298,7 @@ export interface TreePlacement {
 export interface ForestBuild {
   group: THREE.Group;
   wind: WindUniforms;
+  bushMesh: THREE.InstancedMesh | null;
   dispose: () => void;
 }
 
@@ -466,6 +467,7 @@ export function buildInstancedForest(
     group.add(cTrunk, cCrown);
   }
 
+  let bushMeshRef: THREE.InstancedMesh | null = null;
   if (bushes.length > 0) {
     const bushMesh = new THREE.InstancedMesh(
       trackGeo(buildCrossedCardGeo(3.0, 2.1, 4)),
@@ -483,6 +485,7 @@ export function buildInstancedForest(
     });
     bushMesh.computeBoundingSphere();
     if (bushMesh.instanceColor) bushMesh.instanceColor.needsUpdate = true;
+    bushMeshRef = bushMesh;
     group.add(bushMesh);
   }
 
@@ -509,6 +512,7 @@ export function buildInstancedForest(
   return {
     group,
     wind,
+    bushMesh: bushMeshRef,
     dispose: () => {
       geos.forEach((g) => g.dispose());
       mats.forEach((m) => m.dispose());

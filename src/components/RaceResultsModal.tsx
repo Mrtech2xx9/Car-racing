@@ -1,11 +1,14 @@
 import { Award, CarFront, ChevronRight, Home, RotateCcw, Star, Trophy } from 'lucide-react';
 import { RaceResultSummary } from '../game/types';
 import { formatRaceTime } from './RacingHud';
+import { RewardedAdButton } from './AdSlot';
 
 interface RaceResultsModalProps {
   result: RaceResultSummary;
   speedUnit: 'kmh' | 'mph';
   careerCompletedCount?: number;
+  playerKey?: string;
+  onRewardEarned?: (reward: { rewardType: 'coins' | 'diamonds'; rewardAmount: number }) => void;
   onContinue: () => void;
   onNextLevel?: () => void;
   onRetry: () => void;
@@ -16,6 +19,8 @@ export function RaceResultsModal({
   result,
   speedUnit,
   careerCompletedCount,
+  playerKey,
+  onRewardEarned,
   onContinue,
   onNextLevel,
   onRetry,
@@ -146,6 +151,14 @@ export function RaceResultsModal({
             </span>
           </div>
         </div>
+
+        {playerKey && onRewardEarned && (
+          <RewardedAdButton
+            playerKey={playerKey}
+            onRewardEarned={onRewardEarned}
+            className="mt-3"
+          />
+        )}
 
         <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
           <button

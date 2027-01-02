@@ -15,6 +15,7 @@ import {
   OriginalMaterialSnapshot,
   vehicleRealismManager,
 } from './vehicleRealismManager';
+import { getCachedAssetBlobUrl } from './globalAssetCache';
 
 export interface CarRig {
   root: THREE.Group;
@@ -675,7 +676,76 @@ function autoDetectWheelMapping(loadedObj: THREE.Object3D, nodeMap: Map<string, 
   return mapping;
 }
 
-const templateCache = new Map<string, Promise<THREE.Object3D>>();
+interface CachedCarTemplate {
+  promise: Promise<THREE.Object3D>;
+  object: THREE.Object3D | null;
+  refCount: number;
+  evicted: boolean;
+}
+
+const templateCache = new Map<string, CachedCarTemplate>();
+const pendingTemplateDisposals = new Set<CachedCarTemplate>();
+
+function disposeObjectGpuResources(obj: THREE.Object3D): void {
+  const seenTex = new Set<THREE.Texture>();
+  const seenMat = new Set<THREE.Material>();
+  const seenGeo = new Set<THREE.BufferGeometry>();
+  const texKeys = [
+    'map',
+    'normalMap',
+    'roughnessMap',
+    'metalnessMap',
+    'aoMap',
+    'emissiveMap',
+    'alphaMap',
+    'bumpMap',
+    'envMap',
+    'clearcoatNormalMap',
+    'clearcoatRoughnessMap',
+  ] as const;
+  obj.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const m = child as THREE.Mesh;
+    if (m.geometry && !seenGeo.has(m.geometry)) {
+      seenGeo.add(m.geometry);
+      m.geometry.dispose();
+    }
+    const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+    for (const mat of mats) {
+      if (!mat || seenMat.has(mat)) continue;
+      seenMat.add(mat);
+      const rec = mat as unknown as Record<string, unknown>;
+      for (const k of texKeys) {
+        const tex = rec[k];
+        if (tex instanceof THREE.Texture && !seenTex.has(tex)) {
+          seenTex.add(tex);
+          tex.dispose();
+        }
+      }
+      mat.dispose();
+    }
+  });
+}
+
+function flushTemplateDisposal(entry: CachedCarTemplate): void {
+  if (entry.refCount > 0) return;
+  if (entry.object) {
+    disposeObjectGpuResources(entry.object);
+    entry.object = null;
+    pendingTemplateDisposals.delete(entry);
+  } else {
+    entry.promise
+      .then((obj) => {
+        if (entry.refCount <= 0 && entry.evicted) {
+          disposeObjectGpuResources(obj);
+          pendingTemplateDisposals.delete(entry);
+        }
+      })
+      .catch(() => {
+        pendingTemplateDisposals.delete(entry);
+      });
+  }
+}
 
 function getCacheKey(spec: CarModelSpec): string {
   return `${spec.id}::${spec.url || ''}::${spec.format}`;
@@ -693,6 +763,8 @@ async function fetchRawCarObject(
     }
   };
 
+  const resolvedUrl = (await getCachedAssetBlobUrl(spec.url!, spec.fileHash)) || spec.url!;
+
   if (spec.format === 'glb' || spec.format === 'gltf') {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
@@ -700,14 +772,14 @@ async function fetchRawCarObject(
     draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
     loader.setDRACOLoader(draco);
     try {
-      const gltf = await loader.loadAsync(spec.url!, handleXhrProgress);
+      const gltf = await loader.loadAsync(resolvedUrl, handleXhrProgress);
       return gltf.scene;
     } finally {
       draco.dispose();
     }
   } else if (spec.format === 'obj') {
     const loader = new OBJLoader();
-    const obj = await loader.loadAsync(spec.url!, handleXhrProgress);
+    const obj = await loader.loadAsync(resolvedUrl, handleXhrProgress);
     const bodyMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(colorHex),
       metalness: 0.7,
@@ -723,7 +795,7 @@ async function fetchRawCarObject(
     return obj;
   } else {
     const loader = new STLLoader();
-    const geo = await loader.loadAsync(spec.url!, handleXhrProgress);
+    const geo = await loader.loadAsync(resolvedUrl, handleXhrProgress);
     geo.computeVertexNormals();
     return new THREE.Mesh(
       geo,
@@ -737,10 +809,22 @@ async function fetchRawCarObject(
   }
 }
 
-const MAX_TEMPLATE_CACHE_ENTRIES = 12;
+const MAX_TEMPLATE_CACHE_ENTRIES = 10;
 
 export function getCarTemplateCacheSize(): number {
   return templateCache.size;
+}
+
+export function getCarTemplateCacheStats(): {
+  cached: number;
+  pendingDisposals: number;
+  maxEntries: number;
+} {
+  return {
+    cached: templateCache.size,
+    pendingDisposals: pendingTemplateDisposals.size,
+    maxEntries: MAX_TEMPLATE_CACHE_ENTRIES,
+  };
 }
 
 export async function preloadCarTemplate(
@@ -751,45 +835,81 @@ export async function preloadCarTemplate(
     throw new Error('Cannot preload a built-in car as an imported template.');
   }
   const key = getCacheKey(spec);
-  let p = templateCache.get(key);
-  if (!p) {
-    // Evict least-recently-used entries beyond the cap. Drop only the cache
-    // reference so any currently mounted CarRig sharing cloned geometries stays intact.
+  let entry = templateCache.get(key);
+  if (!entry) {
+    // Evict least-recently-used entries beyond the cap and safely dispose GPU resources
+    // immediately if unused (or defer disposal until active rigs release their ref).
     while (templateCache.size >= MAX_TEMPLATE_CACHE_ENTRIES) {
       const oldestKey = templateCache.keys().next().value;
       if (oldestKey === undefined) break;
+      const oldest = templateCache.get(oldestKey);
       templateCache.delete(oldestKey);
+      if (oldest) {
+        oldest.evicted = true;
+        if (oldest.refCount <= 0) {
+          flushTemplateDisposal(oldest);
+        } else {
+          pendingTemplateDisposals.add(oldest);
+        }
+      }
     }
-    p = fetchRawCarObject(spec, spec.defaultColor || '#e11d2a', onProgress).catch((err) => {
-      templateCache.delete(key);
-      throw err;
-    });
-    templateCache.set(key, p);
+    const created: CachedCarTemplate = {
+      promise: Promise.resolve(new THREE.Group()),
+      object: null,
+      refCount: 0,
+      evicted: false,
+    };
+    created.promise = fetchRawCarObject(spec, spec.defaultColor || '#e11d2a', onProgress)
+      .then((obj) => {
+        created.object = obj;
+        return obj;
+      })
+      .catch((err) => {
+        templateCache.delete(key);
+        pendingTemplateDisposals.delete(created);
+        throw err;
+      });
+    entry = created;
+    templateCache.set(key, entry);
   } else {
     // Refresh LRU position on cache hit
     templateCache.delete(key);
-    templateCache.set(key, p);
+    templateCache.set(key, entry);
     onProgress?.(90);
   }
-  return p;
+  return entry.promise;
 }
 
 export function disposeCarTemplateCache(): void {
-  for (const promise of templateCache.values()) {
-    promise
-      .then((obj) => {
-        obj.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            const m = child as THREE.Mesh;
-            m.geometry?.dispose();
-            if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
-            else m.material?.dispose();
-          }
-        });
-      })
-      .catch(() => {});
+  for (const entry of templateCache.values()) {
+    entry.evicted = true;
+    entry.refCount = 0;
+    flushTemplateDisposal(entry);
   }
   templateCache.clear();
+  for (const entry of pendingTemplateDisposals) {
+    entry.refCount = 0;
+    flushTemplateDisposal(entry);
+  }
+  pendingTemplateDisposals.clear();
+}
+
+function retainTemplateEntryByObject(obj: THREE.Object3D): CachedCarTemplate | null {
+  for (const entry of templateCache.values()) {
+    if (entry.object === obj) {
+      entry.refCount++;
+      return entry;
+    }
+  }
+  return null;
+}
+
+function releaseTemplateEntry(entry: CachedCarTemplate | null): void {
+  if (!entry) return;
+  entry.refCount = Math.max(0, entry.refCount - 1);
+  if (entry.evicted && entry.refCount === 0) {
+    flushTemplateDisposal(entry);
+  }
 }
 
 function buildRigFromObject(
@@ -800,7 +920,8 @@ function buildRigFromObject(
   isSoftwareGl: boolean,
   isSharedTemplate: boolean,
   isPlayer: boolean,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  onReleaseShared?: () => void
 ): CarRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -1302,15 +1423,9 @@ function buildRigFromObject(
       fallbackPaint.dispose();
       if (isSharedTemplate) {
         for (const cm of clonedMaterials) cm.dispose();
+        onReleaseShared?.();
       } else {
-        loadedObj.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            const m = child as THREE.Mesh;
-            m.geometry?.dispose();
-            if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
-            else m.material?.dispose();
-          }
-        });
+        disposeObjectGpuResources(loadedObj);
       }
     },
   };
@@ -1324,8 +1439,19 @@ export function instantiateCarRigFromTemplate(
   isSoftwareGl: boolean,
   isPlayer = false
 ): CarRig {
+  const entry = retainTemplateEntryByObject(templateObj);
   const cloned = templateObj.clone(true);
-  return buildRigFromObject(spec, cloned, colorHex, contactShadowTex, isSoftwareGl, true, isPlayer);
+  return buildRigFromObject(
+    spec,
+    cloned,
+    colorHex,
+    contactShadowTex,
+    isSoftwareGl,
+    true,
+    isPlayer,
+    undefined,
+    entry ? () => releaseTemplateEntry(entry) : undefined
+  );
 }
 
 export async function loadCustomCarRig(

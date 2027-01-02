@@ -287,10 +287,40 @@ input[type='range'].apex-slider::-moz-range-thumb {
   will-change: transform;
 }
 
+@keyframes dravyronLogoGlow {
+  0%, 100% {
+    opacity: 0.94;
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 12px rgba(250, 204, 21, 0.32));
+  }
+}
+
+@keyframes dravyronSilhouetteShimmer {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+  }
+}
+
+.animate-logo-glow {
+  animation: dravyronLogoGlow 2.4s ease-in-out infinite;
+}
+
+.animate-silhouette-shimmer {
+  animation: dravyronSilhouetteShimmer 1.4s ease-in-out infinite;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-wheel-spin,
   .animate-streak-sweep,
   .animate-indeterminate-bar,
+  .animate-logo-glow,
+  .animate-silhouette-shimmer,
   .animate-screen-enter,
   .animate-card-enter {
     animation: none !important;

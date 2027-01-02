@@ -7,6 +7,7 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { MeshoptDecoder } from 'meshoptimizer';
+import { getCachedAssetBlobUrl } from './globalAssetCache';
 import {
   disposeBvhTrees,
   disposeStatsOverlay,
@@ -25,6 +26,7 @@ import {
 import {
   CarRig,
   disposeCarTemplateCache,
+  getCarTemplateCacheStats,
   instantiateCarRigFromTemplate,
   loadCustomCarRig,
   preloadCarTemplate,
@@ -74,7 +76,20 @@ import {
   ProceduralTerrainBuild,
   TreePlacement,
 } from './worldEnvironment';
-import { buildWorldPropsGroup, PropAnchorMap } from './worldProps';
+import {
+  buildWorldPropsGroup,
+  disposeWorldPropsTemplateCache,
+  getWorldPropsCacheSize,
+  PropAnchorMap,
+} from './worldProps';
+import { performanceMonitor } from './performanceMonitor';
+import {
+  buildCollisionDebugGroup,
+  type CollisionStats,
+  type PropTemplateColliderSpec,
+  SpatialCollisionGrid,
+  type WorldCollider,
+} from './collisionSystem';
 import { environmentRealismManager } from './environmentRealismManager';
 import {
   AnimationManager,
@@ -106,8 +121,10 @@ import {
   RemoteRacerState,
   ServerPropItem,
   TrackDefinition,
+  TrafficConfig,
   WeatherSettings,
   WheelMapping,
+  WorldPlacement,
 } from './types';
 import { UpgradeProgressionPolicy } from './upgradeProgression';
 
@@ -310,8 +327,16 @@ export class RacingSceneEngine {
   private activeRainCount = 1200;
   private activeSnowCount = 900;
   private publishedProps: ServerPropItem[] = [];
+  private worldPlacements: WorldPlacement[] = [];
+  private trafficConfig: TrafficConfig | null = null;
   private worldPropsGroup: THREE.Group | null = null;
   private worldPropsDispose: (() => void) | null = null;
+  private worldPropColliders: WorldCollider[] = [];
+  private propTemplateSpecs: PropTemplateColliderSpec[] = [];
+  private readonly unifiedCollisionGrid = new SpatialCollisionGrid(32);
+  private collisionDebugGroup: THREE.Group | null = null;
+  private collisionDebugDispose: (() => void) | null = null;
+  private collisionDebugVisible = false;
   private propAnchors: PropAnchorMap = { tree: [], house: [], shop: [], banner: [] };
   private propBuildToken = 0;
   private prevRearL = new THREE.Vector3();
@@ -451,6 +476,13 @@ export class RacingSceneEngine {
   private lastOccludedRenderMs = 0;
   private lastPmremRebuildMs = 0;
   private pmremDebounceTimer: number | null = null;
+  private pageHidden = false;
+  private shadowDirty = true;
+  private wetReflectorFrameCounter = 0;
+  private perfStatsAccumSec = 0;
+  private baseDprCap = 1.75;
+  private isMobileDevice =
+    typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 
   constructor(
     container: HTMLElement,
@@ -631,6 +663,7 @@ export class RacingSceneEngine {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
     this.lastTime = performance.now();
     this.loop();
@@ -638,6 +671,7 @@ export class RacingSceneEngine {
 
   private handleContextLost = (e: Event) => {
     e.preventDefault();
+    performanceMonitor.recordRenderError('WebGL context lost');
   };
 
   private handleCanvasPrevent = (e: Event) => {
@@ -647,6 +681,27 @@ export class RacingSceneEngine {
   private handleWindowBlur = () => {
     this.keys.clear();
     this.touchControls = {};
+  };
+
+  private handleVisibilityChange = () => {
+    const hidden = document.visibilityState === 'hidden';
+    this.pageHidden = hidden;
+    if (hidden) {
+      this.keys.clear();
+      this.touchControls = {};
+      if (this.frameId) {
+        cancelAnimationFrame(this.frameId);
+        window.clearTimeout(this.frameId);
+        this.frameId = 0;
+      }
+    } else if (!this.disposed) {
+      this.lastTime = performance.now();
+      this.pauseRenderDirty = true;
+      this.shadowDirty = true;
+      if (!this.frameId) {
+        this.frameId = requestAnimationFrame(this.loop);
+      }
+    }
   };
 
   private handleResize = () => {
@@ -689,7 +744,10 @@ export class RacingSceneEngine {
     this.uiScreenMode = mode;
     this.lastTime = performance.now();
     this.pauseRenderDirty = true;
+    this.shadowDirty = true;
     this.lastOccludedRenderMs = 0;
+    this.renderer.shadowMap.autoUpdate =
+      mode === 'racing' && !this.isSoftwareGl && this.graphics.shadows;
     if (mode !== 'racing') {
       this.touchControls = {};
       this.keys.clear();
@@ -826,7 +884,7 @@ export class RacingSceneEngine {
 
     this.playerPhysics.setSteeringSensitivity(next.steeringSensitivity ?? 1.0);
 
-    const isMobileUa = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    const isMobileUa = this.isMobileDevice;
     const dprCap =
       next.quality === 'low'
         ? 1.0
@@ -835,8 +893,19 @@ export class RacingSceneEngine {
           : next.quality === 'high'
             ? (isMobileUa ? 1.5 : 1.75)
             : 2.0;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, dprCap));
+    this.baseDprCap = dprCap;
+    if (!merged.autoOptimize) {
+      performanceMonitor.resetAdaptiveScale();
+    }
+    const scaledDpr = Math.max(
+      0.75,
+      Math.min(window.devicePixelRatio || 1, dprCap) * performanceMonitor.getAdaptiveScale()
+    );
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : scaledDpr);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && next.shadows;
+    this.renderer.shadowMap.autoUpdate =
+      this.isRacing && !this.isSoftwareGl && next.shadows;
+    this.shadowDirty = true;
     this.sunLight.castShadow = !this.isSoftwareGl && next.shadows;
     if (next.shadows && !this.isSoftwareGl) {
       const sq = next.shadowQuality ?? next.quality;
@@ -853,6 +922,9 @@ export class RacingSceneEngine {
         this.sunLight.shadow.map?.dispose();
         this.sunLight.shadow.map = null;
       }
+    }
+    if (merged.showPerfOverlay !== undefined) {
+      setStatsOverlayEnabled(Boolean(merged.showPerfOverlay), this.container);
     }
 
     // Distance LOD / far clip plane scales smoothly by quality tier & user View Distance control
@@ -929,7 +1001,8 @@ export class RacingSceneEngine {
         this.importedTemplates,
         shadowTex,
         this.isSoftwareGl,
-        next.quality
+        next.quality,
+        this.trafficConfig
       );
     }
   }
@@ -975,8 +1048,33 @@ export class RacingSceneEngine {
         this.importedTemplates,
         shadowTex,
         this.isSoftwareGl,
-        this.graphics.quality
+        this.graphics.quality,
+        this.trafficConfig
       );
+    }
+  }
+
+  public setTrafficConfig(cfg: TrafficConfig | null): void {
+    this.trafficConfig = cfg;
+    if (this.openWorld && this.inOpenWorld) {
+      const shadowTex = this.textures?.contactShadow || this.getFallbackShadow();
+      this.traffic.populate(
+        this.openWorld.trafficRoutes,
+        this.openWorld.trafficLights,
+        this.allowTraffic ? (cfg?.density ?? this.graphics.trafficDensity) : 'off',
+        this.importedTemplates,
+        shadowTex,
+        this.isSoftwareGl,
+        this.graphics.quality,
+        this.trafficConfig
+      );
+    }
+  }
+
+  public setWorldPlacements(placements: WorldPlacement[]): void {
+    this.worldPlacements = Array.isArray(placements) ? placements : [];
+    if (this.inOpenWorld) {
+      this.rebuildWorldProps();
     }
   }
 
@@ -985,14 +1083,64 @@ export class RacingSceneEngine {
     this.rebuildWorldProps();
   }
 
+  private rebuildUnifiedCollisionGrid(): void {
+    const merged: WorldCollider[] = [];
+    if (this.inOpenWorld && this.openWorld) {
+      merged.push(...this.openWorld.worldColliders);
+      merged.push(...this.worldPropColliders);
+    } else if (this.worldPropColliders.length > 0) {
+      merged.push(...this.worldPropColliders);
+    }
+    this.unifiedCollisionGrid.rebuild(merged);
+    if (this.collisionDebugVisible) {
+      this.refreshCollisionDebugMesh();
+    }
+  }
+
+  private refreshCollisionDebugMesh(): void {
+    if (this.collisionDebugGroup) {
+      this.scene.remove(this.collisionDebugGroup);
+      this.collisionDebugDispose?.();
+      this.collisionDebugGroup = null;
+      this.collisionDebugDispose = null;
+    }
+    if (!this.collisionDebugVisible || this.unifiedCollisionGrid.count === 0) return;
+    const built = buildCollisionDebugGroup(this.unifiedCollisionGrid.all, 650);
+    this.collisionDebugGroup = built.group;
+    this.collisionDebugDispose = built.dispose;
+    this.scene.add(built.group);
+  }
+
+  public getCollisionStats(): CollisionStats {
+    return this.unifiedCollisionGrid.getStats();
+  }
+
+  public getPropTemplateCollisionSpecs(): PropTemplateColliderSpec[] {
+    return [...this.propTemplateSpecs];
+  }
+
+  public setCollisionDebugVisible(visible: boolean): void {
+    this.collisionDebugVisible = visible;
+    this.refreshCollisionDebugMesh();
+  }
+
+  public rebuildCollisions(): CollisionStats {
+    this.rebuildWorldProps();
+    this.rebuildUnifiedCollisionGrid();
+    return this.unifiedCollisionGrid.getStats();
+  }
+
   private clearWorldProps(): void {
     this.propBuildToken++;
+    this.worldPropColliders = [];
+    this.propTemplateSpecs = [];
     if (this.worldPropsGroup) {
       this.scene.remove(this.worldPropsGroup);
       this.worldPropsDispose?.();
       this.worldPropsGroup = null;
       this.worldPropsDispose = null;
     }
+    this.rebuildUnifiedCollisionGrid();
   }
 
   private rebuildWorldProps(): void {
@@ -1000,7 +1148,23 @@ export class RacingSceneEngine {
     const published = this.publishedProps.filter((p) => p.published);
     if (published.length === 0) return;
     const token = this.propBuildToken;
-    const anchors = this.propAnchors;
+    const baseAnchors = this.propAnchors;
+    // Merge Admin-published 3D World Editor placements seamlessly into sector LOD anchors
+    let anchors: PropAnchorMap = baseAnchors;
+    if (this.inOpenWorld && this.worldPlacements.length > 0) {
+      const tree = [...baseAnchors.tree];
+      const house = [...baseAnchors.house];
+      const shop = [...baseAnchors.shop];
+      const banner = [...baseAnchors.banner];
+      for (const wp of this.worldPlacements) {
+        const entry = { x: wp.x, y: wp.y, z: wp.z, yaw: wp.rotationY, scaleMul: wp.scale };
+        if (wp.assetKind === 'tree' || wp.assetKind === 'nature' || wp.assetKind === 'rock') tree.push(entry);
+        else if (wp.assetKind === 'house' || wp.assetKind === 'building' || wp.assetKind === 'mountain') house.push(entry);
+        else if (wp.assetKind === 'shop' || wp.assetKind === 'environment' || wp.assetKind === 'bridge' || wp.assetKind === 'tunnel') shop.push(entry);
+        else banner.push(entry);
+      }
+      anchors = { tree, house, shop, banner };
+    }
     const envDet = this.graphics.environmentDetail ?? 'high';
     const detailMul = envDet === 'low' ? 0.72 : envDet === 'medium' ? 0.9 : 1.08;
     const viewMul = Math.max(0.7, Math.min(1.4, this.graphics.viewDistance ?? 1.15));
@@ -1015,19 +1179,40 @@ export class RacingSceneEngine {
         detailMul *
         viewMul
     );
+    const propLoadStart = performance.now();
     void buildWorldPropsGroup(published, anchors, !this.isSoftwareGl && this.graphics.shadows, {
       maxDrawDistance,
       priorityOrigin: { x: this.playerPhysics.x, z: this.playerPhysics.z },
       isCancelled: () => this.disposed || token !== this.propBuildToken,
-    }).then((res) => {
-      if (this.disposed || token !== this.propBuildToken) {
-        res.dispose();
-        return;
-      }
-      this.worldPropsGroup = res.group;
-      this.worldPropsDispose = res.dispose;
-      this.scene.add(res.group);
-    });
+    })
+      .then((res) => {
+        if (this.disposed || token !== this.propBuildToken) {
+          res.dispose();
+          return;
+        }
+        this.worldPropsGroup = res.group;
+        this.worldPropsDispose = res.dispose;
+        this.worldPropColliders = res.colliders;
+        this.propTemplateSpecs = res.templateSpecs;
+        this.scene.add(res.group);
+        this.rebuildUnifiedCollisionGrid();
+        this.shadowDirty = true;
+        performanceMonitor.recordAssetLoad(
+          `World props (${published.length})`,
+          performance.now() - propLoadStart,
+          true
+        );
+      })
+      .catch((err) => {
+        performanceMonitor.recordAssetLoad(
+          `World props (${published.length})`,
+          performance.now() - propLoadStart,
+          false
+        );
+        performanceMonitor.recordRenderError(
+          err instanceof Error ? err.message : 'World props load failed'
+        );
+      });
   }
 
   public setAudioSettings(next: AudioSettings): void {
@@ -1113,15 +1298,17 @@ export class RacingSceneEngine {
     const world = buildOpenWorld(this.isSoftwareGl, this.textures);
     this.openWorld = world;
     this.trackGroup.add(world.group);
+    this.rebuildUnifiedCollisionGrid();
     const shadowTex = this.textures?.contactShadow || this.getFallbackShadow();
     this.traffic.populate(
       world.trafficRoutes,
       world.trafficLights,
-      this.allowTraffic ? this.graphics.trafficDensity : 'off',
+      this.allowTraffic ? (this.trafficConfig?.density ?? this.graphics.trafficDensity) : 'off',
       this.importedTemplates,
       shadowTex,
       this.isSoftwareGl,
-      this.graphics.quality
+      this.graphics.quality,
+      this.trafficConfig
     );
     this.trackGroup.add(this.traffic.group);
 
@@ -1215,6 +1402,7 @@ export class RacingSceneEngine {
     const world = buildOpenWorld(this.isSoftwareGl, this.textures);
     this.openWorld = world;
     this.trackGroup.add(world.group);
+    this.rebuildUnifiedCollisionGrid();
 
     onStage?.('environment', 0.45, 'Populating city traffic & scenic environment...', 3, 5);
     await this.yieldUiFrame(signal);
@@ -1227,11 +1415,12 @@ export class RacingSceneEngine {
     this.traffic.populate(
       world.trafficRoutes,
       world.trafficLights,
-      this.allowTraffic ? this.graphics.trafficDensity : 'off',
+      this.allowTraffic ? (this.trafficConfig?.density ?? this.graphics.trafficDensity) : 'off',
       this.importedTemplates,
       shadowTex,
       this.isSoftwareGl,
-      this.graphics.quality
+      this.graphics.quality,
+      this.trafficConfig
     );
     this.trackGroup.add(this.traffic.group);
 
@@ -1359,6 +1548,8 @@ export class RacingSceneEngine {
       nextRig.root.scale.setScalar(1);
     }
     this.scene.add(nextRig.root);
+    this.shadowDirty = true;
+    this.pauseRenderDirty = true;
     this.callbacks.onCarMetaChange?.(nextRig.availableNodeNames, nextRig.wheelMapping);
     this.applyWeatherVisuals();
     this.warmUpShaders();
@@ -1425,11 +1616,12 @@ export class RacingSceneEngine {
       this.traffic.populate(
         this.openWorld.trafficRoutes,
         this.openWorld.trafficLights,
-        this.allowTraffic ? this.graphics.trafficDensity : 'off',
+        this.allowTraffic ? (this.trafficConfig?.density ?? this.graphics.trafficDensity) : 'off',
         this.importedTemplates,
         shadowTex,
         this.isSoftwareGl,
-        this.graphics.quality
+        this.graphics.quality,
+        this.trafficConfig
       );
     }
     if (this.isRacing && !this.isMultiplayer && !this.inOpenWorld && !this.customModelGroup) {
@@ -1468,6 +1660,8 @@ export class RacingSceneEngine {
   }
 
   public getDiagnostics(): LiveEngineDiagnostics {
+    const snap = performanceMonitor.getSnapshot();
+    const carCache = getCarTemplateCacheStats();
     return {
       capabilities: probeGraphicsCapabilities(),
       vitals: getWebVitalsReport(),
@@ -1476,8 +1670,22 @@ export class RacingSceneEngine {
       triangles: this.renderer.info.render.triangles,
       geometries: this.renderer.info.memory.geometries,
       textures: this.renderer.info.memory.textures,
-      fps: this.currentFps,
-      frameMs: Math.round(this.smoothedDt * 1000 * 10) / 10,
+      programs: this.renderer.info.programs?.length ?? snap.programs,
+      visibleObjects: snap.visibleObjects,
+      activePhysicsBodies: snap.activePhysicsBodies,
+      fps: snap.sampleCount >= 4 ? snap.fps : this.currentFps,
+      frameMs: snap.sampleCount >= 4 ? snap.avgFrameMs : Math.round(this.smoothedDt * 1000 * 10) / 10,
+      p95FrameMs: snap.p95FrameMs,
+      minFrameMs: snap.minFrameMs,
+      maxFrameMs: snap.maxFrameMs,
+      jsHeapUsedMb: snap.jsHeapUsedMb,
+      jsHeapLimitMb: snap.jsHeapLimitMb,
+      adaptiveDprScale: snap.adaptiveDprScale,
+      carTemplatesCached: carCache.cached,
+      propTemplatesCached: getWorldPropsCacheSize(),
+      pendingCacheDisposals: carCache.pendingDisposals,
+      bottlenecks: snap.bottlenecks,
+      renderErrorCount: snap.renderErrors.length,
       statsOverlayActive: isStatsOverlayEnabled(),
     };
   }
@@ -1805,6 +2013,7 @@ export class RacingSceneEngine {
     }
     this.traffic.clear();
     this.inOpenWorld = false;
+    this.unifiedCollisionGrid.clear();
     while (this.trackGroup.children.length > 0) {
       const child = this.trackGroup.children[0];
       this.trackGroup.remove(child);
@@ -3097,7 +3306,8 @@ export class RacingSceneEngine {
     };
 
     try {
-      const url = track.modelUrl!;
+      const rawUrl = track.modelUrl!;
+      const url = (await getCachedAssetBlobUrl(rawUrl)) || rawUrl;
       if (track.modelFormat === 'glb' || track.modelFormat === 'gltf') {
         const loader = new GLTFLoader();
         loader.setMeshoptDecoder(MeshoptDecoder);
@@ -3814,14 +4024,21 @@ export class RacingSceneEngine {
   }
 
   private loop = () => {
-    if (this.disposed) return;
+    if (this.disposed || this.pageHidden) {
+      this.frameId = 0;
+      return;
+    }
     const now = performance.now();
 
     // When full-screen menus/modals/startup occlude the 3D viewport, pace rendering lightly so UI clicks respond at 60-120fps
     if (!this.isRacing && this.uiScreenMode === 'menu_occluded') {
-      if (this.pauseRenderDirty || now - this.lastOccludedRenderMs >= 180) {
+      if (this.pauseRenderDirty || now - this.lastOccludedRenderMs >= 260) {
         this.pauseRenderDirty = false;
         this.lastOccludedRenderMs = now;
+        if (this.shadowDirty && this.renderer.shadowMap.enabled && !this.isSoftwareGl) {
+          this.renderer.shadowMap.needsUpdate = true;
+          this.shadowDirty = false;
+        }
         this.postFx.render(this.scene, this.camera);
       }
       if (this.isSoftwareGl) this.afterDraw(this.loop);
@@ -3836,10 +4053,34 @@ export class RacingSceneEngine {
     }
     this.lastFrameRenderMs = now;
 
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    const rawFrameMs = Math.max(0.5, now - this.lastTime);
+    const dt = Math.min(0.05, Math.max(0.001, rawFrameMs / 1000));
     this.lastTime = now;
     this.elapsed += dt;
     this.smoothedDt += (dt - this.smoothedDt) * 0.28;
+    performanceMonitor.recordFrameMs(rawFrameMs);
+
+    // Optional adaptive resolution scaling (only adjusts when autoOptimize is ON and FPS falls below target)
+    if (this.isRacing && !this.paused && this.graphics.autoOptimize && !this.isSoftwareGl) {
+      const dprDecision = performanceMonitor.evaluateAdaptiveDpr(dt, {
+        enabled: true,
+        targetFps: this.graphics.fpsTarget || 60,
+        minScale: this.isMobileDevice ? 0.72 : 0.78,
+        maxScale: 1.0,
+        isSoftwareGl: this.isSoftwareGl,
+      });
+      if (dprDecision.changed) {
+        const nextDpr = Math.max(
+          0.75,
+          Math.min(window.devicePixelRatio || 1, this.baseDprCap) * dprDecision.scale
+        );
+        this.renderer.setPixelRatio(nextDpr);
+        const w = this.container.clientWidth || window.innerWidth;
+        const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+        this.renderer.setSize(w, h, false);
+        this.postFx.resize(w, h);
+      }
+    }
 
     // Live FPS counter
     this.fpsSamples++;
@@ -3971,7 +4212,21 @@ export class RacingSceneEngine {
         volWorld,
         envPack
       );
-      this.traffic.update(dt, Math.max(isDark, this.weather.fog * 0.4));
+      const trafficDrawDist =
+        this.graphics.quality === 'low'
+          ? 240
+          : this.graphics.quality === 'medium'
+            ? 380
+            : this.graphics.quality === 'high'
+              ? 540
+              : 760;
+      this.traffic.update(
+        dt,
+        Math.max(isDark, this.weather.fog * 0.4),
+        this.renderPlayerX,
+        this.renderPlayerZ,
+        trafficDrawDist
+      );
     } else {
       if (this.trackLampBeams) {
         this.trackLampBeams.update(
@@ -4041,9 +4296,16 @@ export class RacingSceneEngine {
 
         if (p.shiftTriggered) this.audio.playShift();
 
-        // Solid Open World building/tree/wall/barrier collisions + AI Traffic collisions
+        // Solid Open World building/house/tree-trunk/pole/rock/barrier + imported GLB collisions
         if (this.inOpenWorld && this.openWorld) {
-          const hitWorld = p.resolveAabbColliders(this.openWorld.colliders, 1.65);
+          const hitWorld = p.resolveWorldColliders(
+            this.unifiedCollisionGrid,
+            this.prevPlayerX,
+            this.prevPlayerZ,
+            1.65,
+            1320,
+            (ev) => this.openWorld?.triggerFlexibleHit(ev)
+          );
           if (hitWorld > 3.5) {
             this.collisionCount++;
             this.audio.playCollision(hitWorld / 20);
@@ -4871,10 +5133,43 @@ export class RacingSceneEngine {
       enabled: volWorld && !this.isSoftwareGl,
     });
 
+    // Smart shadow map updates: live every frame while racing; dirty-gated in showroom/garage
+    const shouldAutoShadow = this.isRacing && !this.isSoftwareGl && this.graphics.shadows;
+    if (this.renderer.shadowMap.autoUpdate !== shouldAutoShadow) {
+      this.renderer.shadowMap.autoUpdate = shouldAutoShadow;
+    }
+    if (!shouldAutoShadow && this.shadowDirty && this.renderer.shadowMap.enabled && !this.isSoftwareGl) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.shadowDirty = false;
+    }
+
     this.updateWetRoadReflection();
     statsBegin();
     this.postFx.render(this.scene, this.camera);
     statsEnd();
+
+    // Sample genuine renderer/memory/cache metrics at 4Hz (zero overhead in hot path)
+    this.perfStatsAccumSec += dt;
+    if (this.perfStatsAccumSec >= 0.25) {
+      this.perfStatsAccumSec = 0;
+      const carCache = getCarTemplateCacheStats();
+      performanceMonitor.recordRenderInfo({
+        calls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+        programs: this.renderer.info.programs?.length ?? 0,
+        visibleObjects: this.scene.children.length,
+        activePhysicsBodies:
+          1 +
+          this.aiRigs.length +
+          (this.inOpenWorld ? this.traffic.agents.length : 0) +
+          this.remoteRigs.size,
+        carTemplatesCached: carCache.cached,
+        propTemplatesCached: getWorldPropsCacheSize(),
+        pendingCacheDisposals: carCache.pendingDisposals,
+      });
+    }
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.loop);
@@ -4914,22 +5209,36 @@ export class RacingSceneEngine {
     if (!uniforms) return;
 
     const wetness = Math.min(1, this.weather.rain * 1.15);
-    const enabled =
+    const reflQuality = this.graphics.reflectionQuality ?? 'high';
+    const allowPlanar =
       !this.showcaseCloseUp &&
       !this.isSoftwareGl &&
       this.graphics.reflections &&
       this.graphics.quality !== 'low' &&
+      reflQuality !== 'low' &&
+      (!this.isMobileDevice || this.graphics.quality === 'ultra') &&
       wetness > 0.06;
 
-    if (!enabled) {
+    if (!allowPlanar) {
       uniforms.uPlanarStrength.value = 0;
       uniforms.uReflectMap.value = getWetRoadFallbackTexture();
       return;
     }
 
     const res =
-      this.graphics.quality === 'ultra' ? 768 : this.graphics.quality === 'high' ? 512 : 256;
+      this.graphics.quality === 'ultra' && !this.isMobileDevice
+        ? 768
+        : reflQuality === 'high' && this.graphics.quality === 'high'
+          ? 512
+          : 256;
     const refl = this.ensureWetReflector(res);
+
+    // Throttle secondary scene reflection render pass on high/medium tiers to eliminate rain frame drops
+    const stride = this.graphics.quality === 'ultra' ? 1 : this.graphics.quality === 'high' ? 2 : 3;
+    this.wetReflectorFrameCounter = (this.wetReflectorFrameCounter + 1) % stride;
+    if (this.wetReflectorFrameCounter !== 0 && uniforms.uReflectMap.value === refl.getRenderTarget().texture) {
+      return;
+    }
 
     // Prevent WebGL2 framebuffer feedback loop while rendering the mirrored reflection target
     uniforms.uPlanarStrength.value = 0;
@@ -5410,28 +5719,18 @@ export class RacingSceneEngine {
       let desiredCamY = camBaseY + this.camHeight + shake * 0.35;
       let desiredCamZ = rzPos - cfz * this.camDist + crz * (shake * 0.45);
 
-      // Anti-clipping 1: Open World buildings/walls AABB segment check
+      // Anti-clipping 1: Spatial grid query over solid camera-blocking obstacles
       let clipScaleTarget = 1;
-      if (this.inOpenWorld && this.openWorld && this.openWorld.colliders.length > 0) {
+      if (this.inOpenWorld && this.unifiedCollisionGrid.count > 0) {
         const segDx = desiredCamX - rxPos;
         const segDz = desiredCamZ - rzPos;
-        const cols = this.openWorld.colliders;
-        let minHitT = 1;
-        for (let i = 0; i < cols.length; i++) {
-          const c = cols[i];
-          if (c.kind === 'tree') continue;
-          const t = intersectCameraRayAabb(
-            rxPos,
-            rzPos,
-            segDx,
-            segDz,
-            c.minX - 0.65,
-            c.maxX + 0.65,
-            c.minZ - 0.65,
-            c.maxZ + 0.65
-          );
-          if (t < minHitT) minHitT = t;
-        }
+        const minHitT = this.unifiedCollisionGrid.queryCameraRayClosestT(
+          rxPos,
+          rzPos,
+          segDx,
+          segDz,
+          0.65
+        );
         if (minHitT < 1) {
           clipScaleTarget = Math.max(0.32, minHitT - 0.06);
         }
@@ -5630,6 +5929,7 @@ export class RacingSceneEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('pointerdown', this.handleCanvasPrevent);
     this.renderer.domElement.removeEventListener('touchstart', this.handleCanvasPrevent);
@@ -5651,6 +5951,7 @@ export class RacingSceneEngine {
     this.traffic.dispose();
     this.importedTemplates = [];
     disposeCarTemplateCache();
+    disposeWorldPropsTemplateCache();
     this.playerRig?.dispose();
     if (this.showroomStage) {
       this.scene.remove(this.showroomStage);
@@ -5681,6 +5982,12 @@ export class RacingSceneEngine {
     this.trackRiver?.dispose();
     this.trackMountains?.dispose();
     this.clearWorldProps();
+    if (this.collisionDebugGroup) {
+      this.scene.remove(this.collisionDebugGroup);
+      this.collisionDebugDispose?.();
+      this.collisionDebugGroup = null;
+      this.collisionDebugDispose = null;
+    }
     this.postFx.dispose();
     if (this.wetReflector) {
       this.wetReflector.geometry.dispose();

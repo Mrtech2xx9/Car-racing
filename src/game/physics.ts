@@ -19,6 +19,11 @@ import {
   UpgradeProgressionPolicy,
   computePhysicsUpgradeEffects,
 } from './upgradeProgression';
+import {
+  FlexibleImpactEvent,
+  SpatialCollisionGrid,
+  WorldCollider,
+} from './collisionSystem';
 
 // Realistic GT3 / Super-Coupe specifications
 const MASS_KG = 1320;
@@ -416,6 +421,206 @@ export class VehiclePhysics {
         this.applyDamage(impact);
       }
     }
+    return maxImpact;
+  }
+
+  private readonly _broadphaseScratch: WorldCollider[] = [];
+
+  /**
+   * Realistic open-world collision resolver using spatial-grid broad-phase,
+   * swept sub-stepping (prevents high-speed tunneling), shape-accurate narrow-phase
+   * (box / trunk cylinder / sphere), flexible vegetation drag/bend events, and
+   * multi-iteration depenetration (prevents getting stuck inside geometry).
+   */
+  public resolveWorldColliders(
+    grid: SpatialCollisionGrid,
+    prevX: number,
+    prevZ: number,
+    carRadius = 1.65,
+    carMassKg = MASS_KG,
+    onFlexibleImpact?: (ev: FlexibleImpactEvent) => void
+  ): number {
+    if (grid.count === 0) return 0;
+
+    const targetX = this.x;
+    const targetZ = this.z;
+    const moveDx = targetX - prevX;
+    const moveDz = targetZ - prevZ;
+    const moveDist = Math.hypot(moveDx, moveDz);
+
+    // Swept sub-stepping prevents tunneling through thin poles, trunks, and walls at 350+ km/h
+    const maxStep = Math.max(0.35, carRadius * 0.42);
+    const steps = moveDist > maxStep ? Math.min(8, Math.ceil(moveDist / maxStep)) : 1;
+    const stepDx = moveDx / steps;
+    const stepDz = moveDz / steps;
+
+    // Query spatial grid once covering the full swept segment envelope
+    const pad = carRadius + 2.5;
+    const minX = Math.min(prevX, targetX) - pad;
+    const maxX = Math.max(prevX, targetX) + pad;
+    const minZ = Math.min(prevZ, targetZ) - pad;
+    const maxZ = Math.max(prevZ, targetZ) + pad;
+    const candidates = this._broadphaseScratch;
+    const count = grid.queryAabb(minX, maxX, minZ, maxZ, candidates);
+    if (count === 0) return 0;
+
+    const massFactor = Math.max(0.75, Math.min(1.35, MASS_KG / Math.max(600, carMassKg)));
+    let maxImpact = 0;
+    let curX = prevX;
+    let curZ = prevZ;
+    let blockedAtStep = false;
+
+    for (let s = 0; s < steps; s++) {
+      curX += stepDx;
+      curZ += stepDz;
+
+      // Multi-iteration depenetration handles corners & overlapping buildings without wedging
+      for (let iter = 0; iter < 3; iter++) {
+        let anySolidHit = false;
+        for (let i = 0; i < count; i++) {
+          const c = candidates[i];
+          if (c.collisionType === 'none') continue;
+          // Respect vertical clearance (e.g. bridges/overpasses/overhead canopies)
+          if (this.y + 1.8 < c.minY || this.y > c.maxY) continue;
+
+          if (c.collisionType === 'flexible') {
+            if (iter === 0 && s === steps - 1) {
+              const fdx = curX - c.cx;
+              const fdz = curZ - c.cz;
+              const fMin = carRadius + c.radius;
+              if (fdx * fdx + fdz * fdz < fMin * fMin) {
+                const spd = Math.hypot(this.vx, this.vz);
+                if (spd > 0.6) {
+                  this.vx *= c.dragFactor;
+                  this.vz *= c.dragFactor;
+                  onFlexibleImpact?.({
+                    collider: c,
+                    impactX: curX,
+                    impactZ: curZ,
+                    velX: this.vx,
+                    velZ: this.vz,
+                    speed: spd,
+                  });
+                }
+              }
+            }
+            continue;
+          }
+
+          // Narrow-phase for solid & tree-trunk colliders
+          let nx = 0;
+          let nz = 0;
+          let pen = 0;
+          let contactX = c.cx;
+          let contactZ = c.cz;
+
+          if (c.shape === 'cylinder' || c.shape === 'sphere') {
+            const dx = curX - c.cx;
+            const dz = curZ - c.cz;
+            const minDist = carRadius + c.radius;
+            const distSq = dx * dx + dz * dz;
+            if (distSq >= minDist * minDist) continue;
+            if (distSq > 0.0001) {
+              const dist = Math.sqrt(distSq);
+              nx = dx / dist;
+              nz = dz / dist;
+              pen = minDist - dist;
+            } else {
+              // Exact center overlap fallback: eject along opposite velocity vector
+              const vLen = Math.hypot(this.vx, this.vz);
+              if (vLen > 0.1) {
+                nx = -this.vx / vLen;
+                nz = -this.vz / vLen;
+              } else {
+                nx = 1;
+                nz = 0;
+              }
+              pen = minDist;
+            }
+            contactX = c.cx + nx * c.radius;
+            contactZ = c.cz + nz * c.radius;
+          } else {
+            const closestX = Math.max(c.minX, Math.min(curX, c.maxX));
+            const closestZ = Math.max(c.minZ, Math.min(curZ, c.maxZ));
+            const dx = curX - closestX;
+            const dz = curZ - closestZ;
+            const distSq = dx * dx + dz * dz;
+            if (distSq >= carRadius * carRadius) continue;
+
+            if (distSq > 0.0001) {
+              const dist = Math.sqrt(distSq);
+              nx = dx / dist;
+              nz = dz / dist;
+              pen = carRadius - dist;
+            } else {
+              // Embedded inside box: push out through shallowest face
+              const dLeft = Math.abs(curX - c.minX);
+              const dRight = Math.abs(c.maxX - curX);
+              const dTop = Math.abs(curZ - c.minZ);
+              const dBot = Math.abs(c.maxZ - curZ);
+              const m = Math.min(dLeft, dRight, dTop, dBot);
+              if (m === dLeft) {
+                nx = -1;
+                pen = dLeft + carRadius;
+              } else if (m === dRight) {
+                nx = 1;
+                pen = dRight + carRadius;
+              } else if (m === dTop) {
+                nz = -1;
+                pen = dTop + carRadius;
+              } else {
+                nz = 1;
+                pen = dBot + carRadius;
+              }
+            }
+            contactX = closestX;
+            contactZ = closestZ;
+          }
+
+          curX += nx * (pen + 0.01);
+          curZ += nz * (pen + 0.01);
+          anySolidHit = true;
+
+          const vn = this.vx * nx + this.vz * nz;
+          if (vn < 0) {
+            const impact = -vn;
+            if (impact > maxImpact) maxImpact = impact;
+            const rest = Math.max(0.08, Math.min(0.45, c.restitution * massFactor));
+            // Decompose into normal bounce & tangential scrape friction
+            const tx = -nz;
+            const tz = nx;
+            const vt = this.vx * tx + this.vz * tz;
+            const newVn = -vn * rest;
+            const slideKeep = Math.max(0.55, 1 - c.friction * (impact > 10 ? 1.15 : 0.65));
+            const newVt = vt * slideKeep;
+            this.vx = nx * newVn + tx * newVt;
+            this.vz = nz * newVn + tz * newVt;
+
+            // Realistic yaw spin based on off-center contact lever arm
+            const lever = (curZ - contactZ) * nx - (curX - contactX) * nz;
+            const yawImpulse = lever * Math.min(0.48, impact * 0.032) * massFactor;
+            this.yawRate += Math.max(-1.85, Math.min(1.85, yawImpulse));
+
+            // Stronger deceleration on solid wall head-on hits vs glancing tree/pole scrapes
+            if (c.category === 'tree' || c.category === 'pole') {
+              this.applyDamage(impact * 0.92);
+            } else {
+              this.applyDamage(impact);
+            }
+            blockedAtStep = true;
+          }
+        }
+        if (!anySolidHit) break;
+      }
+
+      if (blockedAtStep) {
+        // Stop remaining forward sub-steps once redirected by solid impact so car can't tunnel past
+        break;
+      }
+    }
+
+    this.x = curX;
+    this.z = curZ;
     return maxImpact;
   }
 

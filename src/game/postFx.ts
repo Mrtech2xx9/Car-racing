@@ -101,25 +101,27 @@ const COLOR_GRADING_SHADER = {
         hdr = mix(hdr, accum / 6.0, 0.22 * edgeMask);
       }
 
-      // Crisp contrast-adaptive micro-sharpening + tight cavity AO (removes any track/car softness without halo overshoot)
-      vec3 nL = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(uTexelSize.x, 0.0), 0.001, 0.999)).rgb);
-      vec3 nR = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(uTexelSize.x, 0.0), 0.001, 0.999)).rgb);
-      vec3 nD = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(0.0, uTexelSize.y), 0.001, 0.999)).rgb);
-      vec3 nU = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(0.0, uTexelSize.y), 0.001, 0.999)).rgb);
+      // Crisp contrast-adaptive micro-sharpening + tight cavity AO (skip 4 neighbor taps when both are off)
+      if (uSharpness > 0.01 || uAoStrength > 0.01) {
+        vec3 nL = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(uTexelSize.x, 0.0), 0.001, 0.999)).rgb);
+        vec3 nR = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(uTexelSize.x, 0.0), 0.001, 0.999)).rgb);
+        vec3 nD = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(0.0, uTexelSize.y), 0.001, 0.999)).rgb);
+        vec3 nU = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(0.0, uTexelSize.y), 0.001, 0.999)).rgb);
 
-      if (uSharpness > 0.01) {
-        vec3 nMin = min(hdr, min(min(nL, nR), min(nD, nU)));
-        vec3 nMax = max(hdr, max(max(nL, nR), max(nD, nU)));
-        vec3 nAvg = (nL + nR + nD + nU) * 0.25;
-        vec3 sharpened = hdr + (hdr - nAvg) * uSharpness;
-        hdr = clamp(sharpened, nMin * 0.96, nMax * 1.04);
-      }
+        if (uSharpness > 0.01) {
+          vec3 nMin = min(hdr, min(min(nL, nR), min(nD, nU)));
+          vec3 nMax = max(hdr, max(max(nL, nR), max(nD, nU)));
+          vec3 nAvg = (nL + nR + nD + nU) * 0.25;
+          vec3 sharpened = hdr + (hdr - nAvg) * uSharpness;
+          hdr = clamp(sharpened, nMin * 0.96, nMax * 1.04);
+        }
 
-      if (uAoStrength > 0.01) {
-        float lC = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
-        float lAvg = dot((nL + nR + nD + nU) * 0.25, vec3(0.2126, 0.7152, 0.0722));
-        float cavity = clamp((lAvg - lC) * 1.15, 0.0, 0.2);
-        hdr *= 1.0 - cavity * uAoStrength;
+        if (uAoStrength > 0.01) {
+          float lC = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+          float lAvg = dot((nL + nR + nD + nU) * 0.25, vec3(0.2126, 0.7152, 0.0722));
+          float cavity = clamp((lAvg - lC) * 1.15, 0.0, 0.2);
+          hdr *= 1.0 - cavity * uAoStrength;
+        }
       }
 
       vec3 col = hdr * uExposure;

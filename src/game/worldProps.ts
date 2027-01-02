@@ -9,6 +9,14 @@ import {
   environmentRealismManager,
   getEnvGroundSinkOffset,
 } from './environmentRealismManager';
+import { getCachedAssetBlobUrl } from './globalAssetCache';
+
+import {
+  buildPropInstanceCollider,
+  inferCollisionConfigFromObject,
+  PropTemplateColliderSpec,
+  WorldCollider,
+} from './collisionSystem';
 
 export interface PropAnchor {
   x: number;
@@ -61,8 +69,40 @@ interface PropTemplateEntry {
   subMeshes: ExtractedSubMesh[];
 }
 
+const MAX_PROP_TEMPLATES = 48;
 const templateCache = new Map<string, Promise<PropTemplateEntry>>();
 let dracoSingleton: DRACOLoader | null = null;
+
+export function getWorldPropsCacheSize(): number {
+  return templateCache.size;
+}
+
+export function disposeWorldPropsTemplateCache(): void {
+  for (const p of templateCache.values()) {
+    p.then((entry) => {
+      const seenGeo = new Set<THREE.BufferGeometry>();
+      const seenMat = new Set<THREE.Material>();
+      for (const sub of entry.subMeshes) {
+        if (!seenGeo.has(sub.geometry)) {
+          seenGeo.add(sub.geometry);
+          sub.geometry.dispose();
+        }
+        const mats = Array.isArray(sub.material) ? sub.material : [sub.material];
+        for (const m of mats) {
+          if (!seenMat.has(m)) {
+            seenMat.add(m);
+            m.dispose();
+          }
+        }
+      }
+    }).catch(() => {});
+  }
+  templateCache.clear();
+  if (dracoSingleton) {
+    dracoSingleton.dispose();
+    dracoSingleton = null;
+  }
+}
 
 function getDracoLoader(): DRACOLoader {
   if (!dracoSingleton) {
@@ -124,19 +164,50 @@ function normalizeGroundAndExtract(rawRoot: THREE.Group, kind: EnvPropKind): Pro
 async function loadPropTemplate(item: ServerPropItem): Promise<PropTemplateEntry> {
   const cacheKey = `${item.id}:${item.url}:${item.kind}`;
   const cached = templateCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh LRU order on cache hit
+    templateCache.delete(cacheKey);
+    templateCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  // Evict oldest prop templates when cache reaches capacity
+  while (templateCache.size >= MAX_PROP_TEMPLATES) {
+    const oldestKey = templateCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = templateCache.get(oldestKey);
+    templateCache.delete(oldestKey);
+    oldest?.then((entry) => {
+      const seenGeo = new Set<THREE.BufferGeometry>();
+      const seenMat = new Set<THREE.Material>();
+      for (const sub of entry.subMeshes) {
+        if (!seenGeo.has(sub.geometry)) {
+          seenGeo.add(sub.geometry);
+          sub.geometry.dispose();
+        }
+        const mats = Array.isArray(sub.material) ? sub.material : [sub.material];
+        for (const m of mats) {
+          if (!seenMat.has(m)) {
+            seenMat.add(m);
+            m.dispose();
+          }
+        }
+      }
+    }).catch(() => {});
+  }
 
   const task = (async () => {
+    const resolvedUrl = (await getCachedAssetBlobUrl(item.url, String(item.fileSize || ''))) || item.url;
     let raw: THREE.Group;
     if (item.format === 'glb' || item.format === 'gltf') {
       const loader = new GLTFLoader();
       loader.setMeshoptDecoder(MeshoptDecoder);
       loader.setDRACOLoader(getDracoLoader());
-      const gltf = await loader.loadAsync(item.url);
+      const gltf = await loader.loadAsync(resolvedUrl);
       raw = gltf.scene;
     } else if (item.format === 'obj') {
       const loader = new OBJLoader();
-      const obj = await loader.loadAsync(item.url);
+      const obj = await loader.loadAsync(resolvedUrl);
       obj.traverse((c) => {
         if ((c as THREE.Mesh).isMesh) {
           const m = c as THREE.Mesh;
@@ -152,7 +223,7 @@ async function loadPropTemplate(item: ServerPropItem): Promise<PropTemplateEntry
       raw = obj;
     } else {
       const loader = new STLLoader();
-      const geo = await loader.loadAsync(item.url);
+      const geo = await loader.loadAsync(resolvedUrl);
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(
         geo,
@@ -209,9 +280,10 @@ const _anchorObj = new THREE.Object3D();
 const _finalMat = new THREE.Matrix4();
 
 /**
- * Loads admin-published GLB/GLTF/OBJ/STL environment props (trees, houses, shops, banners)
- * and renders them using GPU InstancedMesh spatial sectors wrapped in THREE.LOD for
- * minimal draw calls, accurate frustum culling, distance culling, and nearby-first non-blocking mounting.
+ * Loads admin-published GLB/GLTF/OBJ/STL environment props (trees, houses, shops, banners,
+ * buildings, bridges, tunnels, rocks, streetlights, barriers) and renders them using GPU
+ * InstancedMesh spatial sectors wrapped in THREE.LOD while generating accurate simplified
+ * collision shapes for every mounted instance.
  */
 export async function buildWorldPropsGroup(
   props: ServerPropItem[],
@@ -222,13 +294,25 @@ export async function buildWorldPropsGroup(
     priorityOrigin?: { x: number; z: number };
     isCancelled?: () => boolean;
   }
-): Promise<{ group: THREE.Group; dispose: () => void }> {
+): Promise<{
+  group: THREE.Group;
+  colliders: WorldCollider[];
+  templateSpecs: PropTemplateColliderSpec[];
+  dispose: () => void;
+}> {
   const group = new THREE.Group();
+  const colliders: WorldCollider[] = [];
+  const templateSpecs: PropTemplateColliderSpec[] = [];
   const instancedToDispose: THREE.InstancedMesh[] = [];
   let disposed = false;
+  let rafId = 0;
 
   const dispose = () => {
     disposed = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
     for (const inst of instancedToDispose) {
       inst.dispose();
     }
@@ -238,11 +322,14 @@ export async function buildWorldPropsGroup(
 
   const published = props.filter((p) => p.published);
   if (published.length === 0) {
-    return { group, dispose };
+    return { group, colliders, templateSpecs, dispose };
   }
 
   const kinds: Array<'tree' | 'house' | 'shop' | 'banner'> = ['tree', 'house', 'shop', 'banner'];
-  const byKind: Record<'tree' | 'house' | 'shop' | 'banner', Array<{ item: ServerPropItem; template: PropTemplateEntry }>> = {
+  const byKind: Record<
+    'tree' | 'house' | 'shop' | 'banner',
+    Array<{ item: ServerPropItem; template: PropTemplateEntry; colliderSpec: PropTemplateColliderSpec }>
+  > = {
     tree: [],
     house: [],
     shop: [],
@@ -253,7 +340,15 @@ export async function buildWorldPropsGroup(
     published.map(async (item) => {
       try {
         const template = await loadPropTemplate(item);
-        byKind[anchorBucketForKind(item.kind)].push({ item, template });
+        const colliderSpec = inferCollisionConfigFromObject(
+          template.root,
+          item.id,
+          item.kind,
+          item.name,
+          item
+        );
+        templateSpecs.push(colliderSpec);
+        byKind[anchorBucketForKind(item.kind)].push({ item, template, colliderSpec });
       } catch {
         // Ignore broken individual model uploads so remaining world props still render
       }
@@ -261,7 +356,7 @@ export async function buildWorldPropsGroup(
   );
 
   if (disposed || options?.isCancelled?.()) {
-    return { group, dispose };
+    return { group, colliders, templateSpecs, dispose };
   }
 
   const lodSettings = environmentRealismManager.getLodSettings();
@@ -270,17 +365,18 @@ export async function buildWorldPropsGroup(
   const ox = options?.priorityOrigin?.x ?? 0;
   const oz = options?.priorityOrigin?.z ?? 0;
 
-  // Group all placements into spatial sectors keyed by sector + template ID so nearby sectors mount first
   interface SectorBucket {
     distSq: number;
     centerX: number;
     centerZ: number;
     template: PropTemplateEntry;
     item: ServerPropItem;
+    colliderSpec: PropTemplateColliderSpec;
     slots: PropAnchor[];
   }
 
   const buckets = new Map<string, SectorBucket>();
+  let colIdx = 0;
 
   for (const kind of kinds) {
     const entries = byKind[kind];
@@ -291,6 +387,19 @@ export async function buildWorldPropsGroup(
       const slot = slots[i];
       const entry = entries[i % entries.length];
       if (!entry.template.subMeshes.length) continue;
+
+      const yawRad = slot.yaw + (entry.item.yawOffsetDeg * Math.PI) / 180;
+      const finalScale = Math.max(0.15, (entry.item.scale || 1) * slot.scaleMul);
+      const instCol = buildPropInstanceCollider(
+        entry.colliderSpec,
+        `prop-col-${entry.item.id}-${colIdx++}`,
+        slot.x,
+        slot.y,
+        slot.z,
+        yawRad,
+        finalScale
+      );
+      if (instCol) colliders.push(instCol);
 
       const sx = Math.floor(slot.x / SECTOR_SIZE);
       const sz = Math.floor(slot.z / SECTOR_SIZE);
@@ -307,6 +416,7 @@ export async function buildWorldPropsGroup(
           centerZ: cz,
           template: entry.template,
           item: entry.item,
+          colliderSpec: entry.colliderSpec,
           slots: [],
         };
         buckets.set(key, bucket);
@@ -315,7 +425,6 @@ export async function buildWorldPropsGroup(
     }
   }
 
-  // Sort buckets closest to the starting grid / player first for stutter-free nearby streaming
   const sortedBuckets = Array.from(buckets.values()).sort((a, b) => a.distSq - b.distSq);
 
   const mountBucket = (b: SectorBucket) => {
@@ -323,7 +432,7 @@ export async function buildWorldPropsGroup(
     lod.position.set(b.centerX, 0, b.centerZ);
 
     const nearGroup = new THREE.Group();
-    const farEmptyGroup = new THREE.Group(); // Empty group beyond maxDist culls distant sectors automatically
+    const farEmptyGroup = new THREE.Group();
 
     for (const sub of b.template.subMeshes) {
       const inst = new THREE.InstancedMesh(sub.geometry, sub.material, b.slots.length);
@@ -335,7 +444,6 @@ export async function buildWorldPropsGroup(
         const slot = b.slots[i];
         const yawRad = slot.yaw + (b.item.yawOffsetDeg * Math.PI) / 180;
         const finalScale = Math.max(0.15, (b.item.scale || 1) * slot.scaleMul);
-        // Position relative to LOD sector center so bounding sphere & LOD distance checks are tight
         _anchorObj.position.set(slot.x - b.centerX, slot.y, slot.z - b.centerZ);
         _anchorObj.rotation.set(0, yawRad, 0);
         _anchorObj.scale.setScalar(finalScale);
@@ -356,7 +464,6 @@ export async function buildWorldPropsGroup(
     group.add(lod);
   };
 
-  // Mount nearest sectors immediately, then yield per frame for outer sectors so main thread never freezes
   const INITIAL_SYNC_SECTORS = 8;
   const BATCH_PER_FRAME = 6;
   let idx = 0;
@@ -366,17 +473,18 @@ export async function buildWorldPropsGroup(
 
   if (idx < sortedBuckets.length) {
     const streamRemaining = () => {
+      rafId = 0;
       if (disposed || options?.isCancelled?.()) return;
       const end = Math.min(sortedBuckets.length, idx + BATCH_PER_FRAME);
       for (; idx < end; idx++) {
         mountBucket(sortedBuckets[idx]);
       }
       if (idx < sortedBuckets.length) {
-        requestAnimationFrame(streamRemaining);
+        rafId = requestAnimationFrame(streamRemaining);
       }
     };
-    requestAnimationFrame(streamRemaining);
+    rafId = requestAnimationFrame(streamRemaining);
   }
 
-  return { group, dispose };
+  return { group, colliders, templateSpecs, dispose };
 }

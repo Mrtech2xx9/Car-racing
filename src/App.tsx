@@ -50,6 +50,7 @@ import {
   OPEN_WORLD_LANDMARKS,
 } from './game/economy';
 import { MultiplayerClient, MultiplayerRewardPayload } from './game/multiplayerClient';
+import { adManager } from './game/adManager';
 import { animationManager } from './game/animationManager';
 import {
   loadingManager,
@@ -62,11 +63,13 @@ import {
 } from './game/loadingManager';
 import {
   addXp,
+  hydratePlayerProfileFromDevice,
   loadPlayerProfile,
   PlayerProfile,
   savePlayerProfile,
   xpForNextLevel,
 } from './game/playerProfile';
+import { syncPublishedGlobalAssets } from './game/globalAssetCache';
 import { RacingSceneEngine } from './game/sceneEngine';
 import { loadImportedTracks, saveImportedTracks } from './game/trackImporter';
 import { BUILTIN_TRACKS, CAREER_CHAMPIONSHIP_100, getTrackById } from './game/tracks';
@@ -211,12 +214,32 @@ export default function App() {
 
   // Persistent local player profile (stats, credits, upgrades, customization, graphics, audio, wheel mappings)
   const [profile, setProfile] = useState<PlayerProfile>(() => loadPlayerProfile());
+  const profileDirtyRef = useRef(false);
   const updateProfile = useCallback((fn: (prev: PlayerProfile) => PlayerProfile) => {
+    profileDirtyRef.current = true;
     setProfile((prev) => {
       const next = fn(prev);
       savePlayerProfile(next);
       return next;
     });
+  }, []);
+
+  // Hydrate player save asynchronously from device IndexedDB / Android persistent storage
+  useEffect(() => {
+    let active = true;
+    void hydratePlayerProfileFromDevice(profileRef.current).then(({ profile: hydrated }) => {
+      if (!active || profileDirtyRef.current) return;
+      profileRef.current = hydrated;
+      setProfile(hydrated);
+      engineRef.current?.setPlayerName(hydrated.playerName);
+      engineRef.current?.setGraphicsSettings(hydrated.graphics);
+      engineRef.current?.setAudioSettings(hydrated.audio);
+      engineRef.current?.setCarCustomization(hydrated.customization);
+      engineRef.current?.setCarUpgrades(hydrated.upgrades);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Startup loading screen state (respects saved skipIntro preference)
@@ -549,46 +572,12 @@ export default function App() {
     };
   }, []);
 
-  const syncPlayerSnapshot = useCallback((p: PlayerProfile, recentRaceSummary?: string) => {
-    if (!p.playerKey) return;
-    void fetch('/api/player/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        playerKey: p.playerKey,
-        playerName: p.playerName,
-        level: p.level,
-        xp: p.xp,
-        credits: p.credits,
-        diamonds: p.diamonds,
-        totalRaces: p.totalRaces,
-        wins: p.wins,
-        careerCompleted: p.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length,
-        ownedCarIds: p.ownedCarIds,
-        perCarUpgrades: p.perCarUpgrades,
-        achievementsCount: p.achievementsUnlocked.length,
-        cleanRacesCount: p.cleanRacesCount ?? 0,
-        totalCoinsEarned: p.totalCoinsEarned ?? 0,
-        totalCoinsSpent: p.totalCoinsSpent ?? 0,
-        recentRaceSummary,
-      }),
-    })
-      .then((resp) => (resp.ok ? resp.json() : null))
-      .then((data: { playerName?: string } | null) => {
-        const resolved = typeof data?.playerName === 'string' ? data.playerName.trim() : '';
-        if (resolved && resolved !== profileRef.current.playerName) {
-          setProfile((prev) => {
-            if (prev.playerName === resolved) return prev;
-            const next = { ...prev, playerName: resolved };
-            profileRef.current = next;
-            savePlayerProfile(next);
-            return next;
-          });
-          engineRef.current?.setPlayerName(resolved);
-          if (roomRef.current) mpRef.current?.updateProfile(resolved, carColorRef.current);
-        }
-      })
-      .catch(() => {});
+  const syncPlayerSnapshot = useCallback((p: PlayerProfile, _recentRaceSummary?: string) => {
+    // STRICT DATA SEPARATION:
+    // Personal player progress (coins, diamonds, owned cars, upgrades, career progress, stats)
+    // stays strictly on the player's own device (IndexedDB + Android persistent storage) and is
+    // NEVER uploaded to the central game database.
+    savePlayerProfile(p);
   }, []);
 
   const refreshCatalog = useCallback(async () => {
@@ -655,10 +644,81 @@ export default function App() {
       allowDamage: nextSettings.allowDamage ?? true,
       allowTraffic: nextSettings.allowTraffic ?? true,
     });
+    engine?.setTrafficConfig(data.trafficConfig ?? null);
+    engine?.setWorldPlacements(data.worldPlacements ?? []);
     engine?.setPublishedProps(data.props || []);
+    void adManager.applyConfig(data.adConfig ?? null);
+    if (!appOpenAttemptedRef.current) {
+      appOpenAttemptedRef.current = true;
+      void adManager.tryShowAppOpenAd();
+    }
+
+    if (data.publishMeta?.version) {
+      liveCatalogVersionRef.current = data.publishMeta.version;
+      liveCatalogChecksumRef.current = data.publishMeta.checksum;
+    }
+
+    // Cache newly published global assets (cars, maps, props) locally without touching player save data
+    void syncPublishedGlobalAssets(data);
 
     await syncMergedCarCatalog(nextServerCars, null, nextSettings.defaultStarterCarId);
   }, [syncMergedCarCatalog]);
+
+  const liveCatalogVersionRef = useRef<number>(0);
+  const liveCatalogChecksumRef = useRef<string>('');
+  const appOpenAttemptedRef = useRef<boolean>(false);
+
+  // Keep every player session synced to the latest globally published version
+  useEffect(() => {
+    let active = true;
+    let ws: WebSocket | null = null;
+    const handleNewVersion = (ver?: number, checksum?: string) => {
+      if (!active) return;
+      const changed =
+        (typeof ver === 'number' && ver > liveCatalogVersionRef.current) ||
+        (typeof checksum === 'string' && checksum && checksum !== liveCatalogChecksumRef.current);
+      if (changed) {
+        void refreshCatalog();
+      }
+    };
+
+    try {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      ws.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as { type?: string; version?: number; checksum?: string };
+          if (msg?.type === 'catalog:published') {
+            handleNewVersion(msg.version, msg.checksum);
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      });
+    } catch {
+      // Fallback polling below handles environments without WebSocket
+    }
+
+    const poll = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      fetch('/api/catalog/version', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { version?: number; checksum?: string } | null) => {
+          if (d) handleNewVersion(d.version, d.checksum);
+        })
+        .catch(() => {});
+    }, 30000);
+
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+      try {
+        ws?.close();
+      } catch {
+        // ignore close errors
+      }
+    };
+  }, [refreshCatalog]);
 
   const recordRaceResult = useCallback(
     (params: {
@@ -1831,10 +1891,13 @@ export default function App() {
     [activeCar, updateProfile]
   );
 
+  const carSelectSeqRef = useRef(0);
+
   const handleSelectCar = useCallback(
     async (spec: CarModelSpec) => {
       const engine = engineRef.current;
       if (!engine) return;
+      const seq = ++carSelectSeqRef.current;
       const lockKey = 'car-select';
       navigationManager.finishAction(lockKey);
       navigationManager.beginAction(lockKey, 20000);
@@ -1850,6 +1913,8 @@ export default function App() {
         setCarColor(nextColor);
         engine.setCarColor(nextColor);
         await engine.setPlayerCarModel(specToLoad);
+        // Ignore stale async completion if player switched to another car meanwhile
+        if (seq !== carSelectSeqRef.current) return;
         const carUpgrades: CarUpgrades = {
           ...DEFAULT_CAR_UPGRADES,
           ...(profileRef.current.perCarUpgrades?.[specToLoad.id] || {}),
@@ -1863,10 +1928,14 @@ export default function App() {
         }));
         if (room) mpRef.current?.updateProfile(profileRef.current.playerName, nextColor);
       } catch (err) {
-        setCarError(err instanceof Error ? err.message : 'Unable to load car model.');
+        if (seq === carSelectSeqRef.current) {
+          setCarError(err instanceof Error ? err.message : 'Unable to load car model.');
+        }
       } finally {
-        setLoadingCar(false);
-        navigationManager.finishAction(lockKey);
+        if (seq === carSelectSeqRef.current) {
+          setLoadingCar(false);
+          navigationManager.finishAction(lockKey);
+        }
       }
     },
     [carColor, room, updateProfile]
@@ -2978,6 +3047,22 @@ export default function App() {
                   profile={profile}
                   ownedCarCount={allImportedCars.length}
                   onRename={handleChangeName}
+                  onSwitchOrRestoreProfile={(nextProfile) => {
+                    profileDirtyRef.current = true;
+                    profileRef.current = nextProfile;
+                    setProfile(nextProfile);
+                    savePlayerProfile(nextProfile);
+                    engineRef.current?.setPlayerName(nextProfile.playerName);
+                    engineRef.current?.setGraphicsSettings(nextProfile.graphics);
+                    engineRef.current?.setAudioSettings(nextProfile.audio);
+                    engineRef.current?.setCarCustomization(nextProfile.customization);
+                    engineRef.current?.setCarUpgrades(nextProfile.upgrades);
+                    void syncMergedCarCatalog(
+                      publishedCarsRef.current,
+                      nextProfile.selectedCarId,
+                      settings.defaultStarterCarId
+                    );
+                  }}
                 />
               </div>
             )}
@@ -3132,14 +3217,46 @@ export default function App() {
               result={raceResult}
               speedUnit={profile.graphics.speedUnit}
               careerCompletedCount={profile.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length}
-              onContinue={handleExitRace}
+              playerKey={profile.playerName}
+              onRewardEarned={({ rewardType, rewardAmount }) => {
+                updateProfile((prev) => ({
+                  ...prev,
+                  credits: rewardType === 'coins' ? prev.credits + rewardAmount : prev.credits,
+                  diamonds: rewardType === 'diamonds' ? prev.diamonds + rewardAmount : prev.diamonds,
+                  walletTransactions: appendWalletTx(prev.walletTransactions, {
+                    id: `ad-reward-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                    source: 'rewarded_ad',
+                    label: 'Rewarded Video Bonus',
+                    amount: rewardAmount,
+                    currency: rewardType,
+                    timestamp: Date.now(),
+                  }),
+                }));
+              }}
+              onContinue={() => {
+                const isCareer = Boolean(raceResult.careerLevel);
+                handleExitRace();
+                void adManager.tryShowPostRaceInterstitial({
+                  isCareer,
+                  isActivelyRacing: false,
+                  isCountdownActive: false,
+                });
+              }}
               onNextLevel={
                 raceResult.careerLevel && raceResult.careerLevel < 100
                   ? () => {
                       const nextEv = CAREER_CHAMPIONSHIP_100[raceResult.careerLevel!];
                       if (nextEv) {
                         setRaceResult(null);
-                        handleLaunchCareerEvent(nextEv);
+                        void adManager
+                          .tryShowPostRaceInterstitial({
+                            isCareer: true,
+                            isActivelyRacing: false,
+                            isCountdownActive: false,
+                          })
+                          .finally(() => {
+                            handleLaunchCareerEvent(nextEv);
+                          });
                       }
                     }
                   : undefined

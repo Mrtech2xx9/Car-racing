@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -118,7 +119,25 @@ export function CinematicLoadingOverlay({
   onRetry,
   onCancel,
 }: CinematicLoadingOverlayProps) {
-  if (!visible) return null;
+  const [rendered, setRendered] = useState(visible);
+  const [fadingOut, setFadingOut] = useState(false);
+
+  useEffect(() => {
+    if (visible) {
+      setRendered(true);
+      setFadingOut(false);
+      return;
+    }
+    if (!rendered) return;
+    setFadingOut(true);
+    const t = window.setTimeout(() => {
+      setRendered(false);
+      setFadingOut(false);
+    }, reducedMotion ? 20 : 280);
+    return () => window.clearTimeout(t);
+  }, [visible, rendered, reducedMotion]);
+
+  if (!rendered) return null;
 
   const pct = Math.max(0, Math.min(100, snapshot.percent));
   const isReady = snapshot.ready && !snapshot.hasError;
@@ -139,7 +158,11 @@ export function CinematicLoadingOverlay({
       role="dialog"
       aria-modal="true"
       aria-label="Loading DRAVYRON RACING session"
-      className="safe-hud-insets animate-screen-enter fixed inset-0 z-[70] flex flex-col justify-between overflow-hidden bg-gradient-to-br from-[#06080d] via-[#0c1220] to-[#05070b] p-5 sm:p-8"
+      className={`safe-hud-insets fixed inset-0 z-[70] flex flex-col justify-between overflow-hidden bg-gradient-to-br from-[#06080d] via-[#0c1220] to-[#05070b] p-5 transition-all duration-300 ease-out sm:p-8 ${
+        fadingOut
+          ? 'pointer-events-none scale-[1.018] opacity-0'
+          : 'animate-screen-enter opacity-100'
+      }`}
     >
       {/* Subtle metallic ambient highlights (zero heavy backdrop-blur overhead) */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden">
@@ -198,7 +221,11 @@ export function CinematicLoadingOverlay({
             size={68}
           />
           <div className="text-left">
-            <div className="font-display text-2xl font-black italic tracking-[0.08em] text-white sm:text-4xl">
+            <div
+              className={`font-display text-2xl font-black italic tracking-[0.08em] text-white sm:text-4xl ${
+                !reducedMotion && !snapshot.hasError ? 'animate-logo-glow' : ''
+              }`}
+            >
               DRAVYRON <span className="text-amber-400">RACING</span>
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono-tech text-[11px] uppercase tracking-[0.18em] text-sky-300/90">
@@ -395,16 +422,21 @@ export function ScreenLoadingBadge({
     if (!loadingCar) return null;
     const isDealership = screen === 'dealership';
     return (
-      <div className="pointer-events-none fixed left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-xl border border-amber-400/45 bg-zinc-950/94 px-3.5 py-2 shadow-2xl">
+      <div className="pointer-events-none fixed left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2.5 overflow-hidden rounded-xl border border-amber-400/45 bg-zinc-950/94 px-3.5 py-2 shadow-2xl">
         <PrecisionRacingWheel spinning size={22} accent={isDealership ? 'blue' : 'gold'} />
         {isDealership ? (
           <ShoppingCart className="h-3.5 w-3.5 text-sky-400" />
         ) : (
           <CarFront className="h-3.5 w-3.5 text-amber-400" />
         )}
-        <div className="font-mono-tech text-[11px] text-zinc-100">
-          {isDealership ? 'Showroom Preview' : 'Loading Garage Vehicle'}
-          {carLoadProgress !== null ? ` · ${Math.round(carLoadProgress)}%` : '...'}
+        <div className="flex flex-col">
+          <div className="font-mono-tech text-[11px] text-zinc-100">
+            {isDealership ? 'Showroom Preview Loading' : 'Loading Garage Vehicle'}
+            {carLoadProgress !== null ? ` · ${Math.round(carLoadProgress)}%` : '...'}
+          </div>
+          <div className="mt-0.5 h-[3px] w-28 overflow-hidden rounded-full bg-zinc-800">
+            <div className="animate-silhouette-shimmer h-full w-1/2 rounded-full bg-gradient-to-r from-amber-400 via-white to-sky-400" />
+          </div>
         </div>
       </div>
     );
@@ -422,7 +454,8 @@ export function ScreenLoadingBadge({
           </>
         ) : (
           <>
-            <WifiOff className="h-3.5 w-3.5 animate-pulse text-amber-400" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+            <WifiOff className="h-3.5 w-3.5 text-amber-400" />
             <span className="text-amber-300">Connecting to Multiplayer Server...</span>
           </>
         )}
@@ -432,7 +465,7 @@ export function ScreenLoadingBadge({
 
   if (screen === 'career') {
     return (
-      <div className="pointer-events-none fixed left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-purple-400/35 bg-zinc-950/92 px-3 py-1.5 font-mono-tech text-[11px] text-purple-200 shadow-xl">
+      <div className="pointer-events-none animate-card-enter fixed left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-purple-400/35 bg-zinc-950/92 px-3 py-1.5 font-mono-tech text-[11px] text-purple-200 shadow-xl">
         <Award className="h-3.5 w-3.5 text-amber-400" />
         <span>100-Level Championship Ready</span>
       </div>
@@ -441,9 +474,17 @@ export function ScreenLoadingBadge({
 
   if (screen === 'profile') {
     return (
-      <div className="pointer-events-none fixed left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-sky-400/30 bg-zinc-950/92 px-3 py-1.5 font-mono-tech text-[11px] text-sky-200 shadow-xl">
+      <div className="pointer-events-none animate-card-enter fixed left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-sky-400/30 bg-zinc-950/92 px-3 py-1.5 font-mono-tech text-[11px] text-sky-200 shadow-xl">
         <User className="h-3.5 w-3.5 text-sky-400" />
         <span>Driver Profile Synced</span>
+      </div>
+    );
+  }
+
+  if (screen === 'settings') {
+    return (
+      <div className="pointer-events-none animate-card-enter fixed left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-white/15 bg-zinc-950/92 px-3 py-1.5 font-mono-tech text-[11px] text-zinc-200 shadow-xl">
+        <span>Preferences Ready</span>
       </div>
     );
   }

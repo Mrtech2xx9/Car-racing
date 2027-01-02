@@ -664,8 +664,8 @@ export class VolumetricSmokeSystem {
 
   public update(dt: number, camera: THREE.Camera): void {
     this.time += dt;
-    this.mat.uniforms.uCameraPos.value.copy(camera.position);
     if (!this.hasActivePuffs) return;
+    this.mat.uniforms.uCameraPos.value.copy(camera.position);
 
     const n = this.maxActive;
     const tGlobal = this.time * 1.15;
@@ -752,10 +752,26 @@ export class VolumetricSmokeSystem {
     }
 
     this.hasActivePuffs = aliveCount > 0;
+    const r3 = n * 3;
+    const r2 = n * 2;
+    this.attrPos.clearUpdateRanges();
+    this.attrPos.addUpdateRange(0, r3);
     this.attrPos.needsUpdate = true;
+
+    this.attrSize.clearUpdateRanges();
+    this.attrSize.addUpdateRange(0, r2);
     this.attrSize.needsUpdate = true;
+
+    this.attrColor.clearUpdateRanges();
+    this.attrColor.addUpdateRange(0, r3);
     this.attrColor.needsUpdate = true;
+
+    this.attrAlphaRot.clearUpdateRanges();
+    this.attrAlphaRot.addUpdateRange(0, r2);
     this.attrAlphaRot.needsUpdate = true;
+
+    this.attrCellErode.clearUpdateRanges();
+    this.attrCellErode.addUpdateRange(0, r3);
     this.attrCellErode.needsUpdate = true;
   }
 

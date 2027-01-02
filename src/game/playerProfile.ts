@@ -1,5 +1,16 @@
 import { detectRecommendedGraphics } from './deviceBenchmark';
 import type { CareerLevelRecord, WalletTransaction } from './economy';
+import {
+  createPlayerBackupEnvelope,
+  hydrateActivePlayerFromDevice,
+  listLocalPlayerSlots,
+  loadActiveProfileFromLocalMirrorSync,
+  type LocalPlayerSlotSummary,
+  parseAndVerifyPlayerBackup,
+  saveProfileToLocalMirrorSync,
+  savePlayerToDevice,
+  switchActiveLocalPlayerSlot,
+} from './playerLocalStorage';
 import { generateUniqueUsername, isLegacyDefaultUsername } from './usernameUtils';
 import {
   AudioSettings,
@@ -72,8 +83,6 @@ export interface PlayerProfile {
   autoGear: boolean;
   graphicsV2Migrated?: boolean;
 }
-
-const STORAGE_KEY = 'urdr-player-profile-v2';
 
 export function xpForNextLevel(level: number): number {
   return 500 + (level - 1) * 350;
@@ -155,161 +164,232 @@ export function getDefaultProfile(): PlayerProfile {
   };
 }
 
+export function normalizeProfile(parsed: Partial<PlayerProfile> | null | undefined): {
+  profile: PlayerProfile;
+  migrated: boolean;
+} {
+  const fallback = getDefaultProfile();
+  if (!parsed || typeof parsed !== 'object') {
+    return { profile: fallback, migrated: false };
+  }
+  const owned = Array.isArray(parsed.ownedCarIds)
+    ? Array.from(
+        new Set(
+          parsed.ownedCarIds.filter(
+            (s): s is string => typeof s === 'string' && s !== 'car-hot-hatch'
+          )
+        )
+      )
+    : fallback.ownedCarIds;
+
+  const resolvedName =
+    typeof parsed.playerName === 'string' && !isLegacyDefaultUsername(parsed.playerName)
+      ? parsed.playerName.trim()
+      : fallback.playerName;
+
+  const hydrated: PlayerProfile = {
+    ...fallback,
+    ...parsed,
+    playerName: resolvedName,
+    avatarId:
+      parsed.avatarId && ['crimson', 'gold', 'cobalt', 'emerald', 'stealth'].includes(parsed.avatarId)
+        ? parsed.avatarId
+        : fallback.avatarId,
+    credits:
+      typeof parsed.credits === 'number' && Number.isFinite(parsed.credits) && parsed.credits >= 0
+        ? Math.floor(parsed.credits)
+        : fallback.credits,
+    diamonds:
+      typeof parsed.diamonds === 'number' && Number.isFinite(parsed.diamonds) && parsed.diamonds >= 0
+        ? Math.floor(parsed.diamonds)
+        : fallback.diamonds,
+    ownedCarIds: owned,
+    purchaseHistory: Array.isArray(parsed.purchaseHistory) ? parsed.purchaseHistory.slice(0, 120) : [],
+    completedCareerIds: Array.isArray(parsed.completedCareerIds)
+      ? parsed.completedCareerIds.filter((s): s is string => typeof s === 'string')
+      : [],
+    achievementsUnlocked: Array.isArray(parsed.achievementsUnlocked)
+      ? parsed.achievementsUnlocked.filter((s): s is string => typeof s === 'string')
+      : [],
+    readNotificationIds: Array.isArray(parsed.readNotificationIds)
+      ? parsed.readNotificationIds.filter((s): s is string => typeof s === 'string')
+      : [],
+    bestPosition:
+      typeof parsed.bestPosition === 'number' && parsed.bestPosition >= 1 ? parsed.bestPosition : null,
+    multiplayerRaces: typeof parsed.multiplayerRaces === 'number' ? parsed.multiplayerRaces : 0,
+    multiplayerWins: typeof parsed.multiplayerWins === 'number' ? parsed.multiplayerWins : 0,
+    skipIntro: typeof parsed.skipIntro === 'boolean' ? parsed.skipIntro : false,
+    bestDriftScore: typeof parsed.bestDriftScore === 'number' ? parsed.bestDriftScore : 0,
+    bestLapTimesByTrack:
+      parsed.bestLapTimesByTrack && typeof parsed.bestLapTimesByTrack === 'object'
+        ? Object.fromEntries(
+            Object.entries(parsed.bestLapTimesByTrack).filter(
+              (entry): entry is [string, number] =>
+                typeof entry[0] === 'string' &&
+                typeof entry[1] === 'number' &&
+                Number.isFinite(entry[1]) &&
+                entry[1] > 0
+            )
+          )
+        : {},
+    graphics: {
+      ...fallback.graphics,
+      ...(parsed.graphics || {}),
+      buttonOpacity:
+        typeof parsed.graphics?.buttonOpacity === 'number' && Number.isFinite(parsed.graphics.buttonOpacity)
+          ? Math.max(0.35, Math.min(1, parsed.graphics.buttonOpacity))
+          : fallback.graphics.buttonOpacity ?? 0.92,
+    },
+    audio: { ...fallback.audio, ...(parsed.audio || {}) },
+    customization: { ...fallback.customization, ...(parsed.customization || {}) },
+    upgrades: { ...fallback.upgrades, ...(parsed.upgrades || {}) },
+    perCarCustomization:
+      parsed.perCarCustomization && typeof parsed.perCarCustomization === 'object'
+        ? parsed.perCarCustomization
+        : {},
+    perCarUpgrades:
+      parsed.perCarUpgrades && typeof parsed.perCarUpgrades === 'object' ? parsed.perCarUpgrades : {},
+    wheelMappings:
+      parsed.wheelMappings && typeof parsed.wheelMappings === 'object' ? parsed.wheelMappings : {},
+    playerKey:
+      typeof parsed.playerKey === 'string' && parsed.playerKey.length >= 6
+        ? parsed.playerKey
+        : fallback.playerKey,
+    walletTransactions: Array.isArray(parsed.walletTransactions)
+      ? parsed.walletTransactions.slice(0, 200)
+      : [],
+    totalCoinsEarned:
+      typeof parsed.totalCoinsEarned === 'number' && Number.isFinite(parsed.totalCoinsEarned)
+        ? Math.max(0, Math.floor(parsed.totalCoinsEarned))
+        : fallback.totalCoinsEarned,
+    totalCoinsSpent:
+      typeof parsed.totalCoinsSpent === 'number' && Number.isFinite(parsed.totalCoinsSpent)
+        ? Math.max(0, Math.floor(parsed.totalCoinsSpent))
+        : 0,
+    claimedResultIds: Array.isArray(parsed.claimedResultIds)
+      ? parsed.claimedResultIds.filter((s): s is string => typeof s === 'string').slice(-300)
+      : [],
+    dailyClaimHistory: Array.isArray(parsed.dailyClaimHistory)
+      ? parsed.dailyClaimHistory.slice(0, 30)
+      : [],
+    careerRecords:
+      parsed.careerRecords && typeof parsed.careerRecords === 'object' ? parsed.careerRecords : {},
+    cleanRacesCount:
+      typeof parsed.cleanRacesCount === 'number' && parsed.cleanRacesCount >= 0
+        ? Math.floor(parsed.cleanRacesCount)
+        : 0,
+    discoveredLandmarkIds: Array.isArray(parsed.discoveredLandmarkIds)
+      ? parsed.discoveredLandmarkIds.filter((s): s is string => typeof s === 'string')
+      : [],
+    openWorldLastPose:
+      parsed.openWorldLastPose &&
+      typeof parsed.openWorldLastPose.x === 'number' &&
+      typeof parsed.openWorldLastPose.z === 'number'
+        ? parsed.openWorldLastPose
+        : null,
+    openWorldCooldowns:
+      parsed.openWorldCooldowns && typeof parsed.openWorldCooldowns === 'object'
+        ? parsed.openWorldCooldowns
+        : {},
+    autoGear: typeof parsed.autoGear === 'boolean' ? parsed.autoGear : true,
+    graphicsV2Migrated: true,
+  };
+  const needsV2Migration = !parsed.graphicsV2Migrated;
+  if (needsV2Migration) {
+    hydrated.graphics = {
+      ...hydrated.graphics,
+      motionBlur: false,
+      chaseDistance:
+        typeof hydrated.graphics.chaseDistance === 'number' && hydrated.graphics.chaseDistance >= 8.2
+          ? 6.8
+          : hydrated.graphics.chaseDistance ?? 6.8,
+      anisotropyLevel: hydrated.graphics.anisotropyLevel ?? fallback.graphics.anisotropyLevel,
+      viewDistance: hydrated.graphics.viewDistance ?? fallback.graphics.viewDistance,
+      environmentDetail: hydrated.graphics.environmentDetail ?? fallback.graphics.environmentDetail,
+    };
+  }
+  return {
+    profile: hydrated,
+    migrated: isLegacyDefaultUsername(parsed.playerName) || needsV2Migration,
+  };
+}
+
 export function loadPlayerProfile(): PlayerProfile {
   const fallback = getDefaultProfile();
   try {
-    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('urdr-player-profile-v1');
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
-    const owned = Array.isArray(parsed.ownedCarIds)
-      ? Array.from(
-          new Set(
-            parsed.ownedCarIds.filter(
-              (s): s is string => typeof s === 'string' && s !== 'car-hot-hatch'
-            )
-          )
-        )
-      : fallback.ownedCarIds;
-
-    const resolvedName =
-      typeof parsed.playerName === 'string' && !isLegacyDefaultUsername(parsed.playerName)
-        ? parsed.playerName.trim()
-        : fallback.playerName;
-
-    const hydrated: PlayerProfile = {
-      ...fallback,
-      ...parsed,
-      playerName: resolvedName,
-      avatarId:
-        parsed.avatarId && ['crimson', 'gold', 'cobalt', 'emerald', 'stealth'].includes(parsed.avatarId)
-          ? parsed.avatarId
-          : fallback.avatarId,
-      credits:
-        typeof parsed.credits === 'number' && Number.isFinite(parsed.credits) && parsed.credits >= 0
-          ? Math.floor(parsed.credits)
-          : fallback.credits,
-      diamonds:
-        typeof parsed.diamonds === 'number' && Number.isFinite(parsed.diamonds) && parsed.diamonds >= 0
-          ? Math.floor(parsed.diamonds)
-          : fallback.diamonds,
-      ownedCarIds: owned,
-      purchaseHistory: Array.isArray(parsed.purchaseHistory) ? parsed.purchaseHistory.slice(0, 120) : [],
-      completedCareerIds: Array.isArray(parsed.completedCareerIds)
-        ? parsed.completedCareerIds.filter((s): s is string => typeof s === 'string')
-        : [],
-      achievementsUnlocked: Array.isArray(parsed.achievementsUnlocked)
-        ? parsed.achievementsUnlocked.filter((s): s is string => typeof s === 'string')
-        : [],
-      readNotificationIds: Array.isArray(parsed.readNotificationIds)
-        ? parsed.readNotificationIds.filter((s): s is string => typeof s === 'string')
-        : [],
-      bestPosition:
-        typeof parsed.bestPosition === 'number' && parsed.bestPosition >= 1 ? parsed.bestPosition : null,
-      multiplayerRaces: typeof parsed.multiplayerRaces === 'number' ? parsed.multiplayerRaces : 0,
-      multiplayerWins: typeof parsed.multiplayerWins === 'number' ? parsed.multiplayerWins : 0,
-      skipIntro: typeof parsed.skipIntro === 'boolean' ? parsed.skipIntro : false,
-      bestDriftScore: typeof parsed.bestDriftScore === 'number' ? parsed.bestDriftScore : 0,
-      bestLapTimesByTrack:
-        parsed.bestLapTimesByTrack && typeof parsed.bestLapTimesByTrack === 'object'
-          ? Object.fromEntries(
-              Object.entries(parsed.bestLapTimesByTrack).filter(
-                (entry): entry is [string, number] =>
-                  typeof entry[0] === 'string' &&
-                  typeof entry[1] === 'number' &&
-                  Number.isFinite(entry[1]) &&
-                  entry[1] > 0
-              )
-            )
-          : {},
-      graphics: {
-        ...fallback.graphics,
-        ...(parsed.graphics || {}),
-        buttonOpacity:
-          typeof parsed.graphics?.buttonOpacity === 'number' && Number.isFinite(parsed.graphics.buttonOpacity)
-            ? Math.max(0.35, Math.min(1, parsed.graphics.buttonOpacity))
-            : fallback.graphics.buttonOpacity ?? 0.92,
-      },
-      audio: { ...fallback.audio, ...(parsed.audio || {}) },
-      customization: { ...fallback.customization, ...(parsed.customization || {}) },
-      upgrades: { ...fallback.upgrades, ...(parsed.upgrades || {}) },
-      perCarCustomization:
-        parsed.perCarCustomization && typeof parsed.perCarCustomization === 'object'
-          ? parsed.perCarCustomization
-          : {},
-      perCarUpgrades:
-        parsed.perCarUpgrades && typeof parsed.perCarUpgrades === 'object' ? parsed.perCarUpgrades : {},
-      wheelMappings:
-        parsed.wheelMappings && typeof parsed.wheelMappings === 'object' ? parsed.wheelMappings : {},
-      playerKey:
-        typeof parsed.playerKey === 'string' && parsed.playerKey.length >= 6
-          ? parsed.playerKey
-          : fallback.playerKey,
-      walletTransactions: Array.isArray(parsed.walletTransactions)
-        ? parsed.walletTransactions.slice(0, 200)
-        : [],
-      totalCoinsEarned:
-        typeof parsed.totalCoinsEarned === 'number' && Number.isFinite(parsed.totalCoinsEarned)
-          ? Math.max(0, Math.floor(parsed.totalCoinsEarned))
-          : fallback.totalCoinsEarned,
-      totalCoinsSpent:
-        typeof parsed.totalCoinsSpent === 'number' && Number.isFinite(parsed.totalCoinsSpent)
-          ? Math.max(0, Math.floor(parsed.totalCoinsSpent))
-          : 0,
-      claimedResultIds: Array.isArray(parsed.claimedResultIds)
-        ? parsed.claimedResultIds.filter((s): s is string => typeof s === 'string').slice(-300)
-        : [],
-      dailyClaimHistory: Array.isArray(parsed.dailyClaimHistory)
-        ? parsed.dailyClaimHistory.slice(0, 30)
-        : [],
-      careerRecords:
-        parsed.careerRecords && typeof parsed.careerRecords === 'object' ? parsed.careerRecords : {},
-      cleanRacesCount:
-        typeof parsed.cleanRacesCount === 'number' && parsed.cleanRacesCount >= 0
-          ? Math.floor(parsed.cleanRacesCount)
-          : 0,
-      discoveredLandmarkIds: Array.isArray(parsed.discoveredLandmarkIds)
-        ? parsed.discoveredLandmarkIds.filter((s): s is string => typeof s === 'string')
-        : [],
-      openWorldLastPose:
-        parsed.openWorldLastPose &&
-        typeof parsed.openWorldLastPose.x === 'number' &&
-        typeof parsed.openWorldLastPose.z === 'number'
-          ? parsed.openWorldLastPose
-          : null,
-      openWorldCooldowns:
-        parsed.openWorldCooldowns && typeof parsed.openWorldCooldowns === 'object'
-          ? parsed.openWorldCooldowns
-          : {},
-      autoGear: typeof parsed.autoGear === 'boolean' ? parsed.autoGear : true,
-      graphicsV2Migrated: true,
-    };
-    const needsV2Migration = !parsed.graphicsV2Migrated;
-    if (needsV2Migration) {
-      hydrated.graphics = {
-        ...hydrated.graphics,
-        motionBlur: false,
-        chaseDistance:
-          typeof hydrated.graphics.chaseDistance === 'number' && hydrated.graphics.chaseDistance >= 8.2
-            ? 6.8
-            : hydrated.graphics.chaseDistance ?? 6.8,
-        anisotropyLevel: hydrated.graphics.anisotropyLevel ?? fallback.graphics.anisotropyLevel,
-        viewDistance: hydrated.graphics.viewDistance ?? fallback.graphics.viewDistance,
-        environmentDetail: hydrated.graphics.environmentDetail ?? fallback.graphics.environmentDetail,
-      };
+    const parsed = loadActiveProfileFromLocalMirrorSync();
+    if (!parsed) {
+      saveProfileToLocalMirrorSync(fallback);
+      return fallback;
     }
-    if (isLegacyDefaultUsername(parsed.playerName) || needsV2Migration) {
-      savePlayerProfile(hydrated);
+    const { profile, migrated } = normalizeProfile(parsed);
+    if (migrated) {
+      savePlayerProfile(profile);
     }
-    return hydrated;
+    return profile;
   } catch {
     return fallback;
   }
 }
 
 export function savePlayerProfile(profile: PlayerProfile): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
-  } catch {
-    // ignore storage quota errors
+  void savePlayerToDevice(profile);
+}
+
+export async function savePlayerProfileAsync(profile: PlayerProfile) {
+  return savePlayerToDevice(profile);
+}
+
+export async function hydratePlayerProfileFromDevice(current: PlayerProfile): Promise<{
+  profile: PlayerProfile;
+  source: 'android_native' | 'indexeddb' | 'local_storage';
+}> {
+  const res = await hydrateActivePlayerFromDevice(current);
+  const { profile } = normalizeProfile(res.profile);
+  return { profile, source: res.source };
+}
+
+export async function listDevicePlayerProfiles(): Promise<LocalPlayerSlotSummary[]> {
+  return listLocalPlayerSlots();
+}
+
+export async function createNewLocalDriverProfile(customName?: string): Promise<PlayerProfile> {
+  const existing = await listLocalPlayerSlots();
+  const usedNames = new Set(existing.map((s) => s.playerName));
+  const fresh = getDefaultProfile();
+  const trimmed = customName?.trim();
+  fresh.playerName =
+    trimmed && trimmed.length >= 3 && !usedNames.has(trimmed)
+      ? trimmed.slice(0, 18)
+      : generateUniqueUsername(usedNames);
+  await savePlayerToDevice(fresh);
+  return fresh;
+}
+
+export async function switchLocalDriverProfile(playerKey: string): Promise<PlayerProfile | null> {
+  const rec = await switchActiveLocalPlayerSlot(playerKey);
+  if (!rec) return null;
+  const { profile } = normalizeProfile(rec.profile);
+  return profile;
+}
+
+export function exportPlayerBackupJsonString(profile: PlayerProfile): string {
+  const env = createPlayerBackupEnvelope(profile);
+  return JSON.stringify(env, null, 2);
+}
+
+export async function restorePlayerBackupFromJson(rawJson: string): Promise<{
+  ok: true;
+  profile: PlayerProfile;
+} | {
+  ok: false;
+  error: string;
+}> {
+  const check = parseAndVerifyPlayerBackup(rawJson);
+  if (!check.ok) {
+    return check;
   }
+  const { profile } = normalizeProfile(check.envelope.profile);
+  await savePlayerToDevice(profile);
+  return { ok: true, profile };
 }

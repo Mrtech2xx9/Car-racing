@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { CarModelSpec, GraphicsQuality, TrafficDensity } from './types';
+import {
+  CarModelSpec,
+  DEFAULT_TRAFFIC_COLOR_PALETTE,
+  GraphicsQuality,
+  TrafficConfig,
+  TrafficDensity,
+} from './types';
 import { TrafficLightNode, TrafficWaypoint } from './openWorld';
 
 export interface ImportedCarTemplate {
@@ -20,10 +26,13 @@ export interface TrafficAgent {
   maxSpeed: number;
   radius: number;
   braking: boolean;
+  stuckTimer: number;
+  colorHex: string;
 }
 
 interface InstancedTemplateBatch {
   parts: THREE.InstancedMesh[];
+  paintPartIndices: number[];
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
   shadowMesh: THREE.InstancedMesh;
@@ -38,9 +47,20 @@ interface InstancedTemplateBatch {
 const _dummy = new THREE.Object3D();
 const _lightDummy = new THREE.Object3D();
 const _color = new THREE.Color();
-const _tintPalette = [
-  0xd4af37, 0xe11d2a, 0x2563eb, 0xf4f4f5, 0x18181b, 0x16a34a, 0xf97316, 0x64748b, 0x9333ea, 0x06b6d4,
-];
+
+const NON_PAINT_NAME_RE =
+  /wheel|tire|tyre|rim|brake|caliper|glass|window|windshield|mirror|light|lamp|head|tail|grille|exhaust|interior|seat|dash|steer|chrome|logo|badge|plate|shadow/i;
+
+function isPaintableBodyPart(mesh: THREE.Mesh, mat: THREE.Material): boolean {
+  const std = mat as THREE.MeshStandardMaterial;
+  if (!std.isMeshStandardMaterial) return false;
+  // Don't multiply-tint textured liveries/decals so original logos & textures stay intact
+  if (std.map) return false;
+  if (std.transparent && std.opacity < 0.85) return false;
+  const label = `${mesh.name || ''} ${mat.name || ''}`;
+  if (NON_PAINT_NAME_RE.test(label)) return false;
+  return true;
+}
 
 /**
  * Extracts normalized mesh sub-parts from an imported GLB/GLTF/OBJ/STL car template
@@ -74,6 +94,7 @@ function buildInstancedPartsFromTemplate(
   pivot.updateMatrixWorld(true);
 
   const parts: THREE.InstancedMesh[] = [];
+  const paintPartIndices: number[] = [];
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const maxParts = isSoftwareGl ? 10 : 24;
@@ -94,13 +115,12 @@ function buildInstancedPartsFromTemplate(
       mat = srcMat.clone();
       const std = mat as THREE.MeshStandardMaterial;
       if ('envMapIntensity' in std) std.envMapIntensity = 1.25;
-      // Enable clearcoat on metallic-looking paint materials for authentic traffic reflections
       if (std instanceof THREE.MeshPhysicalMaterial) {
         std.clearcoat = Math.max(std.clearcoat, 0.85);
         std.clearcoatRoughness = Math.min(std.clearcoatRoughness, 0.14);
       }
     } else {
-      mat = new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.65, roughness: 0.25 });
+      mat = new THREE.MeshStandardMaterial({ color: 0xdddddd, metalness: 0.65, roughness: 0.24 });
     }
     materials.push(mat);
 
@@ -109,19 +129,24 @@ function buildInstancedPartsFromTemplate(
     inst.frustumCulled = false;
     inst.receiveShadow = false;
     inst.castShadow = false;
+    if (isPaintableBodyPart(mesh, mat)) {
+      // Base white enables clean per-instance color tinting without darkening
+      (mat as THREE.MeshStandardMaterial).color.setHex(0xffffff);
+      paintPartIndices.push(parts.length);
+    }
     parts.push(inst);
   });
 
-  // Fallback geometry only if a malformed GLB had zero meshes
   if (parts.length === 0) {
     const fallbackGeo = new THREE.BoxGeometry(1.9, 1.2, 4.3);
     fallbackGeo.translate(0, 0.65, 0);
-    const fallbackMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.6, roughness: 0.3 });
+    const fallbackMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.62, roughness: 0.26 });
     geometries.push(fallbackGeo);
     materials.push(fallbackMat);
     const inst = new THREE.InstancedMesh(fallbackGeo, fallbackMat, Math.max(1, count));
     inst.count = count;
     inst.frustumCulled = false;
+    paintPartIndices.push(0);
     parts.push(inst);
   }
 
@@ -139,7 +164,7 @@ function buildInstancedPartsFromTemplate(
   shadowMesh.frustumCulled = false;
   geometries.push(shadowGeo);
 
-  // Instanced HDR emissive headlights & taillights (triggers selective bloom cleanly!)
+  // Instanced HDR emissive headlights & taillights
   const hlGeo = new THREE.BoxGeometry(1.45, 0.12, 0.1);
   hlGeo.translate(0, 0.68, 2.22);
   const headlightMat = new THREE.MeshBasicMaterial({
@@ -164,6 +189,7 @@ function buildInstancedPartsFromTemplate(
 
   return {
     parts,
+    paintPartIndices,
     geometries,
     materials,
     shadowMesh,
@@ -182,6 +208,9 @@ export class TrafficSystem {
   private batches: InstancedTemplateBatch[] = [];
   private routes: TrafficWaypoint[][] = [];
   private lights: TrafficLightNode[] = [];
+  private speedMultiplier = 1.0;
+  private configuredDespawnDist = 460;
+  private lastNightAmount = -1;
 
   public populate(
     routes: TrafficWaypoint[][],
@@ -190,31 +219,52 @@ export class TrafficSystem {
     importedTemplates: ImportedCarTemplate[],
     contactShadowTex: THREE.Texture,
     isSoftwareGl: boolean,
-    quality: GraphicsQuality = 'high'
+    quality: GraphicsQuality = 'high',
+    trafficConfig?: TrafficConfig | null
   ): void {
     this.clear();
     this.routes = routes;
     this.lights = lights;
-    // Strictly spawn ONLY user-imported GLB car models in Open World traffic
-    if (density === 'off' || routes.length === 0 || importedTemplates.length === 0) return;
 
-    // GPU Instancing allows far richer traffic density smoothly on Android & desktop
-    const baseByDensity = density === 'low' ? 32 : density === 'medium' ? 84 : 168;
+    const cfgEnabled = trafficConfig ? trafficConfig.enabled : true;
+    const effectiveDensity = trafficConfig?.density && trafficConfig.density === 'off' ? 'off' : density;
+    this.speedMultiplier = Math.max(0.3, Math.min(2.0, trafficConfig?.speedMultiplier ?? 1.0));
+    this.configuredDespawnDist = Math.max(120, Math.min(1200, trafficConfig?.despawnDistance ?? 460));
+
+    if (!cfgEnabled || effectiveDensity === 'off' || routes.length === 0) return;
+
+    // Filter to Admin-selected traffic vehicles if specified (empty list = all imported cars)
+    const allowedIds =
+      trafficConfig && Array.isArray(trafficConfig.enabledCarIds) && trafficConfig.enabledCarIds.length > 0
+        ? new Set(trafficConfig.enabledCarIds)
+        : null;
+    const activeTemplates = allowedIds
+      ? importedTemplates.filter((t) => allowedIds.has(t.spec.id))
+      : importedTemplates;
+    if (activeTemplates.length === 0) return;
+
     const qualityMult =
-      quality === 'low' ? 0.5 : quality === 'medium' ? 0.85 : quality === 'high' ? 1.2 : 1.75;
-    const totalCount = Math.min(320, Math.max(8, Math.round(baseByDensity * qualityMult)));
+      quality === 'low' ? 0.5 : quality === 'medium' ? 0.85 : quality === 'high' ? 1.15 : 1.5;
+    const baseByDensity =
+      trafficConfig && trafficConfig.vehicleCount > 0
+        ? trafficConfig.vehicleCount
+        : effectiveDensity === 'low'
+          ? 28
+          : effectiveDensity === 'medium'
+            ? 64
+            : 128;
+    const totalCount = Math.min(280, Math.max(4, Math.round(baseByDensity * qualityMult)));
 
-    const tplCount = importedTemplates.length;
+    const tplCount = activeTemplates.length;
     const perTplCounts = new Array<number>(tplCount).fill(0);
     for (let i = 0; i < totalCount; i++) {
       perTplCounts[i % tplCount]++;
     }
 
-    // Build one InstancedMesh batch per imported GLB car template
     for (let t = 0; t < tplCount; t++) {
       if (perTplCounts[t] === 0) continue;
       const batch = buildInstancedPartsFromTemplate(
-        importedTemplates[t],
+        activeTemplates[t],
         perTplCounts[t],
         contactShadowTex,
         isSoftwareGl
@@ -224,7 +274,12 @@ export class TrafficSystem {
       this.group.add(batch.shadowMesh, batch.headlightMesh, batch.taillightMesh);
     }
 
-    // Distribute vehicles across routes & lanes with subtle tint variety
+    const palette =
+      trafficConfig && Array.isArray(trafficConfig.colorPalette) && trafficConfig.colorPalette.length > 0
+        ? trafficConfig.colorPalette
+        : DEFAULT_TRAFFIC_COLOR_PALETTE;
+    const multiColor = trafficConfig ? trafficConfig.allowMultiColorSameModel !== false : true;
+
     for (let i = 0; i < totalCount; i++) {
       const routeIdx = i % routes.length;
       const route = routes[routeIdx];
@@ -244,7 +299,12 @@ export class TrafficSystem {
       const batch = this.batches[batchIdx];
       const instanceIdx = batch.agents.length;
 
-      const speedVar = 0.72 + ((i * 17) % 12) * 0.032;
+      // Support multiple colors of the exact same model (white, black, red, blue, silver, etc.)
+      const colorHex = multiColor
+        ? palette[(i + batchIdx * 3) % palette.length]
+        : palette[batchIdx % palette.length];
+
+      const speedVar = 0.78 + ((i * 17) % 10) * 0.035;
       const agent: TrafficAgent = {
         id: i,
         templateIdx: batchIdx,
@@ -254,65 +314,109 @@ export class TrafficSystem {
         x,
         z,
         yaw,
-        speed: a.speedLimitMs * (0.5 + (i % 5) * 0.1),
-        maxSpeed: a.speedLimitMs * speedVar,
+        speed: a.speedLimitMs * (0.45 + (i % 5) * 0.1) * this.speedMultiplier,
+        maxSpeed: a.speedLimitMs * speedVar * this.speedMultiplier,
         radius: 1.9,
         braking: false,
+        stuckTimer: 0,
+        colorHex,
       };
       batch.agents.push(agent);
       this.agents.push(agent);
 
-      // Subtle per-instance color tint on first primary part for vibrant traffic variety
-      _color.setHex(_tintPalette[i % _tintPalette.length]);
-      if (batch.parts.length > 0 && batch.parts[0].material instanceof THREE.MeshStandardMaterial) {
-        if (!batch.parts[0].material.map) {
-          batch.parts[0].setColorAt(instanceIdx, _color);
-        }
+      // Apply paint color only to non-textured body panels so tires/glass/logos remain authentic
+      _color.set(colorHex);
+      for (const partIdx of batch.paintPartIndices) {
+        batch.parts[partIdx].setColorAt(instanceIdx, _color);
       }
     }
 
     for (const batch of this.batches) {
-      for (const part of batch.parts) {
-        if (part.instanceColor) part.instanceColor.needsUpdate = true;
+      for (const partIdx of batch.paintPartIndices) {
+        const ic = batch.parts[partIdx].instanceColor;
+        if (ic) ic.needsUpdate = true;
       }
     }
 
     this.syncInstanceMatrices(0.0);
   }
 
-  private syncInstanceMatrices(nightAmount: number): void {
+  private syncInstanceMatrices(
+    nightAmount: number,
+    anchorX?: number,
+    anchorZ?: number,
+    maxDrawDist?: number
+  ): void {
+    const updateColors = Math.abs(nightAmount - this.lastNightAmount) > 0.01;
+    if (updateColors) this.lastNightAmount = nightAmount;
     const hlBright = 0.4 + nightAmount * 2.8;
-    for (const batch of this.batches) {
-      batch.headlightMat.color.setRGB(hlBright, hlBright * 0.94, hlBright * 0.8);
-      batch.taillightMat.color.setRGB(0.85 + nightAmount * 1.9, 0.08, 0.08);
-      batch.headlightMesh.visible = nightAmount > 0.12;
+    const effDrawDist =
+      maxDrawDist !== undefined && maxDrawDist > 0
+        ? Math.min(maxDrawDist, this.configuredDespawnDist)
+        : this.configuredDespawnDist;
+    const useDistCull = anchorX !== undefined && anchorZ !== undefined && effDrawDist > 0;
+    const maxDistSq = useDistCull ? effDrawDist * effDrawDist : Infinity;
 
+    for (const batch of this.batches) {
+      if (updateColors) {
+        batch.headlightMat.color.setRGB(hlBright, hlBright * 0.94, hlBright * 0.8);
+        batch.taillightMat.color.setRGB(0.85 + nightAmount * 1.9, 0.08, 0.08);
+        batch.headlightMesh.visible = nightAmount > 0.12;
+      }
+
+      let writeIdx = 0;
+      const showHeadlights = batch.headlightMesh.visible;
       for (let i = 0; i < batch.agents.length; i++) {
         const a = batch.agents[i];
+        if (useDistCull) {
+          const dx = a.x - anchorX!;
+          const dz = a.z - anchorZ!;
+          if (dx * dx + dz * dz > maxDistSq) continue;
+        }
         _dummy.position.set(a.x, 0.04, a.z);
         _dummy.rotation.set(0, a.yaw, 0);
         _dummy.scale.set(1, 1, 1);
         _dummy.updateMatrix();
-        for (const p of batch.parts) {
-          p.setMatrixAt(i, _dummy.matrix);
+        const m = _dummy.matrix;
+        for (let pIdx = 0; pIdx < batch.parts.length; pIdx++) {
+          batch.parts[pIdx].setMatrixAt(writeIdx, m);
         }
+        if (showHeadlights) batch.headlightMesh.setMatrixAt(writeIdx, m);
+        batch.taillightMesh.setMatrixAt(writeIdx, m);
 
-        _lightDummy.position.set(a.x, 0.055, a.z);
-        _lightDummy.rotation.set(0, a.yaw, 0);
-        _lightDummy.scale.set(1, 1, 1);
-        _lightDummy.updateMatrix();
-        batch.shadowMesh.setMatrixAt(i, _lightDummy.matrix);
-        batch.headlightMesh.setMatrixAt(i, _dummy.matrix);
-        batch.taillightMesh.setMatrixAt(i, _dummy.matrix);
+        // Reuse matrix with slight Y lift for contact shadow plane
+        _lightDummy.matrix.copy(m);
+        _lightDummy.matrix.elements[13] = 0.055;
+        batch.shadowMesh.setMatrixAt(writeIdx, _lightDummy.matrix);
+        writeIdx++;
       }
-      for (const p of batch.parts) p.instanceMatrix.needsUpdate = true;
-      batch.shadowMesh.instanceMatrix.needsUpdate = true;
-      batch.headlightMesh.instanceMatrix.needsUpdate = true;
-      batch.taillightMesh.instanceMatrix.needsUpdate = true;
+
+      for (let pIdx = 0; pIdx < batch.parts.length; pIdx++) {
+        const p = batch.parts[pIdx];
+        p.count = writeIdx;
+        p.visible = writeIdx > 0;
+        if (writeIdx > 0) p.instanceMatrix.needsUpdate = true;
+      }
+      batch.shadowMesh.count = writeIdx;
+      batch.shadowMesh.visible = writeIdx > 0;
+      if (writeIdx > 0) batch.shadowMesh.instanceMatrix.needsUpdate = true;
+
+      batch.headlightMesh.count = writeIdx;
+      if (showHeadlights && writeIdx > 0) batch.headlightMesh.instanceMatrix.needsUpdate = true;
+
+      batch.taillightMesh.count = writeIdx;
+      batch.taillightMesh.visible = writeIdx > 0;
+      if (writeIdx > 0) batch.taillightMesh.instanceMatrix.needsUpdate = true;
     }
   }
 
-  public update(dt: number, nightAmount: number): void {
+  public update(
+    dt: number,
+    nightAmount: number,
+    anchorX?: number,
+    anchorZ?: number,
+    maxDrawDist?: number
+  ): void {
     if (this.agents.length === 0) return;
     const clampedDt = Math.min(0.05, dt);
     const n = this.agents.length;
@@ -326,7 +430,7 @@ export class TrafficSystem {
       const dz = target.z - a.z;
       const distSq = dx * dx + dz * dz;
 
-      if (distSq < 100) {
+      if (distSq < 110) {
         a.wpIdx = (a.wpIdx + 1) % route.length;
       }
 
@@ -334,32 +438,40 @@ export class TrafficSystem {
       let dYaw = desiredYaw - a.yaw;
       while (dYaw > Math.PI) dYaw -= Math.PI * 2;
       while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-      a.yaw += dYaw * Math.min(1, clampedDt * 5);
+      a.yaw += dYaw * Math.min(1, clampedDt * 5.2);
+
+      // Slow smoothly for sharp turns / corners
+      const turnFactor = Math.max(0.38, 1 - Math.abs(dYaw) * 0.45);
+      let targetSpd = a.maxSpeed * turnFactor;
 
       const fx = Math.sin(a.yaw);
       const fz = Math.cos(a.yaw);
       let shouldBrake = false;
+      let stoppedAtLight = false;
 
-      // Red light awareness near central intersections
+      // Traffic signal awareness (red = stop, yellow = yield/slow)
       for (let s = 0; s < this.lights.length; s++) {
         const sig = this.lights[s];
-        if (sig.state === 'red') {
-          const sx = sig.x - a.x;
-          const sz = sig.z - a.z;
-          const distSigSq = sx * sx + sz * sz;
-          if (distSigSq < 676 && distSigSq > 64) {
-            if (sx * fx + sz * fz > 0) {
+        if (sig.state === 'green') continue;
+        const sx = sig.x - a.x;
+        const sz = sig.z - a.z;
+        const distSigSq = sx * sx + sz * sz;
+        if (distSigSq < 784 && distSigSq > 64) {
+          if (sx * fx + sz * fz > 0) {
+            if (sig.state === 'red') {
               shouldBrake = true;
+              stoppedAtLight = true;
               break;
             }
+            targetSpd = Math.min(targetSpd, 4.5);
           }
         }
       }
 
-      // Fast following check against same-route neighbor ahead (O(N) scalable for hundreds of vehicles!)
+      // Safe following distance against vehicles ahead on the same route
       if (!shouldBrake) {
         const stride = this.routes.length;
-        for (let step = 1; step <= 3; step++) {
+        for (let step = 1; step <= 4; step++) {
           const j = (i + step * stride) % n;
           if (j === i) continue;
           const o = this.agents[j];
@@ -367,24 +479,40 @@ export class TrafficSystem {
           const ox = o.x - a.x;
           const oz = o.z - a.z;
           const dSq = ox * ox + oz * oz;
-          if (dSq < 196 && dSq > 0.01) {
+          if (dSq < 256 && dSq > 0.01) {
             const invD = 1 / Math.sqrt(dSq);
             if ((ox * fx + oz * fz) * invD > 0.72) {
-              shouldBrake = true;
+              if (dSq < 110) {
+                shouldBrake = true;
+              } else {
+                targetSpd = Math.min(targetSpd, Math.max(0, o.speed * 0.85));
+              }
               break;
             }
           }
         }
       }
 
+      // Anti-stuck recovery (only when NOT stopped at a red light)
+      if (!stoppedAtLight && a.speed < 0.8) {
+        a.stuckTimer += clampedDt;
+        if (a.stuckTimer > 4.5) {
+          shouldBrake = false;
+          targetSpd = Math.max(5.0, a.maxSpeed * 0.55);
+          a.stuckTimer = 0;
+        }
+      } else {
+        a.stuckTimer = 0;
+      }
+
       a.braking = shouldBrake;
-      const targetSpd = shouldBrake ? 0 : a.maxSpeed;
-      a.speed += (targetSpd - a.speed) * Math.min(1, clampedDt * (shouldBrake ? 4.5 : 1.8));
+      const goalSpd = shouldBrake ? 0 : targetSpd;
+      a.speed += (goalSpd - a.speed) * Math.min(1, clampedDt * (shouldBrake ? 4.8 : 2.1));
       a.x += fx * a.speed * clampedDt;
       a.z += fz * a.speed * clampedDt;
     }
 
-    this.syncInstanceMatrices(nightAmount);
+    this.syncInstanceMatrices(nightAmount, anchorX, anchorZ, maxDrawDist);
   }
 
   public clear(): void {
@@ -399,6 +527,7 @@ export class TrafficSystem {
     }
     this.batches = [];
     this.agents = [];
+    this.lastNightAmount = -1;
   }
 
   public dispose(): void {

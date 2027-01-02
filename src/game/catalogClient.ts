@@ -1,5 +1,6 @@
 import { createModelTrackDefinition } from './trackImporter';
 import {
+  AdGenuineStats,
   AdminAuditLog,
   AdminRole,
   AdminUserPublic,
@@ -13,15 +14,25 @@ import {
   EconomyConfig,
   EnvPropKind,
   GameSettings,
+  GlobalAdConfig,
   NewsItem,
+  OpenWorldRoadCorridor,
+  OpenWorldState,
   PlayerDirectoryEntry,
+  PublishStatusSummary,
+  PublishValidationResult,
+  PublishedVersionMeta,
   ServerCarItem,
   ServerMapItem,
   ServerPropItem,
   ShopItem,
   SupportTicket,
   TrackDefinition,
+  TrafficConfig,
   WeatherOverrideConfig,
+  WorldDistributionConfig,
+  WorldLayoutBackupMeta,
+  WorldPlacement,
   ZipImportRecord,
 } from './types';
 import type {
@@ -517,6 +528,19 @@ export async function deleteAdminProp(token: string, id: string): Promise<void> 
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to delete prop.'));
 }
 
+export async function rebuildAdminPropCollisions(
+  token: string,
+  force = false
+): Promise<{ updatedCount: number; props: ServerPropItem[] }> {
+  const resp = await fetch('/api/admin/props/rebuild-collisions', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ force }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to rebuild collision configs.'));
+  return (await resp.json()) as { updatedCount: number; props: ServerPropItem[] };
+}
+
 export async function updateAdminSettings(
   token: string,
   patch: Partial<GameSettings>
@@ -948,4 +972,293 @@ export async function ensureServerUniqueUsername(
   if (!resp.ok) throw new Error(await parseError(resp, 'Could not assign a unique username.'));
   const data = (await resp.json()) as { ok: boolean; playerName: string };
   return data.playerName;
+}
+
+// =========================================================
+// Open World Map State, World Editor Layouts & AI Traffic
+// =========================================================
+export async function updateAdminOpenWorld(
+  token: string,
+  payload: {
+    activeMapId?: string;
+    manualRoadCorridors?: OpenWorldRoadCorridor[];
+    publish?: boolean;
+  }
+): Promise<{ ok: boolean; openWorldState: OpenWorldState }> {
+  const resp = await fetch('/api/admin/open-world', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not update Open World state.'));
+  return (await resp.json()) as { ok: boolean; openWorldState: OpenWorldState };
+}
+
+export async function saveAdminWorldPlacements(
+  token: string,
+  payload: {
+    placements: WorldPlacement[];
+    distributionConfig: WorldDistributionConfig;
+    publish?: boolean;
+    autoBackup?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  worldPlacements: WorldPlacement[];
+  worldDistributionConfig: WorldDistributionConfig;
+  worldLayoutBackups: WorldLayoutBackupMeta[];
+}> {
+  const resp = await fetch('/api/admin/world-placements', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not save Open World placements.'));
+  return (await resp.json()) as {
+    ok: boolean;
+    worldPlacements: WorldPlacement[];
+    worldDistributionConfig: WorldDistributionConfig;
+    worldLayoutBackups: WorldLayoutBackupMeta[];
+  };
+}
+
+export async function createAdminWorldBackup(
+  token: string,
+  label: string
+): Promise<{ ok: boolean; backup: WorldLayoutBackupMeta }> {
+  const resp = await fetch('/api/admin/world-backups', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ label }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not create world layout backup.'));
+  return (await resp.json()) as { ok: boolean; backup: WorldLayoutBackupMeta };
+}
+
+export async function restoreAdminWorldBackup(
+  token: string,
+  backupId: string
+): Promise<{
+  ok: boolean;
+  worldPlacements: WorldPlacement[];
+  worldDistributionConfig: WorldDistributionConfig;
+  openWorldState: OpenWorldState;
+}> {
+  const resp = await fetch(`/api/admin/world-backups/${encodeURIComponent(backupId)}/restore`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not restore world layout backup.'));
+  return (await resp.json()) as {
+    ok: boolean;
+    worldPlacements: WorldPlacement[];
+    worldDistributionConfig: WorldDistributionConfig;
+    openWorldState: OpenWorldState;
+  };
+}
+
+export async function updateAdminTrafficConfig(
+  token: string,
+  patch: Partial<TrafficConfig>
+): Promise<{ ok: boolean; trafficConfig: TrafficConfig }> {
+  const resp = await fetch('/api/admin/traffic', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not update AI traffic settings.'));
+  return (await resp.json()) as { ok: boolean; trafficConfig: TrafficConfig };
+}
+
+// =========================================================
+// Global Admin Publish & Version Control System
+// =========================================================
+export interface LiveCatalogVersionResponse {
+  version: number;
+  versionTag: string;
+  publishedAt: number;
+  publishedBy: string;
+  checksum: string;
+}
+
+export async function fetchLiveCatalogVersion(): Promise<LiveCatalogVersionResponse> {
+  const resp = await fetch('/api/catalog/version', { cache: 'no-store' });
+  if (!resp.ok) throw new Error('Unable to check live catalog version.');
+  return (await resp.json()) as LiveCatalogVersionResponse;
+}
+
+export async function fetchAdminPublishStatus(token: string): Promise<{
+  publishStatus: PublishStatusSummary;
+  versions: PublishedVersionMeta[];
+  validation: PublishValidationResult;
+}> {
+  const resp = await fetch('/api/admin/publish/status', {
+    headers: authHeaders(token),
+    cache: 'no-store',
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not load publish status.'));
+  return (await resp.json()) as {
+    publishStatus: PublishStatusSummary;
+    versions: PublishedVersionMeta[];
+    validation: PublishValidationResult;
+  };
+}
+
+export async function validateAdminDraft(token: string): Promise<PublishValidationResult> {
+  const resp = await fetch('/api/admin/publish/validate', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Draft validation request failed.'));
+  return (await resp.json()) as PublishValidationResult;
+}
+
+export async function fetchAdminPublishPreview(token: string): Promise<{
+  draftStats: PublishedVersionMeta['stats'];
+  liveStats: PublishedVersionMeta['stats'];
+  pendingChanges: string[];
+  currentLiveVersion: string;
+  validation: PublishValidationResult;
+}> {
+  const resp = await fetch('/api/admin/publish/preview', {
+    headers: authHeaders(token),
+    cache: 'no-store',
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not load publish preview.'));
+  return (await resp.json()) as {
+    draftStats: PublishedVersionMeta['stats'];
+    liveStats: PublishedVersionMeta['stats'];
+    pendingChanges: string[];
+    currentLiveVersion: string;
+    validation: PublishValidationResult;
+  };
+}
+
+export async function publishAdminGlobal(
+  token: string,
+  notes: string
+): Promise<{
+  ok: boolean;
+  verified: boolean;
+  publishedVersion: PublishedVersionMeta;
+  publishStatus: PublishStatusSummary;
+  versions: PublishedVersionMeta[];
+  warnings?: string[];
+}> {
+  const resp = await fetch('/api/admin/publish', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ notes }),
+  });
+  const body = (await resp.json().catch(() => ({}))) as {
+    error?: string;
+    ok?: boolean;
+    verified?: boolean;
+    publishedVersion?: PublishedVersionMeta;
+    publishStatus?: PublishStatusSummary;
+    versions?: PublishedVersionMeta[];
+    warnings?: string[];
+  };
+  if (!resp.ok || !body.ok || !body.verified) {
+    throw new Error(body.error || 'Publish could not be verified on the server.');
+  }
+  return body as {
+    ok: boolean;
+    verified: boolean;
+    publishedVersion: PublishedVersionMeta;
+    publishStatus: PublishStatusSummary;
+    versions: PublishedVersionMeta[];
+    warnings?: string[];
+  };
+}
+
+export async function rollbackAdminPublish(
+  token: string,
+  version?: number,
+  syncDraft = true
+): Promise<{
+  ok: boolean;
+  verified: boolean;
+  publishedVersion: PublishedVersionMeta;
+  publishStatus: PublishStatusSummary;
+  versions: PublishedVersionMeta[];
+}> {
+  const resp = await fetch('/api/admin/publish/rollback', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ version, syncDraft }),
+  });
+  const body = (await resp.json().catch(() => ({}))) as {
+    error?: string;
+    ok?: boolean;
+    verified?: boolean;
+    publishedVersion?: PublishedVersionMeta;
+    publishStatus?: PublishStatusSummary;
+    versions?: PublishedVersionMeta[];
+  };
+  if (!resp.ok || !body.ok || !body.verified) {
+    throw new Error(body.error || 'Rollback could not be verified on the server.');
+  }
+  return body as {
+    ok: boolean;
+    verified: boolean;
+    publishedVersion: PublishedVersionMeta;
+    publishStatus: PublishStatusSummary;
+    versions: PublishedVersionMeta[];
+  };
+}
+
+export async function discardAdminDraft(token: string): Promise<{
+  ok: boolean;
+  publishStatus: PublishStatusSummary;
+}> {
+  const resp = await fetch('/api/admin/publish/discard-draft', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not discard draft changes.'));
+  return (await resp.json()) as { ok: boolean; publishStatus: PublishStatusSummary };
+}
+
+export async function updateAdminAdConfig(
+  token: string,
+  adConfig: GlobalAdConfig
+): Promise<{ ok: boolean; adConfig: GlobalAdConfig; publishStatus: PublishStatusSummary }> {
+  const resp = await fetch('/api/admin/ads', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ adConfig }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not save ad configuration draft.'));
+  return (await resp.json()) as { ok: boolean; adConfig: GlobalAdConfig; publishStatus: PublishStatusSummary };
+}
+
+export async function fetchAdminAdStats(token: string): Promise<AdGenuineStats> {
+  const resp = await fetch('/api/admin/ads/stats', {
+    headers: authHeaders(token),
+    cache: 'no-store',
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not fetch ad statistics.'));
+  return (await resp.json()) as AdGenuineStats;
 }

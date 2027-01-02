@@ -105,11 +105,24 @@ import { AdminBulkGlbImport } from './AdminBulkGlbImport';
 import { AdminTechStackSection } from './AdminTechStackSection';
 import { AdminVehicleRealismSection } from './AdminVehicleRealismSection';
 import { AdminEnvironmentRealismSection } from './AdminEnvironmentRealismSection';
+import { AdminCollisionSection } from './AdminCollisionSection';
+import { AdminOpenWorldSection } from './AdminOpenWorldSection';
+import { AdminUniversalBulkImport } from './AdminUniversalBulkImport';
+import { AdminWorldEditorSection } from './AdminWorldEditorSection';
+import { AdminTrafficSection } from './AdminTrafficSection';
+import { AdminPublishBar, AdminPublishSection } from './AdminPublishSection';
+import { AdminAdManagerSection } from './AdminAdManagerSection';
 import type { EnvAssetKind } from '../game/environmentRealismManager';
 
 type LegacySection = 'overview' | 'cars' | 'maps' | 'props' | 'settings';
 type AdminNavId =
   | 'dashboard'
+  | 'publish'
+  | 'ads'
+  | 'open_world'
+  | 'world_editor'
+  | 'universal_import'
+  | 'traffic'
   | 'cars'
   | 'vehicle_realism'
   | 'bulk'
@@ -117,6 +130,7 @@ type AdminNavId =
   | 'nature'
   | 'environment'
   | 'env_realism'
+  | 'collisions'
   | 'tracks'
   | 'banners'
   | 'shop'
@@ -157,6 +171,12 @@ const NAV_ITEMS: Array<{
   Icon: typeof BarChart3;
 }> = [
   { id: 'dashboard', label: 'Dashboard', perm: 'overview', Icon: BarChart3 },
+  { id: 'publish', label: 'Publish & Versions', perm: 'settings', Icon: Upload },
+  { id: 'ads', label: 'Ad Management', perm: 'settings', Icon: Coins },
+  { id: 'open_world', label: 'Open World Maps', perm: 'env', Icon: Globe },
+  { id: 'world_editor', label: '3D World Editor', perm: 'env', Icon: Sparkles },
+  { id: 'universal_import', label: 'Universal Import', perm: 'env', Icon: Upload },
+  { id: 'traffic', label: 'AI Traffic Manager', perm: 'settings', Icon: CarFront },
   { id: 'cars', label: 'Car GLB Manager', perm: 'cars', Icon: CarFront },
   { id: 'vehicle_realism', label: 'Vehicle Realism', perm: 'cars', Icon: Sparkles },
   { id: 'bulk', label: 'Bulk GLB Import', perm: 'cars', Icon: Layers },
@@ -164,6 +184,7 @@ const NAV_ITEMS: Array<{
   { id: 'nature', label: 'Tree & Nature', perm: 'nature', Icon: Trees },
   { id: 'environment', label: 'Environment GLB', perm: 'env', Icon: Building2 },
   { id: 'env_realism', label: 'Environment Realism', perm: 'env', Icon: Sparkles },
+  { id: 'collisions', label: 'Collision Manager', perm: 'env', Icon: Shield },
   { id: 'tracks', label: 'Track Manager', perm: 'tracks', Icon: MapIcon },
   { id: 'banners', label: 'Banner Manager', perm: 'banners', Icon: ImageIcon },
   { id: 'shop', label: 'Shop Manager', perm: 'shop', Icon: ShoppingBag },
@@ -937,6 +958,16 @@ export function AdminPanel({
         </div>
       </div>
 
+      {/* Persistent Global Publish Control Bar */}
+      <AdminPublishBar
+        token={adminToken}
+        publishStatus={catalog?.publishStatus}
+        onRefresh={reloadAll}
+        onOpenPublishTab={() => setSection('publish')}
+        onSuccess={flashSuccess}
+        onError={flashError}
+      />
+
       {/* Status feedback */}
       {(busyMsg || successMsg || errorMsg) && (
         <div className="border-b border-white/10 px-5 py-2 text-xs">
@@ -1692,6 +1723,91 @@ export function AdminPanel({
               maps={maps}
               propsList={propsList}
               onPreview={setPreviewModel}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
+          )}
+
+          {/* 16.48. OPEN-WORLD COLLISION MANAGER */}
+          {section === 'collisions' && (
+            <AdminCollisionSection
+              token={adminToken}
+              propsList={propsList}
+              onRefresh={reloadAll}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
+          )}
+
+          {/* 16.485. GLOBAL PUBLISH & VERSION CONTROL */}
+          {section === 'publish' && (
+            <AdminPublishSection
+              token={adminToken}
+              onRefresh={reloadAll}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
+          )}
+
+          {/* 16.488. ADMOB & WEBSITE AD MANAGEMENT */}
+          {section === 'ads' && (
+            <AdminAdManagerSection
+              token={adminToken}
+              initialConfig={catalog?.adConfig}
+              onRefresh={reloadAll}
+              onOpenPublishTab={() => setSection('publish')}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
+          )}
+
+          {/* 16.49. OPEN WORLD MAP MANAGER */}
+          {section === 'open_world' && (
+            <AdminOpenWorldSection
+              token={adminToken}
+              maps={maps}
+              openWorldState={catalog?.openWorldState}
+              onRefresh={reloadAll}
+              onPreview={setPreviewModel}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
+          )}
+
+          {/* 16.50. UNIVERSAL BULK ASSET MANAGER */}
+          {section === 'universal_import' && (
+            <AdminUniversalBulkImport
+              token={adminToken}
+              existingCars={cars}
+              existingProps={propsList}
+              onRefresh={reloadAll}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
+          )}
+
+          {/* 16.51. 3D WORLD EDITOR & AI SMART WORLD BUILDER */}
+          {section === 'world_editor' && (
+            <AdminWorldEditorSection
+              token={adminToken}
+              propsList={propsList}
+              openWorldState={catalog?.openWorldState}
+              initialPlacements={catalog?.worldPlacements}
+              initialDistConfig={catalog?.worldDistributionConfig}
+              worldLayoutBackups={catalog?.worldLayoutBackups}
+              onRefresh={reloadAll}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
+          )}
+
+          {/* 16.52. AI CIVILIAN TRAFFIC MANAGER */}
+          {section === 'traffic' && (
+            <AdminTrafficSection
+              token={adminToken}
+              cars={cars}
+              trafficConfig={catalog?.trafficConfig}
+              onRefresh={reloadAll}
               onSuccess={flashSuccess}
               onError={flashError}
             />

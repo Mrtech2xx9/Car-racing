@@ -26,7 +26,8 @@ export interface WalletTransaction {
     | 'garage'
     | 'dealership'
     | 'upgrade'
-    | 'customization';
+    | 'customization'
+    | 'rewarded_ad';
   label: string;
   amount: number; // positive for earn, negative for spend
   currency: 'coins' | 'diamonds';

@@ -17,6 +17,13 @@ import {
   createWetRoadUniforms,
   WetRoadUniforms,
 } from './wetRoadShader';
+import {
+  FlexibleImpactEvent,
+  makeBoxCollider,
+  makeCircleCollider,
+  SpatialCollisionGrid,
+  WorldCollider,
+} from './collisionSystem';
 
 export interface TrafficLightNode {
   x: number;
@@ -55,6 +62,9 @@ export interface TrafficWaypoint {
 export interface OpenWorldBuild {
   group: THREE.Group;
   colliders: WorldColliderAabb[];
+  worldColliders: WorldCollider[];
+  collisionGrid: SpatialCollisionGrid;
+  triggerFlexibleHit: (ev: FlexibleImpactEvent) => void;
   trafficRoutes: TrafficWaypoint[][];
   trafficLights: TrafficLightNode[];
   serviceZones: ServiceZone[];
@@ -89,8 +99,16 @@ export function buildOpenWorld(
 ): OpenWorldBuild {
   const group = new THREE.Group();
   const colliders: WorldColliderAabb[] = [];
+  const worldColliders: WorldCollider[] = [];
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
+  let wColId = 0;
+  const pushBoxCol = (opts: Omit<Parameters<typeof makeBoxCollider>[0], 'id'>) => {
+    worldColliders.push(makeBoxCollider({ id: `ow-box-${wColId++}`, ...opts }));
+  };
+  const pushCircleCol = (opts: Omit<Parameters<typeof makeCircleCollider>[0], 'id'>) => {
+    worldColliders.push(makeCircleCollider({ id: `ow-cir-${wColId++}`, ...opts }));
+  };
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     geometries.push(g);
@@ -359,6 +377,17 @@ export function buildOpenWorld(
         maxZ: bz + side * (rw + 0.9) + 0.5,
         kind: 'barrier',
       });
+      pushBoxCol({
+        minX: 247,
+        maxX: 343,
+        minZ: bz + side * (rw + 0.9) - 0.55,
+        maxZ: bz + side * (rw + 0.9) + 0.55,
+        minY: -0.5,
+        maxY: 2.2,
+        category: 'barrier',
+        label: 'Bridge Guardrail',
+        blocksCamera: false,
+      });
     }
   });
   bDecks.computeBoundingSphere();
@@ -370,18 +399,30 @@ export function buildOpenWorld(
   const pierInst = new THREE.InstancedMesh(pierGeo, concreteMat, bridgeZPositions.length * 2);
   let pierIdx = 0;
   bridgeZPositions.forEach((bz) => {
+    const zScale = Math.abs(bz) === 420 ? 1.25 : 0.95;
     for (const px of [272, 318]) {
       _dummy.position.set(px, -3.8, bz);
       _dummy.rotation.set(0, 0, 0);
-      _dummy.scale.set(1, 1, Math.abs(bz) === 420 ? 1.25 : 0.95);
+      _dummy.scale.set(1, 1, zScale);
       _dummy.updateMatrix();
       pierInst.setMatrixAt(pierIdx++, _dummy.matrix);
+      pushBoxCol({
+        minX: px - 1.6,
+        maxX: px + 1.6,
+        minZ: bz - 10 * zScale,
+        maxZ: bz + 10 * zScale,
+        minY: -7.8,
+        maxY: -0.1,
+        category: 'bridge',
+        label: 'Bridge Pier',
+        blocksCamera: false,
+      });
     }
   });
   pierInst.computeBoundingSphere();
   group.add(pierInst);
 
-  // Riverbank natural rock boulders (instanced)
+  // Riverbank natural rock boulders (instanced + solid sphere colliders)
   const bankRocks = new THREE.InstancedMesh(
     trackGeo(new THREE.DodecahedronGeometry(1, 1)),
     rockMat,
@@ -397,6 +438,17 @@ export function buildOpenWorld(
     _dummy.scale.set(rs * 1.35, rs * 0.68, rs * 1.15);
     _dummy.updateMatrix();
     bankRocks.setMatrixAt(i, _dummy.matrix);
+    pushCircleCol({
+      cx: rx,
+      cz: rz,
+      radius: rs * 1.05,
+      minY: -1,
+      maxY: rs * 1.4,
+      category: 'rock',
+      shape: 'sphere',
+      label: 'Riverbank Boulder',
+      collisionType: 'solid',
+    });
   }
   bankRocks.computeBoundingSphere();
   group.add(bankRocks);
@@ -501,6 +553,29 @@ export function buildOpenWorld(
         maxZ: b.z + b.d / 2,
         kind: 'building',
       });
+      pushBoxCol({
+        minX: b.x - b.w / 2,
+        maxX: b.x + b.w / 2,
+        minZ: b.z - b.d / 2,
+        maxZ: b.z + b.d / 2,
+        minY: -1,
+        maxY: b.h,
+        category: 'building',
+        label: 'City Skyscraper',
+        blocksCamera: true,
+      });
+    } else if (Math.abs(b.x) - b.w / 2 < 700 && Math.abs(b.z) - b.d / 2 < 700) {
+      pushBoxCol({
+        minX: b.x - b.w / 2,
+        maxX: b.x + b.w / 2,
+        minZ: b.z - b.d / 2,
+        maxZ: b.z + b.d / 2,
+        minY: -1,
+        maxY: b.h,
+        category: 'building',
+        label: 'Skyline Tower',
+        blocksCamera: true,
+      });
     }
 
     if (b.glass) {
@@ -595,6 +670,17 @@ export function buildOpenWorld(
     maxZ: garageZ + 13,
     kind: 'building',
   });
+  pushBoxCol({
+    minX: garageX - 19,
+    maxX: garageX + 19,
+    minZ: garageZ - 13,
+    maxZ: garageZ + 13,
+    minY: -1,
+    maxY: 16,
+    category: 'building',
+    label: 'Parking Deck',
+    blocksCamera: true,
+  });
 
   // 6. Mountain Tunnel (along West Highway X=-420, Z=-260..-140)
   const tunnelArchMat = trackMat(
@@ -614,6 +700,17 @@ export function buildOpenWorld(
       minZ: -255,
       maxZ: -145,
       kind: 'wall',
+    });
+    pushBoxCol({
+      minX: -420 + side * 14.6 - 1.6,
+      maxX: -420 + side * 14.6 + 1.6,
+      minZ: -255,
+      maxZ: -145,
+      minY: -1,
+      maxY: 12,
+      category: 'tunnel',
+      label: 'Tunnel Wall',
+      blocksCamera: true,
     });
   }
   const tunnelRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(33, 4.5, 110)), rockMat);
@@ -637,6 +734,18 @@ export function buildOpenWorld(
     _dummy.scale.set(r * 1.2, r * 0.72, r * 1.4);
     _dummy.updateMatrix();
     moundInst.setMatrixAt(i, _dummy.matrix);
+    pushCircleCol({
+      cx: mx,
+      cz: mz,
+      radius: r * 0.92,
+      minY: -1,
+      maxY: r * 1.0,
+      category: 'rock',
+      shape: 'sphere',
+      label: 'Mountain Mound',
+      collisionType: 'solid',
+      blocksCamera: true,
+    });
   });
   moundInst.computeBoundingSphere();
   group.add(moundInst);
@@ -666,6 +775,17 @@ export function buildOpenWorld(
   hangar.position.set(600, 7, -210);
   group.add(hangar);
   colliders.push({ minX: 582, maxX: 618, minZ: -236, maxZ: -184, kind: 'building' });
+  pushBoxCol({
+    minX: 582,
+    maxX: 618,
+    minZ: -236,
+    maxZ: -184,
+    minY: -1,
+    maxY: 15,
+    category: 'building',
+    label: 'Airport Hangar',
+    blocksCamera: true,
+  });
   const towerShaft = new THREE.Mesh(
     trackGeo(new THREE.CylinderGeometry(3.2, 4.2, 34, 10)),
     sidewalkMat
@@ -677,6 +797,18 @@ export function buildOpenWorld(
   );
   towerCab.position.set(600, 35, -280);
   group.add(towerShaft, towerCab);
+  pushCircleCol({
+    cx: 600,
+    cz: -280,
+    radius: 4.15,
+    minY: -1,
+    maxY: 36,
+    category: 'building',
+    shape: 'cylinder',
+    label: 'Control Tower',
+    collisionType: 'solid',
+    blocksCamera: true,
+  });
 
   // 8. GPU-Instanced Village Houses (textured stucco facade + recessed windows + terracotta roofs)
   const cottageWallMat = trackMat(
@@ -723,6 +855,17 @@ export function buildOpenWorld(
     _dummy.updateMatrix();
     cotRoofs.setMatrixAt(i, _dummy.matrix);
     colliders.push({ minX: vx - 8, maxX: vx + 8, minZ: vz - 7, maxZ: vz + 7, kind: 'building' });
+    pushBoxCol({
+      minX: vx - 8,
+      maxX: vx + 8,
+      minZ: vz - 7,
+      maxZ: vz + 7,
+      minY: -1,
+      maxY: 12,
+      category: 'house',
+      label: 'Village Cottage',
+      blocksCamera: true,
+    });
   });
   cotWalls.computeBoundingSphere();
   cotRoofs.computeBoundingSphere();
@@ -780,6 +923,18 @@ export function buildOpenWorld(
         );
         p.position.set(x + px, 3.1, z + pz);
         group.add(p);
+        pushCircleCol({
+          cx: x + px,
+          cz: z + pz,
+          radius: 0.42,
+          minY: -0.5,
+          maxY: 6.5,
+          category: 'pillar',
+          shape: 'cylinder',
+          label: `${label} Pillar`,
+          collisionType: 'solid',
+          blocksCamera: false,
+        });
       }
     }
     serviceZones.push({ id, kind, label, x, z, radius: 9.5 });
@@ -941,6 +1096,70 @@ export function buildOpenWorld(
   );
   group.add(forest.group);
 
+  // Trunk-only cylinder colliders for ALL procedural trees (canopies/leaves stay non-solid!)
+  for (let i = 0; i < treePlacements.length; i++) {
+    const t = treePlacements[i];
+    const trunkR =
+      t.species === 'broadleaf' ? 0.62 * t.scale : t.species === 'conifer' ? 0.48 * t.scale : 0.38 * t.scale;
+    pushCircleCol({
+      cx: t.x,
+      cz: t.z,
+      radius: trunkR,
+      minY: -0.5,
+      maxY: 11 * t.scale,
+      category: 'tree',
+      shape: 'cylinder',
+      label: t.species === 'palm' ? 'Palm Trunk' : t.species === 'conifer' ? 'Conifer Trunk' : 'Broadleaf Trunk',
+      collisionType: 'tree',
+      blocksCamera: false,
+    });
+  }
+
+  // Flexible roadside bushes that bend & spring back when brushed by vehicles
+  interface BushFlexState {
+    x: number;
+    z: number;
+    rot: number;
+    scale: number;
+    tiltX: number;
+    tiltZ: number;
+    active: boolean;
+  }
+  const bushStates: BushFlexState[] = bushPlacements.map((b, i) => {
+    pushCircleCol({
+      cx: b.x,
+      cz: b.z,
+      radius: 1.05 * b.scale,
+      minY: -0.2,
+      maxY: 2.2 * b.scale,
+      category: 'bush',
+      shape: 'cylinder',
+      label: 'Roadside Bush',
+      collisionType: 'flexible',
+      dragFactor: 0.968,
+      flexibleIndex: i,
+      blocksCamera: false,
+    });
+    return { x: b.x, z: b.z, rot: b.rot, scale: b.scale, tiltX: 0, tiltZ: 0, active: false };
+  });
+  const activeFlexIndices: number[] = [];
+  const triggerFlexibleHit = (ev: FlexibleImpactEvent) => {
+    const idx = ev.collider.flexibleIndex;
+    if (idx === undefined || idx < 0 || idx >= bushStates.length || !forest.bushMesh) return;
+    const st = bushStates[idx];
+    const spdNorm = Math.min(1, ev.speed / 18);
+    const inv = 1 / Math.max(0.1, ev.speed);
+    const pushX = ev.velX * inv * spdNorm * 0.72;
+    const pushZ = ev.velZ * inv * spdNorm * 0.72;
+    // Tilt top away from impact direction (rotate around Z tilts X, rotate around X tilts Z)
+    st.tiltZ = Math.max(-0.85, Math.min(0.85, -pushX));
+    st.tiltX = Math.max(-0.85, Math.min(0.85, pushZ));
+    if (!st.active) {
+      st.active = true;
+      activeFlexIndices.push(idx);
+    }
+  };
+
   // 12. GPU-Instanced Streetlights + single-draw-call Volumetric Beam Cones
   const lampPositions: Array<{ x: number; y: number; z: number }> = [];
   for (let p = -360; p <= 360; p += 52) {
@@ -971,6 +1190,18 @@ export function buildOpenWorld(
     _dummy.position.set(lp.x, 8.5, lp.z);
     _dummy.updateMatrix();
     bulbs.setMatrixAt(i, _dummy.matrix);
+    pushCircleCol({
+      cx: lp.x,
+      cz: lp.z,
+      radius: 0.24,
+      minY: -0.5,
+      maxY: 9.0,
+      category: 'pole',
+      shape: 'cylinder',
+      label: 'Streetlight Pole',
+      collisionType: 'solid',
+      blocksCamera: false,
+    });
   });
   poles.computeBoundingSphere();
   bulbs.computeBoundingSphere();
@@ -1016,6 +1247,18 @@ export function buildOpenWorld(
     );
     greenMesh.position.set(sig.x, 5.55, sig.z);
     group.add(pole, box, redMesh, yellowMesh, greenMesh);
+    pushCircleCol({
+      cx: sig.x,
+      cz: sig.z,
+      radius: 0.25,
+      minY: -0.5,
+      maxY: 7.5,
+      category: 'pole',
+      shape: 'cylinder',
+      label: 'Traffic Signal Pole',
+      collisionType: 'solid',
+      blocksCamera: false,
+    });
     trafficLights.push({
       ...sig,
       redMesh,
@@ -1075,6 +1318,18 @@ export function buildOpenWorld(
     _dummy.position.set(ux, 10.0, uz);
     _dummy.updateMatrix();
     uArmInst.setMatrixAt(i, _dummy.matrix);
+    pushCircleCol({
+      cx: ux,
+      cz: uz,
+      radius: 0.28,
+      minY: -0.5,
+      maxY: 11.0,
+      category: 'pole',
+      shape: 'cylinder',
+      label: 'Electric Utility Pole',
+      collisionType: 'solid',
+      blocksCamera: false,
+    });
     if (i > 0) {
       const prevZ = utilPolesZ[i - 1];
       if (Math.abs(uz - prevZ) < 60) {
@@ -1123,6 +1378,21 @@ export function buildOpenWorld(
     post2.position.z = 2.7;
     sh.add(roof, back, bench, post1, post2);
     group.add(sh);
+    const absCos = Math.abs(Math.cos(yaw));
+    const absSin = Math.abs(Math.sin(yaw));
+    const hw = 1.3 * absCos + 3.1 * absSin;
+    const hd = 1.3 * absSin + 3.1 * absCos;
+    pushBoxCol({
+      minX: sx - hw,
+      maxX: sx + hw,
+      minZ: sz - hd,
+      maxZ: sz + hd,
+      minY: -0.5,
+      maxY: 3.3,
+      category: 'shelter',
+      label: 'Bus Shelter',
+      blocksCamera: false,
+    });
   });
 
   // 13e. Raised City Curb Strips around central avenue blocks
@@ -1176,11 +1446,18 @@ export function buildOpenWorld(
     ],
   ];
 
+  // Build fast cell-based spatial hash grid for all open-world colliders
+  const collisionGrid = new SpatialCollisionGrid(32);
+  collisionGrid.rebuild(worldColliders);
+
   let cycleTimer = 0;
 
   return {
     group,
     colliders,
+    worldColliders,
+    collisionGrid,
+    triggerFlexibleHit,
     trafficRoutes,
     trafficLights,
     serviceZones,
@@ -1210,29 +1487,42 @@ export function buildOpenWorld(
       const zPhase = cycleTimer < 6 ? 'green' : cycleTimer < 8 ? 'yellow' : 'red';
       const xPhase = cycleTimer < 8 ? 'red' : cycleTimer < 14 ? 'green' : 'yellow';
 
-      for (const sig of trafficLights) {
+      const prevZPhase = trafficLights.length > 0 ? (trafficLights[0].axis === 'z' ? trafficLights[0].state : undefined) : undefined;
+      let anyLightChanged = prevZPhase === undefined;
+      for (let i = 0; i < trafficLights.length; i++) {
+        const sig = trafficLights[i];
         const st = sig.axis === 'z' ? zPhase : xPhase;
-        sig.state = st;
-        const rMat = sig.redMesh.material as THREE.MeshBasicMaterial;
-        const yMat = sig.yellowMesh.material as THREE.MeshBasicMaterial;
-        const gMat = sig.greenMesh.material as THREE.MeshBasicMaterial;
-        if (st === 'red') rMat.color.setRGB(2.4, 0.14, 0.12);
-        else rMat.color.setHex(0x3b1111);
-        if (st === 'yellow') yMat.color.setRGB(2.2, 1.75, 0.15);
-        else yMat.color.setHex(0x3b3311);
-        if (st === 'green') gMat.color.setRGB(0.2, 2.1, 0.55);
-        else gMat.color.setHex(0x113b22);
+        if (sig.state !== st) {
+          sig.state = st;
+          anyLightChanged = true;
+          const rMat = sig.redMesh.material as THREE.MeshBasicMaterial;
+          const yMat = sig.yellowMesh.material as THREE.MeshBasicMaterial;
+          const gMat = sig.greenMesh.material as THREE.MeshBasicMaterial;
+          if (st === 'red') rMat.color.setRGB(2.4, 0.14, 0.12);
+          else rMat.color.setHex(0x3b1111);
+          if (st === 'yellow') yMat.color.setRGB(2.2, 1.75, 0.15);
+          else yMat.color.setHex(0x3b3311);
+          if (st === 'green') gMat.color.setRGB(0.2, 2.1, 0.55);
+          else gMat.color.setHex(0x113b22);
+        }
       }
+      void anyLightChanged;
 
       // Dynamic PBR wetness, puddle ripples & sky/planar reflection on Open World asphalt
       const wetness = Math.min(1, rainAmount * 1.15);
       const reflScale = roadUniforms.uReflections.value > 0.5 ? 1.0 : 0.12;
-      roadMat.roughness = THREE.MathUtils.lerp(0.84, reflScale > 0.5 ? 0.14 : 0.52, wetness);
-      roadMat.metalness = THREE.MathUtils.lerp(0.08, 0.42 * reflScale, wetness);
-      roadMat.clearcoat = THREE.MathUtils.lerp(0.04, 0.92 * reflScale, wetness);
-      roadMat.clearcoatRoughness = THREE.MathUtils.lerp(0.28, 0.05, wetness);
-      roadMat.envMapIntensity = THREE.MathUtils.lerp(0.95, 2.1, wetness) * reflScale;
-      roadMat.color.setScalar(THREE.MathUtils.lerp(1.0, 0.64, wetness));
+      if (
+        Math.abs(roadUniforms.uWetness.value - wetness) > 0.002 ||
+        Math.abs((roadMat.userData.__lastReflScale ?? -1) - reflScale) > 0.01
+      ) {
+        roadMat.userData.__lastReflScale = reflScale;
+        roadMat.roughness = THREE.MathUtils.lerp(0.84, reflScale > 0.5 ? 0.14 : 0.52, wetness);
+        roadMat.metalness = THREE.MathUtils.lerp(0.08, 0.42 * reflScale, wetness);
+        roadMat.clearcoat = THREE.MathUtils.lerp(0.04, 0.92 * reflScale, wetness);
+        roadMat.clearcoatRoughness = THREE.MathUtils.lerp(0.28, 0.05, wetness);
+        roadMat.envMapIntensity = THREE.MathUtils.lerp(0.95, 2.1, wetness) * reflScale;
+        roadMat.color.setScalar(THREE.MathUtils.lerp(1.0, 0.64, wetness));
+      }
       roadUniforms.uTime.value = time;
       roadUniforms.uWetness.value = wetness;
       roadUniforms.uRain.value = rainAmount;
@@ -1256,12 +1546,40 @@ export function buildOpenWorld(
       // Single-draw-call volumetric streetlight beams
       lampBeams.update(lampGlow, fogOrDust + rainAmount * 0.4, time, volumetricEnabled);
 
-      parkingBays.forEach((b, idx) => {
-        b.marker.visible = idx === activeParkingIdx;
-        const m = b.marker.material as THREE.MeshBasicMaterial;
-        m.opacity =
-          idx === activeParkingIdx ? 0.35 + Math.sin(performance.now() * 0.005) * 0.15 : 0;
-      });
+      // Smooth spring-back animation for bent roadside flexible bushes
+      if (forest.bushMesh && activeFlexIndices.length > 0) {
+        const decay = Math.exp(-dt * 3.8);
+        let dirty = false;
+        for (let i = activeFlexIndices.length - 1; i >= 0; i--) {
+          const bIdx = activeFlexIndices[i];
+          const st = bushStates[bIdx];
+          st.tiltX *= decay;
+          st.tiltZ *= decay;
+          if (Math.abs(st.tiltX) < 0.008 && Math.abs(st.tiltZ) < 0.008) {
+            st.tiltX = 0;
+            st.tiltZ = 0;
+            st.active = false;
+            activeFlexIndices.splice(i, 1);
+          }
+          _dummy.position.set(st.x, -0.06, st.z);
+          _dummy.rotation.set(st.tiltX, st.rot, st.tiltZ);
+          _dummy.scale.setScalar(st.scale);
+          _dummy.updateMatrix();
+          forest.bushMesh.setMatrixAt(bIdx, _dummy.matrix);
+          dirty = true;
+        }
+        if (dirty) forest.bushMesh.instanceMatrix.needsUpdate = true;
+      }
+
+      for (let idx = 0; idx < parkingBays.length; idx++) {
+        const b = parkingBays[idx];
+        const isActive = idx === activeParkingIdx;
+        if (b.marker.visible !== isActive) b.marker.visible = isActive;
+        if (isActive) {
+          const m = b.marker.material as THREE.MeshBasicMaterial;
+          m.opacity = 0.35 + Math.sin(time * 5.0) * 0.15;
+        }
+      }
     },
     dispose: () => {
       lampBeams.dispose();

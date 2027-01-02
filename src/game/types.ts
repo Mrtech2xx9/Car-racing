@@ -157,6 +157,8 @@ export interface GraphicsSettings {
   anisotropyLevel?: 1 | 2 | 4 | 8 | 16;
   environmentDetail?: 'low' | 'medium' | 'high';
   viewDistance?: number; // 0.7 .. 1.4
+  autoOptimize?: boolean;
+  showPerfOverlay?: boolean;
 }
 
 export interface AudioSettings {
@@ -694,6 +696,13 @@ export interface ServerPropItem {
   scale: number;
   yawOffsetDeg: number;
   collision?: boolean;
+  collisionEnabled?: boolean;
+  collisionType?: 'solid' | 'flexible' | 'tree' | 'none';
+  collisionShape?: 'auto' | 'box' | 'cylinder' | 'sphere' | 'trunk';
+  collisionRadius?: number;
+  collisionScale?: number;
+  collisionOffsetX?: number;
+  collisionOffsetZ?: number;
   lodLevel?: 'auto' | 'low' | 'medium' | 'high';
   density?: number; // 0.1..2.0
   assignedBiomes?: BiomeId[];
@@ -936,7 +945,465 @@ export interface CatalogResponse {
   };
   recentAudit?: AdminAuditLog[];
   zipImports?: ZipImportRecord[];
+  openWorldState?: OpenWorldState;
+  worldPlacements?: WorldPlacement[];
+  worldDistributionConfig?: WorldDistributionConfig;
+  worldLayoutBackups?: WorldLayoutBackupMeta[];
+  trafficConfig?: TrafficConfig;
+  publishMeta?: {
+    version: number;
+    versionTag: string;
+    publishedAt: number;
+    publishedBy: string;
+    checksum: string;
+  };
+  publishStatus?: PublishStatusSummary;
+  adConfig?: GlobalAdConfig;
 }
+
+export type AdPlatform = 'android' | 'web';
+export type AdFormat =
+  | 'banner'
+  | 'adaptive_banner'
+  | 'native'
+  | 'interstitial'
+  | 'rewarded'
+  | 'app_open';
+
+export type AdPlacementId =
+  | 'app_open_loading'
+  | 'main_menu_banner'
+  | 'main_menu_native'
+  | 'garage_native'
+  | 'dealership_native'
+  | 'career_interstitial'
+  | 'race_results_interstitial'
+  | 'pause_banner'
+  | 'other_screens_banner'
+  | 'rewarded_bonus';
+
+export interface AdPlacementConfig {
+  id: AdPlacementId;
+  label: string;
+  enabled: boolean;
+  format: AdFormat;
+  allowedFormats: AdFormat[];
+  adUnitId: string;
+  /** Minimum seconds before this placement may trigger again. */
+  cooldownSeconds: number;
+  /** Interstitials: show once every N completed events (e.g. 2 = every 2nd race). */
+  frequencyInterval: number;
+}
+
+export interface AdRewardConfig {
+  enabled: boolean;
+  rewardType: 'coins' | 'diamonds';
+  rewardAmount: number;
+  cooldownSeconds: number;
+  dailyCap: number;
+  label: string;
+}
+
+export interface AndroidAdMobConfig {
+  enabled: boolean;
+  testMode: boolean;
+  appId: string;
+  maxAdContentRating: 'G' | 'PG' | 'T';
+  tagForChildDirectedTreatment: boolean;
+  tagForUnderAgeOfConsent: boolean;
+  consentRequired: boolean;
+  globalInterstitialCooldownSec: number;
+  maxInterstitialsPerSession: number;
+  placements: Record<AdPlacementId, AdPlacementConfig>;
+}
+
+export interface WebAdConfig {
+  enabled: boolean;
+  provider: 'adsense' | 'custom_none';
+  publisherId: string; // e.g. ca-pub-XXXXXXXXXXXXXXXX
+  testMode: boolean;
+  consentRequired: boolean;
+  placements: {
+    main_menu_banner: { enabled: boolean; slotId: string; label: string };
+    garage_native: { enabled: boolean; slotId: string; label: string };
+    dealership_native: { enabled: boolean; slotId: string; label: string };
+    pause_banner: { enabled: boolean; slotId: string; label: string };
+  };
+}
+
+export interface GlobalAdConfig {
+  android: AndroidAdMobConfig;
+  web: WebAdConfig;
+  reward: AdRewardConfig;
+  updatedAt: number;
+}
+
+export interface AdGenuineStats {
+  totalLoaded: number;
+  totalImpressions: number;
+  totalFailed: number;
+  totalClosed: number;
+  totalRewardsCompleted: number;
+  totalCoinsRewarded: number;
+  totalDiamondsRewarded: number;
+  byPlacement: Record<string, { loaded: number; impressions: number; failed: number; rewards: number }>;
+  lastEventAt: number | null;
+  revenueReportingConnected: boolean;
+}
+
+/** Official Google AdMob test IDs — safe for development only, never for production revenue. */
+export const OFFICIAL_ADMOB_TEST_IDS = {
+  appId: 'ca-app-pub-3940256099942547~3347511713',
+  banner: 'ca-app-pub-3940256099942547/6300978111',
+  adaptive_banner: 'ca-app-pub-3940256099942547/9214589741',
+  interstitial: 'ca-app-pub-3940256099942547/1033173712',
+  rewarded: 'ca-app-pub-3940256099942547/5224354917',
+  native: 'ca-app-pub-3940256099942547/2247696110',
+  app_open: 'ca-app-pub-3940256099942547/9257395921',
+} as const;
+
+export const DEFAULT_GLOBAL_AD_CONFIG: GlobalAdConfig = {
+  android: {
+    enabled: false,
+    testMode: true,
+    appId: OFFICIAL_ADMOB_TEST_IDS.appId,
+    maxAdContentRating: 'PG',
+    tagForChildDirectedTreatment: false,
+    tagForUnderAgeOfConsent: false,
+    consentRequired: true,
+    globalInterstitialCooldownSec: 120,
+    maxInterstitialsPerSession: 6,
+    placements: {
+      app_open_loading: {
+        id: 'app_open_loading',
+        label: 'Game Opening (Loading Screen)',
+        enabled: true,
+        format: 'app_open',
+        allowedFormats: ['app_open'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.app_open,
+        cooldownSeconds: 240,
+        frequencyInterval: 1,
+      },
+      main_menu_banner: {
+        id: 'main_menu_banner',
+        label: 'Main Menu (Bottom Banner)',
+        enabled: true,
+        format: 'adaptive_banner',
+        allowedFormats: ['banner', 'adaptive_banner'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.adaptive_banner,
+        cooldownSeconds: 0,
+        frequencyInterval: 1,
+      },
+      main_menu_native: {
+        id: 'main_menu_native',
+        label: 'Main Menu (Native Card)',
+        enabled: false,
+        format: 'native',
+        allowedFormats: ['native'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.native,
+        cooldownSeconds: 0,
+        frequencyInterval: 1,
+      },
+      garage_native: {
+        id: 'garage_native',
+        label: 'Garage (Dedicated Space)',
+        enabled: true,
+        format: 'native',
+        allowedFormats: ['native', 'banner'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.native,
+        cooldownSeconds: 0,
+        frequencyInterval: 1,
+      },
+      dealership_native: {
+        id: 'dealership_native',
+        label: 'Car Dealership (Separate Section)',
+        enabled: true,
+        format: 'native',
+        allowedFormats: ['native', 'banner'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.native,
+        cooldownSeconds: 0,
+        frequencyInterval: 1,
+      },
+      career_interstitial: {
+        id: 'career_interstitial',
+        label: 'Career Mode (After Level Completion)',
+        enabled: true,
+        format: 'interstitial',
+        allowedFormats: ['interstitial'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.interstitial,
+        cooldownSeconds: 150,
+        frequencyInterval: 2,
+      },
+      race_results_interstitial: {
+        id: 'race_results_interstitial',
+        label: 'Race Results (After Results Screen)',
+        enabled: true,
+        format: 'interstitial',
+        allowedFormats: ['interstitial'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.interstitial,
+        cooldownSeconds: 120,
+        frequencyInterval: 2,
+      },
+      pause_banner: {
+        id: 'pause_banner',
+        label: 'Pause Menu (Below Menu)',
+        enabled: false,
+        format: 'banner',
+        allowedFormats: ['banner', 'adaptive_banner'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.banner,
+        cooldownSeconds: 0,
+        frequencyInterval: 1,
+      },
+      other_screens_banner: {
+        id: 'other_screens_banner',
+        label: 'Other Non-Gameplay Screens',
+        enabled: false,
+        format: 'adaptive_banner',
+        allowedFormats: ['banner', 'adaptive_banner'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.adaptive_banner,
+        cooldownSeconds: 0,
+        frequencyInterval: 1,
+      },
+      rewarded_bonus: {
+        id: 'rewarded_bonus',
+        label: 'Rewarded Video (Watch Ad for Bonus)',
+        enabled: true,
+        format: 'rewarded',
+        allowedFormats: ['rewarded'],
+        adUnitId: OFFICIAL_ADMOB_TEST_IDS.rewarded,
+        cooldownSeconds: 60,
+        frequencyInterval: 1,
+      },
+    },
+  },
+  web: {
+    enabled: false,
+    provider: 'custom_none',
+    publisherId: '',
+    testMode: true,
+    consentRequired: true,
+    placements: {
+      main_menu_banner: { enabled: false, slotId: '', label: 'Main Menu Web Banner' },
+      garage_native: { enabled: false, slotId: '', label: 'Garage Web Native Slot' },
+      dealership_native: { enabled: false, slotId: '', label: 'Dealership Web Native Slot' },
+      pause_banner: { enabled: false, slotId: '', label: 'Pause Menu Web Banner' },
+    },
+  },
+  reward: {
+    enabled: true,
+    rewardType: 'coins',
+    rewardAmount: 1500,
+    cooldownSeconds: 60,
+    dailyCap: 10,
+    label: 'Watch Ad for +1,500 Coins',
+  },
+  updatedAt: 0,
+};
+
+export interface PublishValidationCheck {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface PublishValidationResult {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+  checks: PublishValidationCheck[];
+  pendingChanges: string[];
+}
+
+export interface PublishedVersionMeta {
+  version: number;
+  versionTag: string;
+  publishedAt: number;
+  publishedBy: string;
+  notes: string;
+  summary: string[];
+  checksum: string;
+  sizeBytes: number;
+  isRollback?: boolean;
+  rolledBackFromVersion?: number;
+  stats: {
+    carsCount: number;
+    mapsCount: number;
+    propsCount: number;
+    bannersCount: number;
+    shopItemsCount: number;
+    placementsCount: number;
+    activeOpenWorldMapId: string;
+  };
+}
+
+export interface PublishStatusSummary {
+  currentVersion: number;
+  currentVersionTag: string;
+  previousVersion: number | null;
+  previousVersionTag: string | null;
+  publishedAt: number;
+  publishedBy: string;
+  hasUnpublishedChanges: boolean;
+  pendingChanges: string[];
+  draftChecksum: string;
+  liveChecksum: string;
+  versionsCount: number;
+}
+
+export type WorldZoneKind =
+  | 'residential'
+  | 'commercial'
+  | 'roadside'
+  | 'forest'
+  | 'nature'
+  | 'mountain'
+  | 'custom';
+
+export type WorldBuilderMode = 'automatic' | 'roadside-only' | 'nature-only' | 'manual';
+
+export interface OpenWorldRoadCorridor {
+  id: string;
+  label: string;
+  kind: 'road' | 'highway' | 'bridge' | 'tunnel' | 'intersection' | 'runway' | 'exclusion';
+  /** Polyline vertices in world XZ meters. For intersections/exclusions use 1 point + halfWidth as radius. */
+  points: Array<{ x: number; z: number }>;
+  /** Half-width of the drivable surface in meters. */
+  halfWidth: number;
+  /** Extra safety setback outside road edges in meters (sidewalk/clearance). */
+  clearance: number;
+  source: 'builtin' | 'detected' | 'manual';
+}
+
+export interface WorldPlacement {
+  id: string;
+  assetId: string;
+  assetName: string;
+  assetKind: EnvPropKind;
+  assetUrl?: string;
+  zone: WorldZoneKind;
+  x: number;
+  y: number;
+  z: number;
+  rotationY: number;
+  scale: number;
+  tintHex?: string;
+  collisionEnabled: boolean;
+  collisionRadius?: number;
+  source: 'auto' | 'manual';
+  locked?: boolean;
+}
+
+export interface WorldDistributionConfig {
+  mode: WorldBuilderMode;
+  density: number; // 0.1..2.0
+  minSpacing: number; // meters between any two assets
+  minSameModelDist: number; // meters before same assetId can repeat
+  roadClearance: number; // extra meters beyond road edge
+  scaleMin: number;
+  scaleMax: number;
+  allowRotationVariety: boolean;
+  allowTintVariety: boolean;
+  enableResidential: boolean;
+  enableCommercial: boolean;
+  enableRoadside: boolean;
+  enableForest: boolean;
+  enableNature: boolean;
+  seed: number;
+  worldRadius: number;
+}
+
+export const DEFAULT_WORLD_DISTRIBUTION_CONFIG: WorldDistributionConfig = {
+  mode: 'automatic',
+  density: 1.0,
+  minSpacing: 12,
+  minSameModelDist: 65,
+  roadClearance: 6,
+  scaleMin: 0.85,
+  scaleMax: 1.25,
+  allowRotationVariety: true,
+  allowTintVariety: true,
+  enableResidential: true,
+  enableCommercial: true,
+  enableRoadside: true,
+  enableForest: true,
+  enableNature: true,
+  seed: 2027,
+  worldRadius: 560,
+};
+
+export interface ArchivedOpenWorldMap {
+  id: string;
+  mapId: string;
+  name: string;
+  archivedAt: number;
+  archivedBy: string;
+}
+
+export interface OpenWorldState {
+  /** 'builtin' uses the built-in Dravyron Open World; otherwise a ServerMapItem id. */
+  activeMapId: string;
+  activeMapName: string;
+  archivedMaps: ArchivedOpenWorldMap[];
+  manualRoadCorridors: OpenWorldRoadCorridor[];
+  roadDetectionConfidence: 'high' | 'low';
+  publishedAt: number | null;
+  updatedAt: number;
+}
+
+export const DEFAULT_OPEN_WORLD_STATE: OpenWorldState = {
+  activeMapId: 'builtin',
+  activeMapName: 'Built-in Dravyron Open World',
+  archivedMaps: [],
+  manualRoadCorridors: [],
+  roadDetectionConfidence: 'high',
+  publishedAt: null,
+  updatedAt: 0,
+};
+
+export interface WorldLayoutBackupMeta {
+  id: string;
+  label: string;
+  createdAt: number;
+  actor: string;
+  placementCount: number;
+  activeMapId: string;
+}
+
+export interface TrafficConfig {
+  enabled: boolean;
+  density: TrafficDensity;
+  vehicleCount: number; // 0..280
+  speedMultiplier: number; // 0.3..2.0
+  spawnDistance: number; // meters
+  despawnDistance: number; // meters
+  enabledCarIds: string[]; // empty = all published imported cars
+  colorPalette: string[]; // hex colors used across instances
+  allowMultiColorSameModel: boolean;
+}
+
+export const DEFAULT_TRAFFIC_COLOR_PALETTE: string[] = [
+  '#f4f4f5', // White
+  '#18181b', // Black
+  '#dc2626', // Red
+  '#2563eb', // Blue
+  '#cbd5e1', // Silver
+  '#eab308', // Gold
+  '#16a34a', // Racing Green
+  '#f97316', // Sunset Orange
+];
+
+export const DEFAULT_TRAFFIC_CONFIG: TrafficConfig = {
+  enabled: true,
+  density: 'medium',
+  vehicleCount: 64,
+  speedMultiplier: 1.0,
+  spawnDistance: 320,
+  despawnDistance: 460,
+  enabledCarIds: [],
+  colorPalette: [...DEFAULT_TRAFFIC_COLOR_PALETTE],
+  allowMultiColorSameModel: true,
+};
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
   title: 'DRAVYRON RACING',

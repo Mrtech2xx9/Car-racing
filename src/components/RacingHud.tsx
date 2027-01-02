@@ -24,6 +24,7 @@ import {
   WeatherSettings,
   WEATHER_PRESETS,
 } from '../game/types';
+import { AdSlot } from './AdSlot';
 
 export interface LeaderboardEntry {
   id: string;
@@ -1005,6 +1006,8 @@ export const RacingHud = memo(function RacingHud({
                   Main Menu
                 </button>
               </div>
+              {/* Optional pause-only banner (strictly hidden during active gameplay & countdown) */}
+              <AdSlot placement="pause_banner" compact className="mt-3" />
             </div>
           )}
         </div>

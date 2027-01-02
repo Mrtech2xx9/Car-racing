@@ -47,6 +47,8 @@ export const GraphicsSettingsSchema = z.object({
   anisotropyLevel: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8), z.literal(16)]).optional(),
   environmentDetail: z.enum(['low', 'medium', 'high']).optional(),
   viewDistance: z.number().min(0.65).max(1.5).optional(),
+  autoOptimize: z.boolean().optional(),
+  showPerfOverlay: z.boolean().optional(),
 });
 
 export function validateGraphicsSettingsPatch(input: unknown): Partial<GraphicsSettings> {
@@ -514,5 +516,19 @@ export interface LiveEngineDiagnostics {
   textures: number;
   fps: number;
   frameMs: number;
+  p95FrameMs?: number;
+  minFrameMs?: number;
+  maxFrameMs?: number;
+  programs?: number;
+  visibleObjects?: number;
+  activePhysicsBodies?: number;
+  jsHeapUsedMb?: number | null;
+  jsHeapLimitMb?: number | null;
+  adaptiveDprScale?: number;
+  carTemplatesCached?: number;
+  propTemplatesCached?: number;
+  pendingCacheDisposals?: number;
+  bottlenecks?: string[];
+  renderErrorCount?: number;
   statsOverlayActive: boolean;
 }

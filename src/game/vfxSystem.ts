@@ -104,6 +104,7 @@ export class EnvironmentalVfxSystem {
   private glassActive = false;
   private flamesActive = false;
   private embersActive = false;
+  private ambientAccumDt = 0;
 
   constructor(isSoftwareGl = false) {
     this.isSoftwareGl = isSoftwareGl;
@@ -599,10 +600,18 @@ export class EnvironmentalVfxSystem {
       this.embersActive = alive > 0;
     }
 
+    // Throttle ambient leaf & pollen matrix uploads to ~30Hz on lower quality tiers (smooth motion, half the GPU upload)
+    this.ambientAccumDt += dt;
+    const ambientInterval = this.qualityScale <= 0.7 ? 0.032 : 0.0;
+    const shouldStepAmbient = ambientInterval === 0 || this.ambientAccumDt >= ambientInterval || !this.leavesSeeded || !this.pollenSeeded;
+    const ambientDt = shouldStepAmbient ? Math.min(0.08, this.ambientAccumDt) : 0;
+    if (shouldStepAmbient) this.ambientAccumDt = 0;
+
     // 6. Ambient Falling Fluttering Leaves (follows player box!)
     const showLeaves = this.biome !== 'metro' && snowAmount < 0.5;
     this.leafMesh.visible = showLeaves;
-    if (showLeaves) {
+    if (showLeaves && shouldStepAmbient) {
+      const dtAmb = ambientDt || dt;
       const span = 56;
       const half = span * 0.5;
       const activeLeaves = this.leafMesh.count;
@@ -619,11 +628,11 @@ export class EnvironmentalVfxSystem {
       }
       const rainBoost = 1.0 + rainAmount * 1.4;
       for (let i = 0; i < activeLeaves; i++) {
-        this.leaves.px[i] += (windX * 0.75 + Math.sin(t * 1.8 + i) * 0.85) * dt;
-        this.leaves.pz[i] += (windZ * 0.75 + Math.cos(t * 1.5 + i * 0.7) * 0.85) * dt;
-        this.leaves.py[i] -= (0.95 + (i % 5) * 0.16) * rainBoost * dt;
-        this.leaves.rx[i] += (1.6 + (i % 3) * 0.5) * dt;
-        this.leaves.ry[i] += (1.1 + (i % 4) * 0.35) * dt;
+        this.leaves.px[i] += (windX * 0.75 + Math.sin(t * 1.8 + i) * 0.85) * dtAmb;
+        this.leaves.pz[i] += (windZ * 0.75 + Math.cos(t * 1.5 + i * 0.7) * 0.85) * dtAmb;
+        this.leaves.py[i] -= (0.95 + (i % 5) * 0.16) * rainBoost * dtAmb;
+        this.leaves.rx[i] += (1.6 + (i % 3) * 0.5) * dtAmb;
+        this.leaves.ry[i] += (1.1 + (i % 4) * 0.35) * dtAmb;
 
         if (this.leaves.py[i] < anchorY + 0.15) this.leaves.py[i] = anchorY + 16;
         if (this.leaves.px[i] - anchorX > half) this.leaves.px[i] -= span;
@@ -643,7 +652,8 @@ export class EnvironmentalVfxSystem {
     // 7. Ambient Sunlit Floating Wind Dust / Golden Pollen Motes
     const showPollen = rainAmount < 0.35 && dayAmount > 0.18;
     this.pollenMesh.visible = showPollen;
-    if (showPollen) {
+    if (showPollen && shouldStepAmbient) {
+      const dtAmb = ambientDt || dt;
       const span = 42;
       const half = span * 0.5;
       const activePollen = this.pollenMesh.count;
@@ -657,9 +667,9 @@ export class EnvironmentalVfxSystem {
         }
       }
       for (let i = 0; i < activePollen; i++) {
-        this.pollen.px[i] += (windX * 0.45 + Math.sin(t * 0.9 + i * 1.1) * 0.45) * dt;
-        this.pollen.py[i] += Math.sin(t * 0.75 + i * 0.6) * 0.28 * dt;
-        this.pollen.pz[i] += (windZ * 0.45 + Math.cos(t * 0.8 + i * 1.4) * 0.45) * dt;
+        this.pollen.px[i] += (windX * 0.45 + Math.sin(t * 0.9 + i * 1.1) * 0.45) * dtAmb;
+        this.pollen.py[i] += Math.sin(t * 0.75 + i * 0.6) * 0.28 * dtAmb;
+        this.pollen.pz[i] += (windZ * 0.45 + Math.cos(t * 0.8 + i * 1.4) * 0.45) * dtAmb;
 
         if (this.pollen.px[i] - anchorX > half) this.pollen.px[i] -= span;
         else if (this.pollen.px[i] - anchorX < -half) this.pollen.px[i] += span;

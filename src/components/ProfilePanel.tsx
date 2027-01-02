@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Award,
@@ -6,18 +6,37 @@ import {
   CheckCircle2,
   Clock,
   Compass,
+  Database,
   Diamond,
+  Download,
   Flag,
   Gauge,
+  HardDrive,
   Loader2,
+  PlusCircle,
   Star,
   Trophy,
+  Upload,
   UserCheck,
+  Users,
   Wallet,
 } from 'lucide-react';
 import { checkUsernameAvailability, claimUsername } from '../game/catalogClient';
 import { OPEN_WORLD_LANDMARKS } from '../game/economy';
-import { PlayerProfile, xpForNextLevel } from '../game/playerProfile';
+import {
+  getPlayerStorageStatus,
+  type LocalPlayerSlotSummary,
+  subscribePlayerStorageStatus,
+} from '../game/playerLocalStorage';
+import {
+  createNewLocalDriverProfile,
+  exportPlayerBackupJsonString,
+  listDevicePlayerProfiles,
+  PlayerProfile,
+  restorePlayerBackupFromJson,
+  switchLocalDriverProfile,
+  xpForNextLevel,
+} from '../game/playerProfile';
 import { USERNAME_MAX_LEN, normalizeUsernameKey, validateUsernameFormat } from '../game/usernameUtils';
 import { formatRaceTime } from './RacingHud';
 
@@ -25,6 +44,7 @@ interface ProfilePanelProps {
   profile: PlayerProfile;
   ownedCarCount: number;
   onRename: (name: string) => void;
+  onSwitchOrRestoreProfile?: (nextProfile: PlayerProfile) => void;
 }
 
 type CheckState =
@@ -34,10 +54,34 @@ type CheckState =
   | { kind: 'unavailable'; message: string }
   | { kind: 'saved'; name: string };
 
-export function ProfilePanel({ profile, ownedCarCount, onRename }: ProfilePanelProps) {
+export function ProfilePanel({
+  profile,
+  ownedCarCount,
+  onRename,
+  onSwitchOrRestoreProfile,
+}: ProfilePanelProps) {
   const [draftName, setDraftName] = useState(profile.playerName);
   const [checkState, setCheckState] = useState<CheckState>({ kind: 'idle' });
   const [submitting, setSubmitting] = useState(false);
+  const [storageStatus, setStorageStatus] = useState(() => getPlayerStorageStatus());
+  const [localSlots, setLocalSlots] = useState<LocalPlayerSlotSummary[]>([]);
+  const [newDriverName, setNewDriverName] = useState('');
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshSlots = async () => {
+    const slots = await listDevicePlayerProfiles();
+    setLocalSlots(slots);
+  };
+
+  useEffect(() => {
+    void refreshSlots();
+    const unsub = subscribePlayerStorageStatus(() => {
+      setStorageStatus(getPlayerStorageStatus());
+    });
+    return unsub;
+  }, [profile.playerKey]);
 
   useEffect(() => {
     setDraftName(profile.playerName);
@@ -315,6 +359,231 @@ export function ProfilePanel({ profile, ownedCarCount, onRename }: ProfilePanelP
                 </div>
               ))}
             </div>
+          )}
+        </div>
+
+        {/* Device Local Storage, Multi-Driver Slots & Verified Backup / Restore */}
+        <div className="rounded-xl border border-sky-500/25 bg-zinc-900/65 p-4 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 font-display text-xs font-bold uppercase tracking-wider text-sky-300">
+                <Database className="h-3.5 w-3.5" />
+                Device Local Storage &amp; Backups
+              </div>
+              <p className="mt-0.5 text-[11px] text-zinc-400">
+                Your cars, coins, diamonds, upgrades, Career progress, and settings save strictly on this device (never uploaded to the central admin database).
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono-tech text-[10px] text-emerald-300">
+              <HardDrive className="h-3 w-3" />
+              {storageStatus.activeBackend === 'android_native'
+                ? 'Android Persistent Storage'
+                : storageStatus.activeBackend === 'indexeddb'
+                  ? 'IndexedDB Local Engine'
+                  : 'Local Storage Fallback'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 text-[11px]">
+            <div className="rounded-lg border border-white/10 bg-zinc-950/75 p-2.5">
+              <div className="text-zinc-500">Saved Profiles on Device</div>
+              <div className="mt-0.5 font-mono-tech font-bold text-white">{Math.max(1, localSlots.length)}</div>
+            </div>
+            <div className="rounded-lg border border-white/10 bg-zinc-950/75 p-2.5">
+              <div className="text-zinc-500">Last Auto-Save</div>
+              <div className="mt-0.5 font-mono-tech font-bold text-zinc-200">
+                {storageStatus.lastSavedAt
+                  ? new Date(storageStatus.lastSavedAt).toLocaleTimeString()
+                  : 'Active'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-white/10 bg-zinc-950/75 p-2.5 col-span-2 sm:col-span-1">
+              <div className="text-zinc-500">Persistence Lock</div>
+              <div className="mt-0.5 font-mono-tech font-bold text-sky-300">
+                {storageStatus.persistentGranted === true
+                  ? 'Granted'
+                  : storageStatus.persistentGranted === false
+                    ? 'Standard Quota'
+                    : 'Auto'}
+              </div>
+            </div>
+          </div>
+
+          {/* Manual Backup & Restore */}
+          <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+            <button
+              type="button"
+              onClick={() => {
+                const json = exportPlayerBackupJsonString(profile);
+                const blob = new Blob([json], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `dravyron-save-${profile.playerName.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                setBackupNotice({
+                  ok: true,
+                  text: `Exported verified backup for "${profile.playerName}".`,
+                });
+              }}
+              className="btn-feedback inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download Backup (.json)
+            </button>
+
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={async (e: ChangeEvent<HTMLInputElement>) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                setStorageBusy(true);
+                try {
+                  const text = await file.text();
+                  const restored = await restorePlayerBackupFromJson(text);
+                  if (!restored.ok) {
+                    setBackupNotice({ ok: false, text: restored.error });
+                  } else {
+                    onSwitchOrRestoreProfile?.(restored.profile);
+                    await refreshSlots();
+                    setBackupNotice({
+                      ok: true,
+                      text: `Restored "${restored.profile.playerName}" (${restored.profile.credits.toLocaleString()} coins, ${restored.profile.ownedCarIds.length} cars) to this device.`,
+                    });
+                  }
+                } finally {
+                  setStorageBusy(false);
+                }
+              }}
+            />
+            <button
+              type="button"
+              disabled={storageBusy}
+              onClick={() => restoreInputRef.current?.click()}
+              className="btn-feedback inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Restore Backup (.json)
+            </button>
+          </div>
+
+          {/* Multi-Driver Isolated Local Slots */}
+          {onSwitchOrRestoreProfile && (
+            <div className="space-y-2 border-t border-white/10 pt-3">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                <Users className="h-3.5 w-3.5 text-amber-400" />
+                Separate Driver Slots on This Device
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={USERNAME_MAX_LEN}
+                  value={newDriverName}
+                  onChange={(e) => setNewDriverName(e.target.value)}
+                  placeholder="New driver name (optional)"
+                  className="w-full max-w-[210px] rounded-lg border border-white/15 bg-zinc-950 px-2.5 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={storageBusy}
+                  onClick={async () => {
+                    setStorageBusy(true);
+                    try {
+                      const created = await createNewLocalDriverProfile(newDriverName);
+                      setNewDriverName('');
+                      onSwitchOrRestoreProfile(created);
+                      await refreshSlots();
+                      setBackupNotice({
+                        ok: true,
+                        text: `Created isolated driver slot "${created.playerName}". Previous driver data remains untouched.`,
+                      });
+                    } finally {
+                      setStorageBusy(false);
+                    }
+                  }}
+                  className="btn-feedback inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                >
+                  <PlusCircle className="h-3.5 w-3.5" />
+                  Create Separate Player
+                </button>
+              </div>
+
+              {localSlots.length > 0 && (
+                <div className="grid gap-1.5 sm:grid-cols-2">
+                  {localSlots.map((slot) => {
+                    const isCurrent = slot.playerKey === profile.playerKey;
+                    return (
+                      <div
+                        key={slot.playerKey}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                          isCurrent
+                            ? 'border-amber-400/50 bg-amber-500/10'
+                            : 'border-white/10 bg-zinc-950/75'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-bold text-white">
+                            {slot.playerName}{' '}
+                            {isCurrent && (
+                              <span className="ml-1 rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] text-emerald-300">
+                                ACTIVE
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono-tech text-[10px] text-zinc-400">
+                            LVL {slot.level} · {slot.credits.toLocaleString()} C · {slot.diamonds} D · {slot.careerCount}/100
+                          </div>
+                        </div>
+                        {!isCurrent && (
+                          <button
+                            type="button"
+                            disabled={storageBusy}
+                            onClick={async () => {
+                              setStorageBusy(true);
+                              try {
+                                const switched = await switchLocalDriverProfile(slot.playerKey);
+                                if (switched) {
+                                  onSwitchOrRestoreProfile(switched);
+                                  setBackupNotice({
+                                    ok: true,
+                                    text: `Switched to "${switched.playerName}" without modifying other local profiles.`,
+                                  });
+                                }
+                              } finally {
+                                setStorageBusy(false);
+                              }
+                            }}
+                            className="shrink-0 rounded border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                          >
+                            Load
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {backupNotice && (
+            <p
+              className={`flex items-center gap-1.5 text-xs ${
+                backupNotice.ok ? 'text-emerald-300' : 'text-rose-300'
+              }`}
+            >
+              {backupNotice.ok ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{backupNotice.text}</span>
+            </p>
           )}
         </div>
       </div>

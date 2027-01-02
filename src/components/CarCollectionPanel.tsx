@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CarFront, Check } from 'lucide-react';
 import { CAR_CATEGORIES, CarModelSpec } from '../game/types';
+import { AdSlot } from './AdSlot';
 
 interface CarCollectionPanelProps {
   cars: CarModelSpec[];
@@ -117,6 +118,8 @@ export function CarCollectionPanel({
           </div>
         )}
       </div>
+
+      <AdSlot placement="dealership_native" className="mb-3 px-6" />
     </div>
   );
 }

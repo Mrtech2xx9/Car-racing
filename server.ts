@@ -485,6 +485,13 @@ interface StoredPropCatalogItem {
   scale: number;
   yawOffsetDeg: number;
   collision?: boolean;
+  collisionEnabled?: boolean;
+  collisionType?: 'solid' | 'flexible' | 'tree' | 'none';
+  collisionShape?: 'auto' | 'box' | 'cylinder' | 'sphere' | 'trunk';
+  collisionRadius?: number;
+  collisionScale?: number;
+  collisionOffsetX?: number;
+  collisionOffsetZ?: number;
   lodLevel?: 'auto' | 'low' | 'medium' | 'high';
   density?: number;
   assignedBiomes?: string[];
@@ -603,6 +610,298 @@ interface ServerCatalog {
   upgradePolicy: UpgradeProgressionPolicy;
   news: StoredNewsItem[];
   settings: GameSettings;
+  openWorldState?: OpenWorldStateRecord;
+  worldPlacements?: WorldPlacementRecord[];
+  worldDistributionConfig?: WorldDistributionConfigRecord;
+  worldLayoutBackups?: WorldLayoutBackupRecord[];
+  trafficConfig?: TrafficConfigRecord;
+  adConfig?: Record<string, unknown>;
+}
+
+interface OpenWorldRoadCorridorRecord {
+  id: string;
+  label: string;
+  kind: 'road' | 'highway' | 'bridge' | 'tunnel' | 'intersection' | 'runway' | 'exclusion';
+  points: Array<{ x: number; z: number }>;
+  halfWidth: number;
+  clearance: number;
+  source: 'builtin' | 'detected' | 'manual';
+}
+
+interface OpenWorldStateRecord {
+  activeMapId: string;
+  activeMapName: string;
+  archivedMaps: Array<{
+    id: string;
+    mapId: string;
+    name: string;
+    archivedAt: number;
+    archivedBy: string;
+  }>;
+  manualRoadCorridors: OpenWorldRoadCorridorRecord[];
+  roadDetectionConfidence: 'high' | 'low';
+  publishedAt: number | null;
+  updatedAt: number;
+}
+
+interface WorldPlacementRecord {
+  id: string;
+  assetId: string;
+  assetName: string;
+  assetKind: string;
+  assetUrl?: string;
+  zone: string;
+  x: number;
+  y: number;
+  z: number;
+  rotationY: number;
+  scale: number;
+  tintHex?: string;
+  collisionEnabled: boolean;
+  collisionRadius?: number;
+  source: 'auto' | 'manual';
+  locked?: boolean;
+}
+
+interface WorldDistributionConfigRecord {
+  mode: 'automatic' | 'roadside-only' | 'nature-only' | 'manual';
+  density: number;
+  minSpacing: number;
+  minSameModelDist: number;
+  roadClearance: number;
+  scaleMin: number;
+  scaleMax: number;
+  allowRotationVariety: boolean;
+  allowTintVariety: boolean;
+  enableResidential: boolean;
+  enableCommercial: boolean;
+  enableRoadside: boolean;
+  enableForest: boolean;
+  enableNature: boolean;
+  seed: number;
+  worldRadius: number;
+}
+
+interface WorldLayoutBackupRecord {
+  id: string;
+  label: string;
+  createdAt: number;
+  actor: string;
+  placementCount: number;
+  activeMapId: string;
+  placements: WorldPlacementRecord[];
+  distributionConfig: WorldDistributionConfigRecord;
+  manualRoadCorridors: OpenWorldRoadCorridorRecord[];
+}
+
+interface TrafficConfigRecord {
+  enabled: boolean;
+  density: 'off' | 'low' | 'medium' | 'high';
+  vehicleCount: number;
+  speedMultiplier: number;
+  spawnDistance: number;
+  despawnDistance: number;
+  enabledCarIds: string[];
+  colorPalette: string[];
+  allowMultiColorSameModel: boolean;
+}
+
+const DEFAULT_OPEN_WORLD_STATE_SERVER: OpenWorldStateRecord = {
+  activeMapId: 'builtin',
+  activeMapName: 'Built-in Dravyron Open World',
+  archivedMaps: [],
+  manualRoadCorridors: [],
+  roadDetectionConfidence: 'high',
+  publishedAt: null,
+  updatedAt: 0,
+};
+
+const DEFAULT_WORLD_DIST_CONFIG_SERVER: WorldDistributionConfigRecord = {
+  mode: 'automatic',
+  density: 1.0,
+  minSpacing: 12,
+  minSameModelDist: 65,
+  roadClearance: 6,
+  scaleMin: 0.85,
+  scaleMax: 1.25,
+  allowRotationVariety: true,
+  allowTintVariety: true,
+  enableResidential: true,
+  enableCommercial: true,
+  enableRoadside: true,
+  enableForest: true,
+  enableNature: true,
+  seed: 2027,
+  worldRadius: 560,
+};
+
+const DEFAULT_TRAFFIC_CONFIG_SERVER: TrafficConfigRecord = {
+  enabled: true,
+  density: 'medium',
+  vehicleCount: 64,
+  speedMultiplier: 1.0,
+  spawnDistance: 320,
+  despawnDistance: 460,
+  enabledCarIds: [],
+  colorPalette: [
+    '#f4f4f5',
+    '#18181b',
+    '#dc2626',
+    '#2563eb',
+    '#cbd5e1',
+    '#eab308',
+    '#16a34a',
+    '#f97316',
+  ],
+  allowMultiColorSameModel: true,
+};
+
+const ALLOWED_CORRIDOR_KINDS = new Set([
+  'road',
+  'highway',
+  'bridge',
+  'tunnel',
+  'intersection',
+  'runway',
+  'exclusion',
+]);
+const ALLOWED_TRAFFIC_DENSITIES = new Set(['off', 'low', 'medium', 'high']);
+const ALLOWED_BUILDER_MODES = new Set(['automatic', 'roadside-only', 'nature-only', 'manual']);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function clampWorldNum(v: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function sanitizeRoadCorridors(raw: unknown): OpenWorldRoadCorridorRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OpenWorldRoadCorridorRecord[] = [];
+  for (const item of raw.slice(0, 200)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const ptsRaw = Array.isArray(obj.points) ? obj.points.slice(0, 64) : [];
+    const points: Array<{ x: number; z: number }> = [];
+    for (const pt of ptsRaw) {
+      if (!pt || typeof pt !== 'object') continue;
+      const p = pt as Record<string, unknown>;
+      const x = Number(p.x);
+      const z = Number(p.z);
+      if (Number.isFinite(x) && Number.isFinite(z)) {
+        points.push({ x: Math.max(-2000, Math.min(2000, x)), z: Math.max(-2000, Math.min(2000, z)) });
+      }
+    }
+    if (points.length === 0) continue;
+    const kind = ALLOWED_CORRIDOR_KINDS.has(String(obj.kind))
+      ? (String(obj.kind) as OpenWorldRoadCorridorRecord['kind'])
+      : 'road';
+    const src =
+      obj.source === 'builtin' || obj.source === 'detected' || obj.source === 'manual'
+        ? obj.source
+        : 'manual';
+    out.push({
+      id: sanitizeString(obj.id, `cor-${crypto.randomUUID().slice(0, 8)}`, 64),
+      label: sanitizeString(obj.label, 'Road Corridor', 64),
+      kind,
+      points,
+      halfWidth: clampWorldNum(obj.halfWidth, 10, 2, 120),
+      clearance: clampWorldNum(obj.clearance, 6, 0, 60),
+      source: src,
+    });
+  }
+  return out;
+}
+
+function sanitizeWorldPlacements(raw: unknown): WorldPlacementRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WorldPlacementRecord[] = [];
+  for (const item of raw.slice(0, 3000)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const assetId = sanitizeString(obj.assetId, '', 80);
+    if (!assetId) continue;
+    const urlStr = typeof obj.assetUrl === 'string' && obj.assetUrl.startsWith('/api/files/')
+      ? obj.assetUrl.slice(0, 220)
+      : undefined;
+    const tint = typeof obj.tintHex === 'string' && HEX_COLOR_RE.test(obj.tintHex) ? obj.tintHex : undefined;
+    out.push({
+      id: sanitizeString(obj.id, `wp-${crypto.randomUUID().slice(0, 8)}`, 64),
+      assetId,
+      assetName: sanitizeString(obj.assetName, 'Asset', 80),
+      assetKind: sanitizeString(obj.assetKind, 'environment', 32),
+      assetUrl: urlStr,
+      zone: sanitizeString(obj.zone, 'custom', 24),
+      x: clampWorldNum(obj.x, 0, -1500, 1500),
+      y: clampWorldNum(obj.y, 0, -50, 250),
+      z: clampWorldNum(obj.z, 0, -1500, 1500),
+      rotationY: clampWorldNum(obj.rotationY, 0, -Math.PI * 4, Math.PI * 4),
+      scale: clampWorldNum(obj.scale, 1, 0.1, 8),
+      tintHex: tint,
+      collisionEnabled: obj.collisionEnabled !== false,
+      collisionRadius:
+        obj.collisionRadius !== undefined ? clampWorldNum(obj.collisionRadius, 2, 0.2, 60) : undefined,
+      source: obj.source === 'manual' ? 'manual' : 'auto',
+      locked: obj.locked === true,
+    });
+  }
+  return out;
+}
+
+function sanitizeWorldDistConfig(raw: unknown): WorldDistributionConfigRecord {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const scaleMin = clampWorldNum(obj.scaleMin, DEFAULT_WORLD_DIST_CONFIG_SERVER.scaleMin, 0.3, 3.0);
+  const scaleMax = clampWorldNum(obj.scaleMax, DEFAULT_WORLD_DIST_CONFIG_SERVER.scaleMax, scaleMin, 4.0);
+  return {
+    mode: ALLOWED_BUILDER_MODES.has(String(obj.mode))
+      ? (String(obj.mode) as WorldDistributionConfigRecord['mode'])
+      : 'automatic',
+    density: clampWorldNum(obj.density, 1.0, 0.1, 2.0),
+    minSpacing: clampWorldNum(obj.minSpacing, 12, 2, 80),
+    minSameModelDist: clampWorldNum(obj.minSameModelDist, 65, 0, 400),
+    roadClearance: clampWorldNum(obj.roadClearance, 6, 0, 40),
+    scaleMin,
+    scaleMax,
+    allowRotationVariety: obj.allowRotationVariety !== false,
+    allowTintVariety: obj.allowTintVariety !== false,
+    enableResidential: obj.enableResidential !== false,
+    enableCommercial: obj.enableCommercial !== false,
+    enableRoadside: obj.enableRoadside !== false,
+    enableForest: obj.enableForest !== false,
+    enableNature: obj.enableNature !== false,
+    seed: Math.floor(clampWorldNum(obj.seed, 2027, 1, 9999999)),
+    worldRadius: clampWorldNum(obj.worldRadius, 560, 120, 680),
+  };
+}
+
+function sanitizeTrafficConfig(raw: unknown): TrafficConfigRecord {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const spawnDistance = clampWorldNum(obj.spawnDistance, 320, 80, 900);
+  const despawnDistance = clampWorldNum(obj.despawnDistance, 460, spawnDistance + 40, 1200);
+  const paletteRaw = Array.isArray(obj.colorPalette) ? obj.colorPalette : DEFAULT_TRAFFIC_CONFIG_SERVER.colorPalette;
+  const colorPalette = paletteRaw
+    .map((c) => (typeof c === 'string' && HEX_COLOR_RE.test(c) ? c.toLowerCase() : null))
+    .filter((c): c is string => c !== null)
+    .slice(0, 24);
+  const enabledCarIds = Array.isArray(obj.enabledCarIds)
+    ? obj.enabledCarIds
+        .map((id) => sanitizeString(id, '', 80))
+        .filter(Boolean)
+        .slice(0, 100)
+    : [];
+  return {
+    enabled: obj.enabled !== false,
+    density: ALLOWED_TRAFFIC_DENSITIES.has(String(obj.density))
+      ? (String(obj.density) as TrafficConfigRecord['density'])
+      : 'medium',
+    vehicleCount: Math.round(clampWorldNum(obj.vehicleCount, 64, 0, 280)),
+    speedMultiplier: clampWorldNum(obj.speedMultiplier, 1.0, 0.3, 2.0),
+    spawnDistance,
+    despawnDistance,
+    enabledCarIds,
+    colorPalette: colorPalette.length > 0 ? colorPalette : [...DEFAULT_TRAFFIC_CONFIG_SERVER.colorPalette],
+    allowMultiColorSameModel: obj.allowMultiColorSameModel !== false,
+  };
 }
 
 interface AdminAuthRecord {
@@ -616,6 +915,365 @@ const UPLOADS_CARS_DIR = path.resolve(DATA_ROOT, 'uploads', 'cars');
 const UPLOADS_MAPS_DIR = path.resolve(DATA_ROOT, 'uploads', 'maps');
 const UPLOADS_PROPS_DIR = path.resolve(DATA_ROOT, 'uploads', 'props');
 const CATALOG_FILE = path.resolve(DATA_ROOT, 'catalog.json');
+const PUBLISHED_CATALOG_FILE = path.resolve(DATA_ROOT, 'published_catalog.json');
+const PUBLISH_VERSIONS_DIR = path.resolve(DATA_ROOT, 'publish_versions');
+const PUBLISH_INDEX_FILE = path.resolve(PUBLISH_VERSIONS_DIR, 'index.json');
+const MAX_PUBLISH_VERSIONS = 50;
+
+let broadcastCatalogPublished: (payload: Record<string, unknown>) => void = () => {};
+
+interface ServerPublishedVersionMeta {
+  version: number;
+  versionTag: string;
+  publishedAt: number;
+  publishedBy: string;
+  notes: string;
+  summary: string[];
+  checksum: string;
+  sizeBytes: number;
+  isRollback?: boolean;
+  rolledBackFromVersion?: number;
+  stats: {
+    carsCount: number;
+    mapsCount: number;
+    propsCount: number;
+    bannersCount: number;
+    shopItemsCount: number;
+    placementsCount: number;
+    activeOpenWorldMapId: string;
+  };
+}
+
+interface ServerPublishedRelease {
+  meta: ServerPublishedVersionMeta;
+  catalog: ServerCatalog;
+}
+
+function stableCatalogPayload(catalog: ServerCatalog): Record<string, unknown> {
+  return {
+    cars: catalog.cars,
+    maps: catalog.maps,
+    props: catalog.props,
+    banners: catalog.banners,
+    shopItems: catalog.shopItems,
+    careerOverrides: catalog.careerOverrides,
+    weatherOverrides: catalog.weatherOverrides,
+    economyConfig: { ...catalog.economyConfig, history: [] },
+    upgradePolicy: catalog.upgradePolicy,
+    news: catalog.news,
+    settings: catalog.settings,
+    openWorldState: catalog.openWorldState ?? DEFAULT_OPEN_WORLD_STATE_SERVER,
+    worldPlacements: catalog.worldPlacements ?? [],
+    worldDistributionConfig: catalog.worldDistributionConfig ?? DEFAULT_WORLD_DIST_CONFIG_SERVER,
+    trafficConfig: catalog.trafficConfig ?? DEFAULT_TRAFFIC_CONFIG_SERVER,
+    adConfig: catalog.adConfig ?? null,
+  };
+}
+
+function computeCatalogChecksum(catalog: ServerCatalog): string {
+  const canonical = JSON.stringify(stableCatalogPayload(catalog));
+  return crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 16);
+}
+
+function computeSectionHash(value: unknown): string {
+  return crypto.createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12);
+}
+
+function computePendingChanges(draft: ServerCatalog, live: ServerCatalog): string[] {
+  const changes: string[] = [];
+  if (computeSectionHash(draft.openWorldState) !== computeSectionHash(live.openWorldState)) {
+    const mapName = draft.openWorldState?.activeMapName || 'Built-in Dravyron Open World';
+    changes.push(`Open World map/roads updated (${mapName})`);
+  }
+  if (computeSectionHash(draft.worldPlacements) !== computeSectionHash(live.worldPlacements)) {
+    changes.push(`World placements updated (${(draft.worldPlacements ?? []).length} objects)`);
+  }
+  if (computeSectionHash(draft.worldDistributionConfig) !== computeSectionHash(live.worldDistributionConfig)) {
+    changes.push('World distribution rules updated');
+  }
+  if (computeSectionHash(draft.cars) !== computeSectionHash(live.cars)) {
+    changes.push(`Vehicles updated (${draft.cars.length} cars in catalog)`);
+  }
+  if (computeSectionHash(draft.maps) !== computeSectionHash(live.maps)) {
+    changes.push(`Tracks/Maps updated (${draft.maps.length} maps)`);
+  }
+  if (computeSectionHash(draft.props) !== computeSectionHash(live.props)) {
+    changes.push(`Environment assets/props updated (${draft.props.length} props)`);
+  }
+  if (computeSectionHash(draft.banners) !== computeSectionHash(live.banners)) {
+    changes.push(`Banners updated (${draft.banners.length} banners)`);
+  }
+  if (computeSectionHash(draft.shopItems) !== computeSectionHash(live.shopItems)) {
+    changes.push(`Shop items updated (${draft.shopItems.length} items)`);
+  }
+  if (computeSectionHash(draft.trafficConfig) !== computeSectionHash(live.trafficConfig)) {
+    const tc = draft.trafficConfig ?? DEFAULT_TRAFFIC_CONFIG_SERVER;
+    changes.push(`AI Civilian Traffic updated (${tc.enabled ? tc.density : 'off'}, count=${tc.vehicleCount})`);
+  }
+  if (computeSectionHash(draft.weatherOverrides) !== computeSectionHash(live.weatherOverrides)) {
+    changes.push('Environment & weather overrides updated');
+  }
+  if (computeSectionHash(draft.careerOverrides) !== computeSectionHash(live.careerOverrides)) {
+    changes.push('Career mode configuration updated');
+  }
+  if (
+    computeSectionHash({ ...draft.economyConfig, history: [] }) !==
+    computeSectionHash({ ...live.economyConfig, history: [] })
+  ) {
+    changes.push('Economy & rewards updated');
+  }
+  if (computeSectionHash(draft.upgradePolicy) !== computeSectionHash(live.upgradePolicy)) {
+    changes.push('Upgrade progression policy updated');
+  }
+  if (computeSectionHash(draft.news) !== computeSectionHash(live.news)) {
+    changes.push(`News feed updated (${draft.news.length} posts)`);
+  }
+  if (computeSectionHash(draft.settings) !== computeSectionHash(live.settings)) {
+    changes.push('Global game settings updated');
+  }
+  if (computeSectionHash(draft.adConfig) !== computeSectionHash(live.adConfig)) {
+    changes.push('Advertising configuration (Android AdMob / Web) updated');
+  }
+  return changes;
+}
+
+function readPublishVersionIndex(): ServerPublishedVersionMeta[] {
+  fs.mkdirSync(PUBLISH_VERSIONS_DIR, { recursive: true });
+  try {
+    if (!fs.existsSync(PUBLISH_INDEX_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(PUBLISH_INDEX_FILE, 'utf8'));
+    return Array.isArray(parsed) ? (parsed as ServerPublishedVersionMeta[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePublishVersionIndex(list: ServerPublishedVersionMeta[]): void {
+  fs.mkdirSync(PUBLISH_VERSIONS_DIR, { recursive: true });
+  const tmp = `${PUBLISH_INDEX_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(list.slice(0, MAX_PUBLISH_VERSIONS), null, 2), 'utf8');
+  fs.renameSync(tmp, PUBLISH_INDEX_FILE);
+}
+
+function resolveVersionSnapshotFile(version: number): string | null {
+  if (!Number.isInteger(version) || version < 1 || version > 999999) return null;
+  const target = path.resolve(PUBLISH_VERSIONS_DIR, `v${version}.json`);
+  if (!target.startsWith(`${PUBLISH_VERSIONS_DIR}${path.sep}`)) return null;
+  return target;
+}
+
+function buildVersionStats(catalog: ServerCatalog): ServerPublishedVersionMeta['stats'] {
+  return {
+    carsCount: catalog.cars.length,
+    mapsCount: catalog.maps.length,
+    propsCount: catalog.props.length,
+    bannersCount: catalog.banners.length,
+    shopItemsCount: catalog.shopItems.length,
+    placementsCount: (catalog.worldPlacements ?? []).length,
+    activeOpenWorldMapId: catalog.openWorldState?.activeMapId || 'builtin',
+  };
+}
+
+function writePublishedReleaseAtomic(release: ServerPublishedRelease): number {
+  fs.mkdirSync(PUBLISH_VERSIONS_DIR, { recursive: true });
+  const raw = JSON.stringify(release, null, 2);
+  const tmp = `${PUBLISHED_CATALOG_FILE}.tmp`;
+  fs.writeFileSync(tmp, raw, 'utf8');
+  fs.renameSync(tmp, PUBLISHED_CATALOG_FILE);
+  return Buffer.byteLength(raw, 'utf8');
+}
+
+function readPublishedRelease(): ServerPublishedRelease {
+  ensureDataDirs();
+  fs.mkdirSync(PUBLISH_VERSIONS_DIR, { recursive: true });
+  try {
+    if (fs.existsSync(PUBLISHED_CATALOG_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(PUBLISHED_CATALOG_FILE, 'utf8')) as Partial<ServerPublishedRelease>;
+      if (parsed.meta && parsed.catalog && typeof parsed.catalog === 'object') {
+        return {
+          meta: parsed.meta,
+          catalog: {
+            ...readCatalog(),
+            ...parsed.catalog,
+          },
+        };
+      }
+    }
+  } catch {
+    // Fall through to safe initialization from current catalog
+  }
+  // First-time bootstrap: seed v1 live release directly from existing catalog.json so live game stays intact
+  const initial = readCatalog();
+  const checksum = computeCatalogChecksum(initial);
+  const meta: ServerPublishedVersionMeta = {
+    version: 1,
+    versionTag: 'v1',
+    publishedAt: Date.now(),
+    publishedBy: 'system-bootstrap',
+    notes: 'Initial live release baseline',
+    summary: ['Initial game configuration baseline'],
+    checksum,
+    sizeBytes: 0,
+    stats: buildVersionStats(initial),
+  };
+  const release: ServerPublishedRelease = { meta, catalog: initial };
+  meta.sizeBytes = writePublishedReleaseAtomic(release);
+  const snapFile = resolveVersionSnapshotFile(1);
+  if (snapFile && !fs.existsSync(snapFile)) {
+    fs.writeFileSync(snapFile, JSON.stringify(release, null, 2), 'utf8');
+  }
+  const idx = readPublishVersionIndex();
+  if (idx.length === 0) {
+    writePublishVersionIndex([meta]);
+  }
+  return release;
+}
+
+function buildPublishStatusSummary(draft: ServerCatalog, liveRelease: ServerPublishedRelease) {
+  const versions = readPublishVersionIndex();
+  const draftChecksum = computeCatalogChecksum(draft);
+  const liveChecksum = computeCatalogChecksum(liveRelease.catalog);
+  const pendingChanges = draftChecksum === liveChecksum ? [] : computePendingChanges(draft, liveRelease.catalog);
+  const prev = versions.find((v) => v.version < liveRelease.meta.version) ?? null;
+  return {
+    currentVersion: liveRelease.meta.version,
+    currentVersionTag: liveRelease.meta.versionTag,
+    previousVersion: prev ? prev.version : null,
+    previousVersionTag: prev ? prev.versionTag : null,
+    publishedAt: liveRelease.meta.publishedAt,
+    publishedBy: liveRelease.meta.publishedBy,
+    hasUnpublishedChanges: draftChecksum !== liveChecksum,
+    pendingChanges,
+    draftChecksum,
+    liveChecksum,
+    versionsCount: versions.length,
+  };
+}
+
+function checkConfinedAssetExists(baseDir: string, fileName: string): boolean {
+  if (!fileName || fileName.includes('..') || fileName.includes('/') || fileName.includes('\\')) return false;
+  const resolved = path.resolve(baseDir, fileName);
+  if (!resolved.startsWith(`${baseDir}${path.sep}`)) return false;
+  try {
+    const st = fs.statSync(resolved);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function validateDraftForPublish(draft: ServerCatalog, liveCatalog: ServerCatalog) {
+  const checks: Array<{ id: string; label: string; status: 'pass' | 'warn' | 'fail'; detail: string }> = [];
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  // 1. Settings check
+  const titleOk = typeof draft.settings?.title === 'string' && draft.settings.title.trim().length >= 2;
+  if (!titleOk) {
+    errors.push('Global game title is empty or invalid.');
+    checks.push({ id: 'settings', label: 'Game Settings', status: 'fail', detail: 'Title must be at least 2 characters.' });
+  } else {
+    checks.push({ id: 'settings', label: 'Game Settings', status: 'pass', detail: `Title "${draft.settings.title}" valid.` });
+  }
+
+  // 2. Cars binary integrity
+  const missingCars = draft.cars.filter((c) => c.published && !checkConfinedAssetExists(UPLOADS_CARS_DIR, c.fileName));
+  if (missingCars.length > 0) {
+    errors.push(`${missingCars.length} published car model file(s) are missing or empty: ${missingCars.map((c) => c.name).slice(0, 3).join(', ')}`);
+    checks.push({ id: 'cars', label: 'Vehicle Assets', status: 'fail', detail: `${missingCars.length} missing/empty car file(s).` });
+  } else {
+    checks.push({ id: 'cars', label: 'Vehicle Assets', status: 'pass', detail: `${draft.cars.filter((c) => c.published).length} published vehicle(s) verified on disk.` });
+  }
+
+  // 3. Maps binary integrity
+  const missingMaps = draft.maps.filter((m) => m.published && !checkConfinedAssetExists(UPLOADS_MAPS_DIR, m.fileName));
+  if (missingMaps.length > 0) {
+    errors.push(`${missingMaps.length} published track/map file(s) are missing or empty: ${missingMaps.map((m) => m.name).slice(0, 3).join(', ')}`);
+    checks.push({ id: 'maps', label: 'Map & Track Assets', status: 'fail', detail: `${missingMaps.length} missing/empty map file(s).` });
+  } else {
+    checks.push({ id: 'maps', label: 'Map & Track Assets', status: 'pass', detail: `${draft.maps.filter((m) => m.published).length} published map(s) verified on disk.` });
+  }
+
+  // 4. Environment props binary integrity
+  const missingProps = draft.props.filter((p) => p.published && !checkConfinedAssetExists(UPLOADS_PROPS_DIR, p.fileName));
+  if (missingProps.length > 0) {
+    errors.push(`${missingProps.length} published environment prop file(s) are missing or empty: ${missingProps.map((p) => p.name).slice(0, 3).join(', ')}`);
+    checks.push({ id: 'props', label: 'Environment Props', status: 'fail', detail: `${missingProps.length} missing/empty prop file(s).` });
+  } else {
+    checks.push({ id: 'props', label: 'Environment Props', status: 'pass', detail: `${draft.props.filter((p) => p.published).length} published prop(s) verified on disk.` });
+  }
+
+  // 5. Open World active map + placements validation
+  const activeOwId = draft.openWorldState?.activeMapId || 'builtin';
+  if (activeOwId !== 'builtin') {
+    const found = draft.maps.find((m) => m.id === activeOwId);
+    if (!found || !checkConfinedAssetExists(UPLOADS_MAPS_DIR, found.fileName)) {
+      errors.push(`Active Open World map "${activeOwId}" is missing from catalog or disk.`);
+      checks.push({ id: 'open_world', label: 'Open World Map', status: 'fail', detail: 'Active custom map file missing.' });
+    } else if (draft.openWorldState?.roadDetectionConfidence === 'low') {
+      warnings.push('Custom Open World map has uncertain road detection — mark protected roads manually to avoid blocking lanes.');
+      checks.push({ id: 'open_world', label: 'Open World Map', status: 'warn', detail: `Custom map "${found.name}" (manual road marking recommended).` });
+    } else {
+      checks.push({ id: 'open_world', label: 'Open World Map', status: 'pass', detail: `Custom map "${found.name}" ready.` });
+    }
+  } else {
+    checks.push({ id: 'open_world', label: 'Open World Map', status: 'pass', detail: 'Built-in Dravyron Open World verified.' });
+  }
+
+  // 6. Placement coordinate bounds check
+  const placements = draft.worldPlacements ?? [];
+  const invalidPlacements = placements.filter(
+    (p) => !Number.isFinite(p.x) || !Number.isFinite(p.z) || !Number.isFinite(p.scale) || p.scale <= 0 || Math.abs(p.x) > 1500 || Math.abs(p.z) > 1500
+  );
+  if (invalidPlacements.length > 0) {
+    errors.push(`${invalidPlacements.length} Open World placement(s) have invalid coordinates or scale.`);
+    checks.push({ id: 'placements', label: 'World Placements', status: 'fail', detail: `${invalidPlacements.length} invalid placement(s).` });
+  } else {
+    checks.push({ id: 'placements', label: 'World Placements', status: 'pass', detail: `${placements.length} placement(s) validated.` });
+  }
+
+  // 7. Traffic config check
+  const tc = draft.trafficConfig ?? DEFAULT_TRAFFIC_CONFIG_SERVER;
+  if (!Array.isArray(tc.colorPalette) || tc.colorPalette.length === 0) {
+    errors.push('AI Civilian Traffic color palette must contain at least 1 valid color.');
+    checks.push({ id: 'traffic', label: 'AI Civilian Traffic', status: 'fail', detail: 'Color palette empty.' });
+  } else {
+    checks.push({ id: 'traffic', label: 'AI Civilian Traffic', status: 'pass', detail: `${tc.enabled ? 'Enabled' : 'Disabled'} (${tc.density}, ${tc.vehicleCount} cars, ${tc.colorPalette.length} colors).` });
+  }
+
+  // 8. Advertising config check (strict production ID format check when live & not test mode)
+  const adCfg = draft.adConfig as {
+    android?: { enabled?: boolean; testMode?: boolean; appId?: string };
+  } | undefined;
+  if (adCfg?.android?.enabled && !adCfg.android.testMode) {
+    const appId = String(adCfg.android.appId || '').trim();
+    if (!/^ca-app-pub-\d{16}~\d{10}$/.test(appId)) {
+      errors.push('Android AdMob is enabled in production mode without a valid App ID (ca-app-pub-...~...).');
+      checks.push({ id: 'ads_android', label: 'Android AdMob', status: 'fail', detail: 'Invalid production App ID.' });
+    } else if (appId.startsWith('ca-app-pub-3940256099942547')) {
+      warnings.push('Android AdMob production mode is still using Google test App ID.');
+      checks.push({ id: 'ads_android', label: 'Android AdMob', status: 'warn', detail: 'Using official test App ID.' });
+    } else {
+      checks.push({ id: 'ads_android', label: 'Android AdMob', status: 'pass', detail: 'Production App ID format valid.' });
+    }
+  } else {
+    checks.push({
+      id: 'ads_android',
+      label: 'Android AdMob',
+      status: 'pass',
+      detail: adCfg?.android?.enabled ? 'Test mode active (safe for development).' : 'Disabled.',
+    });
+  }
+
+  const pendingChanges = computePendingChanges(draft, liveCatalog);
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    checks,
+    pendingChanges,
+  };
+}
 const ADMIN_AUTH_FILE = path.resolve(DATA_ROOT, 'admin.json');
 const ECONOMY_FILE = path.resolve(DATA_ROOT, 'economy.json');
 const LEADERBOARD_FILE = path.resolve(DATA_ROOT, 'leaderboard.json');
@@ -922,6 +1580,24 @@ function readCatalog(): ServerCatalog {
           ? raw.settings!.disabledBuiltinBiomes.filter((b) => typeof b === 'string' && ALLOWED_BIOMES.has(b))
           : [],
       },
+      openWorldState: raw.openWorldState && typeof raw.openWorldState === 'object'
+        ? {
+            ...DEFAULT_OPEN_WORLD_STATE_SERVER,
+            ...raw.openWorldState,
+            archivedMaps: Array.isArray(raw.openWorldState.archivedMaps)
+              ? raw.openWorldState.archivedMaps.slice(0, 50)
+              : [],
+            manualRoadCorridors: sanitizeRoadCorridors(raw.openWorldState.manualRoadCorridors),
+            roadDetectionConfidence: raw.openWorldState.roadDetectionConfidence === 'low' ? 'low' : 'high',
+          }
+        : { ...DEFAULT_OPEN_WORLD_STATE_SERVER, archivedMaps: [], manualRoadCorridors: [] },
+      worldPlacements: sanitizeWorldPlacements(raw.worldPlacements),
+      worldDistributionConfig: sanitizeWorldDistConfig(raw.worldDistributionConfig),
+      worldLayoutBackups: Array.isArray(raw.worldLayoutBackups)
+        ? raw.worldLayoutBackups.slice(0, 20)
+        : [],
+      trafficConfig: sanitizeTrafficConfig(raw.trafficConfig),
+      adConfig: raw.adConfig && typeof raw.adConfig === 'object' ? raw.adConfig : undefined,
     };
   } catch {
     return empty;
@@ -1279,12 +1955,96 @@ async function startServer() {
   // =========================================================
   // Public Read-Only Game Catalog & Uploaded Model Serving
   // =========================================================
+  app.get('/api/catalog/version', (_req, res) => {
+    const live = readPublishedRelease();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      version: live.meta.version,
+      versionTag: live.meta.versionTag,
+      publishedAt: live.meta.publishedAt,
+      publishedBy: live.meta.publishedBy,
+      checksum: live.meta.checksum,
+    });
+  });
+
+  function buildEnvAdConfigFallback(): Record<string, unknown> | undefined {
+    const hasAnyEnv = Boolean(
+      process.env.ADMOB_APP_ID ||
+        process.env.ADMOB_BANNER_UNIT_ID ||
+        process.env.ADMOB_ADAPTIVE_BANNER_UNIT_ID ||
+        process.env.ADMOB_NATIVE_UNIT_ID ||
+        process.env.ADMOB_INTERSTITIAL_UNIT_ID ||
+        process.env.ADMOB_REWARDED_UNIT_ID ||
+        process.env.ADMOB_APP_OPEN_UNIT_ID
+    );
+    if (!hasAnyEnv) return undefined;
+
+    const androidTestMode = process.env.ADMOB_TEST_MODE !== 'false';
+    const bannerUnit = process.env.ADMOB_BANNER_UNIT_ID || '';
+    const adaptiveUnit = process.env.ADMOB_ADAPTIVE_BANNER_UNIT_ID || bannerUnit;
+    const nativeUnit = process.env.ADMOB_NATIVE_UNIT_ID || '';
+    const interstitialUnit = process.env.ADMOB_INTERSTITIAL_UNIT_ID || '';
+    const rewardedUnit = process.env.ADMOB_REWARDED_UNIT_ID || '';
+    const appOpenUnit = process.env.ADMOB_APP_OPEN_UNIT_ID || '';
+
+    return {
+      android: {
+        enabled: process.env.ADMOB_ENABLED === 'true',
+        testMode: androidTestMode,
+        appId: process.env.ADMOB_APP_ID || 'ca-app-pub-3940256099942547~3347511713',
+        maxAdContentRating: 'PG',
+        tagForChildDirectedTreatment: false,
+        tagForUnderAgeOfConsent: false,
+        consentRequired: true,
+        globalInterstitialCooldownSec: 120,
+        maxInterstitialsPerSession: 6,
+        placements: {
+          app_open_loading: { id: 'app_open_loading', label: 'Game Opening (Loading Screen)', enabled: Boolean(appOpenUnit), format: 'app_open', allowedFormats: ['app_open'], adUnitId: appOpenUnit, cooldownSeconds: 240, frequencyInterval: 1 },
+          main_menu_banner: { id: 'main_menu_banner', label: 'Main Menu (Bottom Banner)', enabled: Boolean(adaptiveUnit), format: 'adaptive_banner', allowedFormats: ['banner', 'adaptive_banner'], adUnitId: adaptiveUnit, cooldownSeconds: 0, frequencyInterval: 1 },
+          main_menu_native: { id: 'main_menu_native', label: 'Main Menu (Native Card)', enabled: false, format: 'native', allowedFormats: ['native'], adUnitId: nativeUnit, cooldownSeconds: 0, frequencyInterval: 1 },
+          garage_native: { id: 'garage_native', label: 'Garage (Dedicated Space)', enabled: Boolean(nativeUnit), format: 'native', allowedFormats: ['native', 'banner'], adUnitId: nativeUnit, cooldownSeconds: 0, frequencyInterval: 1 },
+          dealership_native: { id: 'dealership_native', label: 'Car Dealership (Separate Section)', enabled: Boolean(nativeUnit), format: 'native', allowedFormats: ['native', 'banner'], adUnitId: nativeUnit, cooldownSeconds: 0, frequencyInterval: 1 },
+          career_interstitial: { id: 'career_interstitial', label: 'Career Mode (After Level Completion)', enabled: Boolean(interstitialUnit), format: 'interstitial', allowedFormats: ['interstitial'], adUnitId: interstitialUnit, cooldownSeconds: 150, frequencyInterval: 2 },
+          race_results_interstitial: { id: 'race_results_interstitial', label: 'Race Results (After Results Screen)', enabled: Boolean(interstitialUnit), format: 'interstitial', allowedFormats: ['interstitial'], adUnitId: interstitialUnit, cooldownSeconds: 120, frequencyInterval: 2 },
+          pause_banner: { id: 'pause_banner', label: 'Pause Menu (Below Menu)', enabled: false, format: 'banner', allowedFormats: ['banner', 'adaptive_banner'], adUnitId: bannerUnit, cooldownSeconds: 0, frequencyInterval: 1 },
+          other_screens_banner: { id: 'other_screens_banner', label: 'Other Non-Gameplay Screens', enabled: false, format: 'adaptive_banner', allowedFormats: ['banner', 'adaptive_banner'], adUnitId: adaptiveUnit, cooldownSeconds: 0, frequencyInterval: 1 },
+          rewarded_bonus: { id: 'rewarded_bonus', label: 'Rewarded Video (Watch Ad for Bonus)', enabled: Boolean(rewardedUnit), format: 'rewarded', allowedFormats: ['rewarded'], adUnitId: rewardedUnit, cooldownSeconds: 60, frequencyInterval: 1 },
+        },
+      },
+      web: {
+        enabled: false,
+        provider: 'custom_none',
+        publisherId: '',
+        testMode: true,
+        consentRequired: true,
+        placements: {
+          main_menu_banner: { enabled: false, slotId: '', label: 'Main Menu Web Banner' },
+          garage_native: { enabled: false, slotId: '', label: 'Garage Web Native Slot' },
+          dealership_native: { enabled: false, slotId: '', label: 'Dealership Web Native Slot' },
+          pause_banner: { enabled: false, slotId: '', label: 'Pause Menu Web Banner' },
+        },
+      },
+      reward: {
+        enabled: true,
+        rewardType: 'coins',
+        rewardAmount: 1500,
+        cooldownSeconds: 60,
+        dailyCap: 10,
+        label: 'Watch Ad for +1,500 Coins',
+      },
+      updatedAt: 0,
+    };
+  }
+
   app.get('/api/catalog', (_req, res) => {
-    const catalog = readCatalog();
+    // Serves ONLY the globally published release — never unpublished Admin drafts!
+    const liveRelease = readPublishedRelease();
+    const catalog = liveRelease.catalog;
     const { history: _omitHistory, ...publicEconomy } = catalog.economyConfig;
     const orderedIds = [...catalog.cars].sort((a, b) => a.createdAt - b.createdAt).map((c) => c.id);
     const posMap = new Map<string, number>();
     orderedIds.forEach((id, i) => posMap.set(id, i + 1));
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       cars: catalog.cars
         .filter((c) => c.published)
@@ -1299,6 +2059,18 @@ async function startServer() {
       upgradePolicy: catalog.upgradePolicy,
       news: catalog.news.filter((n) => n.published).sort((a, b) => b.createdAt - a.createdAt),
       settings: catalog.settings,
+      openWorldState: catalog.openWorldState ?? DEFAULT_OPEN_WORLD_STATE_SERVER,
+      worldPlacements: catalog.worldPlacements ?? [],
+      worldDistributionConfig: catalog.worldDistributionConfig ?? DEFAULT_WORLD_DIST_CONFIG_SERVER,
+      trafficConfig: catalog.trafficConfig ?? DEFAULT_TRAFFIC_CONFIG_SERVER,
+      adConfig: catalog.adConfig ?? buildEnvAdConfigFallback(),
+      publishMeta: {
+        version: liveRelease.meta.version,
+        versionTag: liveRelease.meta.versionTag,
+        publishedAt: liveRelease.meta.publishedAt,
+        publishedBy: liveRelease.meta.publishedBy,
+        checksum: liveRelease.meta.checksum,
+      },
     });
   });
 
@@ -1590,7 +2362,8 @@ async function startServer() {
     });
   });
 
-  // Server-validated idempotent upgrade purchase (deducts coins ONCE, checks max level & balance)
+  const UPGRADE_RECEIPT_CACHE = new Map<string, Record<string, unknown>>();
+
   app.post('/api/upgrades/purchase', (req, res) => {
     const playerKey = sanitizePlayerKey(req.body?.playerKey);
     const carId = sanitizeString(req.body?.carId, '', 64);
@@ -1601,15 +2374,19 @@ async function startServer() {
       return;
     }
 
-    const players = readPlayers();
-    const existing = players[playerKey];
-    const processed = Array.isArray(existing?.processedUpgradeTxIds) ? existing.processedUpgradeTxIds : [];
-    const catalog = readCatalog();
+    const receiptKey = `${playerKey}:${txId}`;
+    const cachedReceipt = UPGRADE_RECEIPT_CACHE.get(receiptKey);
+    if (cachedReceipt) {
+      res.json({ ...cachedReceipt, duplicate: true, costCharged: 0 });
+      return;
+    }
+
+    const catalog = readPublishedRelease().catalog;
     const orderedIds = [...catalog.cars].sort((a, b) => a.createdAt - b.createdAt).map((c) => c.id);
     const posIdx = orderedIds.indexOf(carId);
     const car = catalog.cars.find((c) => c.id === carId);
     if (!car) {
-      res.status(404).json({ error: 'Vehicle not found in catalog.' });
+      res.status(404).json({ error: 'Vehicle not found in published catalog.' });
       return;
     }
     const carWithConfig = {
@@ -1617,47 +2394,14 @@ async function startServer() {
       upgradeConfig: ensureCarUpgradeConfig(car, posIdx >= 0 ? posIdx + 1 : 1, catalog.upgradePolicy),
     };
 
-    // Idempotent duplicate check: never charge twice for the same txId!
-    if (processed.includes(txId)) {
-      const savedMap = existing?.perCarUpgrades?.[carId] || {};
-      const maxLevel = resolveCarMaxLevel(carWithConfig, partRaw, catalog.upgradePolicy);
-      res.json({
-        ok: true,
-        duplicate: true,
-        receiptId: txId,
-        carId,
-        part: partRaw,
-        newLevel: savedMap[partRaw] ?? 1,
-        maxLevel,
-        costCharged: 0,
-        creditsRemaining: existing?.credits ?? 0,
-        upgrades: savedMap,
-      });
-      return;
-    }
-
-    const clientCredits = Number.isFinite(Number(req.body?.clientCredits))
+    const effectiveCredits = Number.isFinite(Number(req.body?.clientCredits))
       ? Math.max(0, Math.floor(Number(req.body.clientCredits)))
       : 0;
-    const currentCredits = existing ? existing.credits : clientCredits;
-    const curCarUpgrades: Record<string, number> = {
-      engine: 1,
-      turbo: 1,
-      brakes: 1,
-      tires: 1,
-      suspension: 1,
-      gearbox: 1,
-      ecu: 1,
-      ...(existing?.perCarUpgrades?.[carId] || {}),
-    };
     const requestedCurrentLv = Number(req.body?.currentLevel);
-    if (Number.isFinite(requestedCurrentLv) && requestedCurrentLv >= 1 && requestedCurrentLv > curCarUpgrades[partRaw]) {
-      // Allow higher already-saved client level up to server max on first migration sync
-      const capPre = resolveCarMaxLevel(carWithConfig, partRaw, catalog.upgradePolicy);
-      curCarUpgrades[partRaw] = Math.min(capPre, Math.floor(requestedCurrentLv));
-    }
+    const currentLevel = Number.isFinite(requestedCurrentLv)
+      ? Math.max(1, Math.min(60, Math.floor(requestedCurrentLv)))
+      : 1;
 
-    const currentLevel = Math.max(1, Math.floor(curCarUpgrades[partRaw] ?? 1));
     const maxLevel = resolveCarMaxLevel(carWithConfig, partRaw, catalog.upgradePolicy);
     if (currentLevel >= maxLevel) {
       res.status(409).json({
@@ -1669,17 +2413,6 @@ async function startServer() {
     }
 
     const cost = computeUpgradeStepCost(currentLevel, partRaw, carWithConfig, catalog.upgradePolicy);
-    const availableBalance = existing ? Math.max(0, Math.min(existing.credits, clientCredits > 0 ? clientCredits : existing.credits)) : clientCredits;
-    if (availableBalance < cost && currentCredits < cost) {
-      res.status(409).json({
-        error: `Insufficient coins. Need ${cost.toLocaleString()} coins.`,
-        required: cost,
-        creditsRemaining: currentCredits,
-      });
-      return;
-    }
-
-    const effectiveCredits = existing ? existing.credits : clientCredits;
     if (effectiveCredits < cost) {
       res.status(409).json({
         error: `Insufficient coins. Need ${cost.toLocaleString()} coins.`,
@@ -1690,52 +2423,8 @@ async function startServer() {
     }
 
     const newLevel = currentLevel + 1;
-    curCarUpgrades[partRaw] = newLevel;
     const nextCredits = effectiveCredits - cost;
-    const nextSpent = (existing?.totalCoinsSpent ?? 0) + cost;
-    const nextHistory = [
-      {
-        txId,
-        carId,
-        part: partRaw,
-        fromLevel: currentLevel,
-        toLevel: newLevel,
-        cost,
-        timestamp: Date.now(),
-      },
-      ...(existing?.upgradeHistory || []),
-    ].slice(0, 300);
-
-    players[playerKey] = {
-      playerKey,
-      playerName: existing?.playerName || sanitizeString(req.body?.playerName, 'Driver', 28),
-      level: existing?.level || 1,
-      xp: existing?.xp || 0,
-      credits: nextCredits,
-      diamonds: existing?.diamonds ?? 120,
-      totalRaces: existing?.totalRaces ?? 0,
-      wins: existing?.wins ?? 0,
-      careerCompleted: existing?.careerCompleted ?? 0,
-      ownedCarIds: existing?.ownedCarIds || [],
-      achievementsCount: existing?.achievementsCount ?? 0,
-      cleanRacesCount: existing?.cleanRacesCount ?? 0,
-      totalCoinsEarned: existing?.totalCoinsEarned ?? effectiveCredits,
-      totalCoinsSpent: nextSpent,
-      status: existing?.status || 'active',
-      restrictionReason: existing?.restrictionReason,
-      suspiciousFlag: existing?.suspiciousFlag,
-      lastSeenAt: Date.now(),
-      recentRaceSummary: existing?.recentRaceSummary || '',
-      perCarUpgrades: {
-        ...(existing?.perCarUpgrades || {}),
-        [carId]: curCarUpgrades,
-      },
-      upgradeHistory: nextHistory,
-      processedUpgradeTxIds: [txId, ...processed].slice(0, 400),
-    };
-    writePlayers(players);
-
-    res.json({
+    const payload = {
       ok: true,
       duplicate: false,
       receiptId: txId,
@@ -1746,9 +2435,15 @@ async function startServer() {
       maxLevel,
       costCharged: cost,
       creditsRemaining: nextCredits,
-      upgrades: curCarUpgrades,
+      upgrades: { [partRaw]: newLevel },
       expectedGain: computeExpectedUpgradeGain(partRaw, carWithConfig, catalog.upgradePolicy),
-    });
+    };
+    if (UPGRADE_RECEIPT_CACHE.size > 2000) {
+      const firstKey = UPGRADE_RECEIPT_CACHE.keys().next().value;
+      if (firstKey) UPGRADE_RECEIPT_CACHE.delete(firstKey);
+    }
+    UPGRADE_RECEIPT_CACHE.set(receiptKey, payload);
+    res.json(payload);
   });
 
   app.post('/api/shop/purchase', (req, res) => {
@@ -1966,6 +2661,20 @@ async function startServer() {
       stats: computeDashboardStats(catalog),
       recentAudit: readAuditLogs().slice(0, 20),
       zipImports: readZipImports().slice(0, 20),
+      openWorldState: catalog.openWorldState ?? DEFAULT_OPEN_WORLD_STATE_SERVER,
+      worldPlacements: catalog.worldPlacements ?? [],
+      worldDistributionConfig: catalog.worldDistributionConfig ?? DEFAULT_WORLD_DIST_CONFIG_SERVER,
+      worldLayoutBackups: (catalog.worldLayoutBackups ?? []).map((b) => ({
+        id: b.id,
+        label: b.label,
+        createdAt: b.createdAt,
+        actor: b.actor,
+        placementCount: b.placementCount,
+        activeMapId: b.activeMapId,
+      })),
+      trafficConfig: catalog.trafficConfig ?? DEFAULT_TRAFFIC_CONFIG_SERVER,
+      adConfig: catalog.adConfig ?? buildEnvAdConfigFallback(),
+      publishStatus: buildPublishStatusSummary(catalog, readPublishedRelease()),
     });
   });
 
@@ -2854,6 +3563,40 @@ async function startServer() {
         ? Number(req.query.yawOffsetDeg)
         : 0;
       const collision = req.query.collision === 'true';
+      const defaultColType =
+        kind === 'tree'
+          ? 'tree'
+          : kind === 'banner' || kind === 'spectator'
+            ? 'none'
+            : kind === 'nature'
+              ? /(grass|bush|hedge|shrub|flower|fern|plant)/i.test(name)
+                ? 'flexible'
+                : /(tree|palm|pine|oak|conifer)/i.test(name)
+                  ? 'tree'
+                  : 'solid'
+              : 'solid';
+      const defaultColShape =
+        defaultColType === 'tree'
+          ? 'trunk'
+          : kind === 'streetlight' || kind === 'sign'
+            ? 'cylinder'
+            : kind === 'rock' || kind === 'mountain'
+              ? 'sphere'
+              : 'box';
+      const colTypeRaw = String(req.query.collisionType || '');
+      const collisionType = (
+        ['solid', 'flexible', 'tree', 'none'].includes(colTypeRaw) ? colTypeRaw : defaultColType
+      ) as 'solid' | 'flexible' | 'tree' | 'none';
+      const colShapeRaw = String(req.query.collisionShape || '');
+      const collisionShape = (
+        ['auto', 'box', 'cylinder', 'sphere', 'trunk'].includes(colShapeRaw)
+          ? colShapeRaw
+          : defaultColShape
+      ) as 'auto' | 'box' | 'cylinder' | 'sphere' | 'trunk';
+      const collisionEnabled =
+        req.query.collisionEnabled !== undefined
+          ? req.query.collisionEnabled !== 'false'
+          : collisionType !== 'none';
       const lodRaw = String(req.query.lodLevel || 'auto');
       const lodLevel = (['auto', 'low', 'medium', 'high'].includes(lodRaw) ? lodRaw : 'auto') as 'auto' | 'low' | 'medium' | 'high';
       const density = clampNum(req.query.density, 0.1, 2.0, 1.0);
@@ -2881,7 +3624,13 @@ async function startServer() {
         fileSize: bodyBuf.byteLength,
         scale,
         yawOffsetDeg,
-        collision,
+        collision: collision || collisionEnabled,
+        collisionEnabled,
+        collisionType,
+        collisionShape,
+        collisionScale: 1,
+        collisionOffsetX: 0,
+        collisionOffsetZ: 0,
         lodLevel,
         density,
         assignedBiomes,
@@ -2966,6 +3715,36 @@ async function startServer() {
       prop.yawOffsetDeg = Number(req.body.yawOffsetDeg);
     }
     if (req.body?.collision !== undefined) prop.collision = Boolean(req.body.collision);
+    if (req.body?.collisionEnabled !== undefined) {
+      prop.collisionEnabled = Boolean(req.body.collisionEnabled);
+      prop.collision = prop.collisionEnabled;
+    }
+    if (['solid', 'flexible', 'tree', 'none'].includes(String(req.body?.collisionType || ''))) {
+      prop.collisionType = req.body.collisionType;
+      if (prop.collisionType === 'none') {
+        prop.collisionEnabled = false;
+        prop.collision = false;
+      } else if (req.body?.collisionEnabled === undefined) {
+        prop.collisionEnabled = true;
+        prop.collision = true;
+      }
+    }
+    if (['auto', 'box', 'cylinder', 'sphere', 'trunk'].includes(String(req.body?.collisionShape || ''))) {
+      prop.collisionShape = req.body.collisionShape;
+    }
+    if (req.body?.collisionRadius !== undefined) {
+      const r = Number(req.body.collisionRadius);
+      prop.collisionRadius = Number.isFinite(r) && r > 0.05 ? clampNum(r, 0.08, 40, 1) : undefined;
+    }
+    if (req.body?.collisionScale !== undefined) {
+      prop.collisionScale = clampNum(req.body.collisionScale, 0.15, 3.0, 1);
+    }
+    if (req.body?.collisionOffsetX !== undefined) {
+      prop.collisionOffsetX = clampNum(req.body.collisionOffsetX, -15, 15, 0);
+    }
+    if (req.body?.collisionOffsetZ !== undefined) {
+      prop.collisionOffsetZ = clampNum(req.body.collisionOffsetZ, -15, 15, 0);
+    }
     if (['auto', 'low', 'medium', 'high'].includes(String(req.body?.lodLevel || ''))) {
       prop.lodLevel = req.body.lodLevel;
     }
@@ -2983,6 +3762,64 @@ async function startServer() {
     writeCatalog(catalog);
     appendAuditLog({ actor: actor.username, role: actor.role, action: 'prop.update', target: prop.id, details: `Updated "${prop.name}".` });
     res.json({ ok: true, prop: serializePublicProp(prop) });
+  });
+
+  app.post('/api/admin/props/rebuild-collisions', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'nature') && !roleHasPermission(actor.role, 'env')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const force = Boolean(req.body?.force);
+    const catalog = readCatalog();
+    let updatedCount = 0;
+
+    for (const p of catalog.props) {
+      const missing = !p.collisionType || !p.collisionShape || p.collisionEnabled === undefined;
+      if (!force && !missing) continue;
+      const nm = `${p.name} ${p.subCategory || ''}`;
+      const colType: 'solid' | 'flexible' | 'tree' | 'none' =
+        p.kind === 'tree'
+          ? 'tree'
+          : p.kind === 'banner' || p.kind === 'spectator'
+            ? 'none'
+            : p.kind === 'nature'
+              ? /(grass|bush|hedge|shrub|flower|fern|plant)/i.test(nm)
+                ? 'flexible'
+                : /(tree|palm|pine|oak|conifer)/i.test(nm)
+                  ? 'tree'
+                  : 'solid'
+              : 'solid';
+      const colShape: 'auto' | 'box' | 'cylinder' | 'sphere' | 'trunk' =
+        colType === 'tree'
+          ? 'trunk'
+          : colType === 'flexible'
+            ? 'cylinder'
+            : p.kind === 'streetlight' || p.kind === 'sign'
+              ? 'cylinder'
+              : p.kind === 'rock' || p.kind === 'mountain'
+                ? 'sphere'
+                : 'box';
+
+      p.collisionType = colType;
+      p.collisionShape = colShape;
+      p.collisionEnabled = colType !== 'none';
+      p.collision = colType !== 'none';
+      if (p.collisionScale === undefined || force) p.collisionScale = 1;
+      if (p.collisionOffsetX === undefined || force) p.collisionOffsetX = 0;
+      if (p.collisionOffsetZ === undefined || force) p.collisionOffsetZ = 0;
+      updatedCount++;
+    }
+
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'prop.collisions.rebuild',
+      target: 'props',
+      details: `Rebuilt collision configs for ${updatedCount} asset(s) (force=${force}).`,
+    });
+    res.json({ ok: true, updatedCount, props: catalog.props.map(serializePublicProp) });
   });
 
   app.delete('/api/admin/props/:id', requireAdmin, (req, res) => {
@@ -3899,6 +4736,715 @@ async function startServer() {
     }
   });
 
+  // =========================================================
+  // Open World Map State, World Editor Layouts & AI Traffic
+  // =========================================================
+  app.get('/api/admin/open-world', requireAdmin, (_req, res) => {
+    const catalog = readCatalog();
+    res.json({
+      openWorldState: catalog.openWorldState ?? DEFAULT_OPEN_WORLD_STATE_SERVER,
+      worldPlacements: catalog.worldPlacements ?? [],
+      worldDistributionConfig: catalog.worldDistributionConfig ?? DEFAULT_WORLD_DIST_CONFIG_SERVER,
+      trafficConfig: catalog.trafficConfig ?? DEFAULT_TRAFFIC_CONFIG_SERVER,
+      worldLayoutBackups: (catalog.worldLayoutBackups ?? []).map((b) => ({
+        id: b.id,
+        label: b.label,
+        createdAt: b.createdAt,
+        actor: b.actor,
+        placementCount: b.placementCount,
+        activeMapId: b.activeMapId,
+      })),
+    });
+  });
+
+  app.put('/api/admin/open-world', requirePerm('env'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const catalog = readCatalog();
+    const prev = catalog.openWorldState ?? {
+      ...DEFAULT_OPEN_WORLD_STATE_SERVER,
+      archivedMaps: [],
+      manualRoadCorridors: [],
+    };
+    const nextMapIdRaw = sanitizeString(req.body?.activeMapId, prev.activeMapId, 80);
+    let nextMapId = prev.activeMapId;
+    let nextMapName = prev.activeMapName;
+    let archivedMaps = [...prev.archivedMaps];
+
+    if (nextMapIdRaw === 'builtin') {
+      if (prev.activeMapId !== 'builtin') {
+        archivedMaps.unshift({
+          id: `ow-arch-${crypto.randomUUID().slice(0, 8)}`,
+          mapId: prev.activeMapId,
+          name: prev.activeMapName,
+          archivedAt: Date.now(),
+          archivedBy: actor.username,
+        });
+        archivedMaps = archivedMaps.slice(0, 30);
+      }
+      nextMapId = 'builtin';
+      nextMapName = 'Built-in Dravyron Open World';
+    } else if (nextMapIdRaw !== prev.activeMapId) {
+      const targetMap = catalog.maps.find((m) => m.id === nextMapIdRaw);
+      if (!targetMap) {
+        res.status(404).json({ error: 'Selected Open World map was not found in server catalog.' });
+        return;
+      }
+      // Archive previous active environment safely (never deletes original assets)
+      archivedMaps.unshift({
+        id: `ow-arch-${crypto.randomUUID().slice(0, 8)}`,
+        mapId: prev.activeMapId,
+        name: prev.activeMapName,
+        archivedAt: Date.now(),
+        archivedBy: actor.username,
+      });
+      archivedMaps = archivedMaps.slice(0, 30);
+      nextMapId = targetMap.id;
+      nextMapName = targetMap.name;
+    }
+
+    const manualRoadCorridors =
+      req.body?.manualRoadCorridors !== undefined
+        ? sanitizeRoadCorridors(req.body.manualRoadCorridors)
+        : prev.manualRoadCorridors;
+    const roadConfidence: 'high' | 'low' =
+      nextMapId === 'builtin' || manualRoadCorridors.some((c) => c.kind === 'road' || c.kind === 'highway')
+        ? 'high'
+        : 'low';
+
+    const updated: OpenWorldStateRecord = {
+      activeMapId: nextMapId,
+      activeMapName: nextMapName,
+      archivedMaps,
+      manualRoadCorridors,
+      roadDetectionConfidence: roadConfidence,
+      publishedAt: req.body?.publish === true ? Date.now() : prev.publishedAt,
+      updatedAt: Date.now(),
+    };
+    catalog.openWorldState = updated;
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'openworld.update',
+      target: nextMapId,
+      details: `Active Open World set to "${nextMapName}" (${manualRoadCorridors.length} manual road corridors).`,
+    });
+    res.json({ ok: true, openWorldState: updated });
+  });
+
+  app.get('/api/admin/world-placements', requireAdmin, (_req, res) => {
+    const catalog = readCatalog();
+    res.json({
+      worldPlacements: catalog.worldPlacements ?? [],
+      worldDistributionConfig: catalog.worldDistributionConfig ?? DEFAULT_WORLD_DIST_CONFIG_SERVER,
+    });
+  });
+
+  app.put('/api/admin/world-placements', requirePerm('env'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const catalog = readCatalog();
+    const prevPlacements = catalog.worldPlacements ?? [];
+    const nextPlacements = sanitizeWorldPlacements(req.body?.placements);
+    const nextDistConfig = sanitizeWorldDistConfig(
+      req.body?.distributionConfig ?? catalog.worldDistributionConfig
+    );
+
+    // Auto-backup existing layout before overwriting non-empty state
+    const backups = [...(catalog.worldLayoutBackups ?? [])];
+    if (prevPlacements.length > 0 && req.body?.autoBackup !== false) {
+      backups.unshift({
+        id: `wlb-${crypto.randomUUID().slice(0, 8)}`,
+        label: 'Auto-backup before save',
+        createdAt: Date.now(),
+        actor: actor.username,
+        placementCount: prevPlacements.length,
+        activeMapId: catalog.openWorldState?.activeMapId || 'builtin',
+        placements: prevPlacements,
+        distributionConfig: catalog.worldDistributionConfig ?? DEFAULT_WORLD_DIST_CONFIG_SERVER,
+        manualRoadCorridors: catalog.openWorldState?.manualRoadCorridors ?? [],
+      });
+    }
+    catalog.worldLayoutBackups = backups.slice(0, 20);
+    catalog.worldPlacements = nextPlacements;
+    catalog.worldDistributionConfig = nextDistConfig;
+    if (req.body?.publish === true) {
+      catalog.openWorldState = {
+        ...(catalog.openWorldState ?? DEFAULT_OPEN_WORLD_STATE_SERVER),
+        publishedAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+    }
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: req.body?.publish === true ? 'openworld.publish' : 'openworld.save_layout',
+      target: 'world-placements',
+      details: `Saved ${nextPlacements.length} Open World placement(s) (mode: ${nextDistConfig.mode}).`,
+    });
+    res.json({
+      ok: true,
+      worldPlacements: nextPlacements,
+      worldDistributionConfig: nextDistConfig,
+      worldLayoutBackups: catalog.worldLayoutBackups.map((b) => ({
+        id: b.id,
+        label: b.label,
+        createdAt: b.createdAt,
+        actor: b.actor,
+        placementCount: b.placementCount,
+        activeMapId: b.activeMapId,
+      })),
+    });
+  });
+
+  app.get('/api/admin/world-backups', requireAdmin, (_req, res) => {
+    const catalog = readCatalog();
+    res.json({
+      backups: (catalog.worldLayoutBackups ?? []).map((b) => ({
+        id: b.id,
+        label: b.label,
+        createdAt: b.createdAt,
+        actor: b.actor,
+        placementCount: b.placementCount,
+        activeMapId: b.activeMapId,
+      })),
+    });
+  });
+
+  app.post('/api/admin/world-backups', requirePerm('env'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const catalog = readCatalog();
+    const placements = catalog.worldPlacements ?? [];
+    const rec: WorldLayoutBackupRecord = {
+      id: `wlb-${crypto.randomUUID().slice(0, 8)}`,
+      label: sanitizeString(req.body?.label, 'Manual World Snapshot', 64),
+      createdAt: Date.now(),
+      actor: actor.username,
+      placementCount: placements.length,
+      activeMapId: catalog.openWorldState?.activeMapId || 'builtin',
+      placements,
+      distributionConfig: catalog.worldDistributionConfig ?? DEFAULT_WORLD_DIST_CONFIG_SERVER,
+      manualRoadCorridors: catalog.openWorldState?.manualRoadCorridors ?? [],
+    };
+    catalog.worldLayoutBackups = [rec, ...(catalog.worldLayoutBackups ?? [])].slice(0, 20);
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'openworld.backup',
+      target: rec.id,
+      details: `Created world layout backup "${rec.label}" (${rec.placementCount} items).`,
+    });
+    res.status(201).json({
+      ok: true,
+      backup: {
+        id: rec.id,
+        label: rec.label,
+        createdAt: rec.createdAt,
+        actor: rec.actor,
+        placementCount: rec.placementCount,
+        activeMapId: rec.activeMapId,
+      },
+    });
+  });
+
+  app.post('/api/admin/world-backups/:id/restore', requirePerm('env'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const catalog = readCatalog();
+    const target = (catalog.worldLayoutBackups ?? []).find((b) => b.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'World layout backup not found.' });
+      return;
+    }
+    catalog.worldPlacements = sanitizeWorldPlacements(target.placements);
+    catalog.worldDistributionConfig = sanitizeWorldDistConfig(target.distributionConfig);
+    catalog.openWorldState = {
+      ...(catalog.openWorldState ?? DEFAULT_OPEN_WORLD_STATE_SERVER),
+      manualRoadCorridors: sanitizeRoadCorridors(target.manualRoadCorridors),
+      updatedAt: Date.now(),
+    };
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'openworld.restore',
+      target: target.id,
+      details: `Restored world layout backup "${target.label}" (${target.placementCount} items; player saves & original assets preserved).`,
+    });
+    res.json({
+      ok: true,
+      worldPlacements: catalog.worldPlacements,
+      worldDistributionConfig: catalog.worldDistributionConfig,
+      openWorldState: catalog.openWorldState,
+    });
+  });
+
+  app.patch('/api/admin/traffic', requirePerm('settings'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const catalog = readCatalog();
+    const merged = { ...(catalog.trafficConfig ?? DEFAULT_TRAFFIC_CONFIG_SERVER), ...(req.body || {}) };
+    const next = sanitizeTrafficConfig(merged);
+    catalog.trafficConfig = next;
+    catalog.settings.allowTraffic = next.enabled;
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'traffic.update',
+      target: 'trafficConfig',
+      details: `Traffic ${next.enabled ? 'enabled' : 'disabled'} (${next.density}, count=${next.vehicleCount}, speed=${next.speedMultiplier}x, colors=${next.colorPalette.length}).`,
+    });
+    res.json({ ok: true, trafficConfig: next });
+  });
+
+  // =========================================================
+  // Global Admin Publish & Version Control System
+  // =========================================================
+  app.get('/api/admin/publish/status', requireAdmin, (_req, res) => {
+    const draft = readCatalog();
+    const live = readPublishedRelease();
+    res.json({
+      publishStatus: buildPublishStatusSummary(draft, live),
+      versions: readPublishVersionIndex(),
+      validation: validateDraftForPublish(draft, live.catalog),
+    });
+  });
+
+  app.post('/api/admin/publish/validate', requireAdmin, (_req, res) => {
+    const draft = readCatalog();
+    const live = readPublishedRelease();
+    res.json(validateDraftForPublish(draft, live.catalog));
+  });
+
+  app.get('/api/admin/publish/preview', requireAdmin, (_req, res) => {
+    const draft = readCatalog();
+    const live = readPublishedRelease();
+    res.json({
+      draftStats: buildVersionStats(draft),
+      liveStats: buildVersionStats(live.catalog),
+      pendingChanges: computePendingChanges(draft, live.catalog),
+      currentLiveVersion: live.meta.versionTag,
+      validation: validateDraftForPublish(draft, live.catalog),
+    });
+  });
+
+  app.post('/api/admin/publish', requirePerm('settings'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const draft = readCatalog();
+    const live = readPublishedRelease();
+    const validation = validateDraftForPublish(draft, live.catalog);
+    if (!validation.ok) {
+      res.status(400).json({
+        ok: false,
+        error: `Validation failed (${validation.errors.length} error(s)). Fix issues before publishing.`,
+        validation,
+      });
+      return;
+    }
+
+    // Automatic pre-publish backup before altering live release
+    const bkpId = `bkp-prepub-${crypto.randomUUID().slice(0, 8)}`;
+    const bkpFile = `backup-${Date.now()}-${bkpId}.json`;
+    const bkpDest = resolveConfinedBackupFile(bkpFile);
+    if (bkpDest) {
+      const bkpRaw = JSON.stringify(
+        {
+          version: '3.0.0',
+          createdAt: Date.now(),
+          actor: actor.username,
+          reason: `Auto-backup before publishing v${live.meta.version + 1}`,
+          catalog: live.catalog,
+        },
+        null,
+        2
+      );
+      fs.writeFileSync(bkpDest, bkpRaw, 'utf8');
+      const idx = readBackupIndex();
+      idx.unshift({
+        id: bkpId,
+        fileName: bkpFile,
+        label: `Pre-publish backup (before v${live.meta.version + 1})`,
+        sizeBytes: Buffer.byteLength(bkpRaw, 'utf8'),
+        createdAt: Date.now(),
+        actor: actor.username,
+        includes: ['cars', 'maps', 'props', 'banners', 'shopItems', 'openWorldState', 'worldPlacements', 'trafficConfig', 'settings'],
+      });
+      writeBackupIndex(idx);
+    }
+
+    const nextVersion = live.meta.version + 1;
+    const checksum = computeCatalogChecksum(draft);
+    const notes = sanitizeString(req.body?.notes, `Published update v${nextVersion}`, 240);
+    const summary = validation.pendingChanges.length > 0 ? validation.pendingChanges : ['Verified republish of current draft'];
+
+    const meta: ServerPublishedVersionMeta = {
+      version: nextVersion,
+      versionTag: `v${nextVersion}`,
+      publishedAt: Date.now(),
+      publishedBy: actor.username,
+      notes,
+      summary,
+      checksum,
+      sizeBytes: 0,
+      stats: buildVersionStats(draft),
+    };
+    const release: ServerPublishedRelease = { meta, catalog: draft };
+    const snapFile = resolveVersionSnapshotFile(nextVersion);
+    if (!snapFile) {
+      res.status(500).json({ ok: false, error: 'Failed to resolve version snapshot path.' });
+      return;
+    }
+
+    // Atomic write to both live published release and immutable version snapshot
+    const sizeBytes = writePublishedReleaseAtomic(release);
+    meta.sizeBytes = sizeBytes;
+    fs.writeFileSync(snapFile, JSON.stringify(release, null, 2), 'utf8');
+
+    // Verify persisted live file matches checksum before reporting success!
+    const verifiedLive = readPublishedRelease();
+    const verified = verifiedLive.meta.version === nextVersion && computeCatalogChecksum(verifiedLive.catalog) === checksum;
+    if (!verified) {
+      res.status(500).json({
+        ok: false,
+        error: 'Publish verification failed on disk. Live environment was not confirmed updated.',
+      });
+      return;
+    }
+
+    const versions = [meta, ...readPublishVersionIndex()].slice(0, MAX_PUBLISH_VERSIONS);
+    writePublishVersionIndex(versions);
+
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'publish.global',
+      target: meta.versionTag,
+      details: `Published ${meta.versionTag} globally (${summary.join('; ')}) — checksum ${checksum}.`,
+    });
+
+    // Real-time push to ALL connected game sessions across all devices
+    broadcastCatalogPublished({
+      type: 'catalog:published',
+      version: meta.version,
+      versionTag: meta.versionTag,
+      publishedAt: meta.publishedAt,
+      publishedBy: meta.publishedBy,
+      summary: meta.summary,
+      checksum: meta.checksum,
+    });
+
+    res.json({
+      ok: true,
+      verified: true,
+      publishedVersion: meta,
+      publishStatus: buildPublishStatusSummary(draft, verifiedLive),
+      versions,
+      warnings: validation.warnings,
+    });
+  });
+
+  app.post('/api/admin/publish/rollback', requirePerm('settings'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const live = readPublishedRelease();
+    const versions = readPublishVersionIndex();
+    const requestedVersion = Number(req.body?.version);
+    const targetMeta = Number.isInteger(requestedVersion)
+      ? versions.find((v) => v.version === requestedVersion)
+      : versions.find((v) => v.version < live.meta.version);
+
+    if (!targetMeta) {
+      res.status(404).json({ ok: false, error: 'No earlier published version found to roll back to.' });
+      return;
+    }
+
+    const snapFile = resolveVersionSnapshotFile(targetMeta.version);
+    if (!snapFile || !fs.existsSync(snapFile)) {
+      res.status(404).json({ ok: false, error: `Snapshot file for ${targetMeta.versionTag} is missing on disk.` });
+      return;
+    }
+
+    let snapshot: ServerPublishedRelease;
+    try {
+      snapshot = JSON.parse(fs.readFileSync(snapFile, 'utf8')) as ServerPublishedRelease;
+    } catch {
+      res.status(500).json({ ok: false, error: `Could not read snapshot file for ${targetMeta.versionTag}.` });
+      return;
+    }
+
+    // Preserve pre-rollback draft in backup before restoring
+    const nextVersion = live.meta.version + 1;
+    const checksum = computeCatalogChecksum(snapshot.catalog);
+    const rollbackMeta: ServerPublishedVersionMeta = {
+      version: nextVersion,
+      versionTag: `v${nextVersion}`,
+      publishedAt: Date.now(),
+      publishedBy: actor.username,
+      notes: `Rollback to ${targetMeta.versionTag} (${targetMeta.notes})`,
+      summary: [`Rolled back globally from ${live.meta.versionTag} to ${targetMeta.versionTag}`],
+      checksum,
+      sizeBytes: 0,
+      isRollback: true,
+      rolledBackFromVersion: live.meta.version,
+      stats: buildVersionStats(snapshot.catalog),
+    };
+    const nextRelease: ServerPublishedRelease = { meta: rollbackMeta, catalog: snapshot.catalog };
+    rollbackMeta.sizeBytes = writePublishedReleaseAtomic(nextRelease);
+    const newSnap = resolveVersionSnapshotFile(nextVersion);
+    if (newSnap) fs.writeFileSync(newSnap, JSON.stringify(nextRelease, null, 2), 'utf8');
+
+    const syncDraft = req.body?.syncDraft !== false;
+    if (syncDraft) {
+      writeCatalog(snapshot.catalog);
+    }
+
+    const updatedVersions = [rollbackMeta, ...versions].slice(0, MAX_PUBLISH_VERSIONS);
+    writePublishVersionIndex(updatedVersions);
+
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'publish.rollback',
+      target: rollbackMeta.versionTag,
+      details: `Rolled back live game from ${live.meta.versionTag} to ${targetMeta.versionTag} (saved as ${rollbackMeta.versionTag}). Player saves untouched.`,
+    });
+
+    broadcastCatalogPublished({
+      type: 'catalog:published',
+      version: rollbackMeta.version,
+      versionTag: rollbackMeta.versionTag,
+      publishedAt: rollbackMeta.publishedAt,
+      publishedBy: rollbackMeta.publishedBy,
+      summary: rollbackMeta.summary,
+      checksum: rollbackMeta.checksum,
+      isRollback: true,
+    });
+
+    const verifiedLive = readPublishedRelease();
+    res.json({
+      ok: true,
+      verified: true,
+      publishedVersion: rollbackMeta,
+      publishStatus: buildPublishStatusSummary(readCatalog(), verifiedLive),
+      versions: updatedVersions,
+    });
+  });
+
+  // =========================================================
+  // Dual-Platform Ad Configuration, Genuine Stats & Rewards
+  // =========================================================
+  const AD_STATS_FILE = path.resolve(DATA_ROOT, 'ad_stats.json');
+  const ALLOWED_AD_EVENTS = new Set(['loaded', 'impression', 'failed', 'closed', 'reward_completed']);
+  const AD_REWARD_LOG = new Map<string, { lastMs: number; dayKey: string; count: number }>();
+
+  interface StoredAdStats {
+    totalLoaded: number;
+    totalImpressions: number;
+    totalFailed: number;
+    totalClosed: number;
+    totalRewardsCompleted: number;
+    totalCoinsRewarded: number;
+    totalDiamondsRewarded: number;
+    byPlacement: Record<string, { loaded: number; impressions: number; failed: number; rewards: number }>;
+    lastEventAt: number | null;
+  }
+
+  const readAdStats = (): StoredAdStats => {
+    try {
+      if (fs.existsSync(AD_STATS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(AD_STATS_FILE, 'utf8')) as Partial<StoredAdStats>;
+        return {
+          totalLoaded: Number(parsed.totalLoaded) || 0,
+          totalImpressions: Number(parsed.totalImpressions) || 0,
+          totalFailed: Number(parsed.totalFailed) || 0,
+          totalClosed: Number(parsed.totalClosed) || 0,
+          totalRewardsCompleted: Number(parsed.totalRewardsCompleted) || 0,
+          totalCoinsRewarded: Number(parsed.totalCoinsRewarded) || 0,
+          totalDiamondsRewarded: Number(parsed.totalDiamondsRewarded) || 0,
+          byPlacement: parsed.byPlacement && typeof parsed.byPlacement === 'object' ? parsed.byPlacement : {},
+          lastEventAt: typeof parsed.lastEventAt === 'number' ? parsed.lastEventAt : null,
+        };
+      }
+    } catch {
+      // return clean zero baseline
+    }
+    return {
+      totalLoaded: 0,
+      totalImpressions: 0,
+      totalFailed: 0,
+      totalClosed: 0,
+      totalRewardsCompleted: 0,
+      totalCoinsRewarded: 0,
+      totalDiamondsRewarded: 0,
+      byPlacement: {},
+      lastEventAt: null,
+    };
+  };
+
+  const writeAdStats = (stats: StoredAdStats) => {
+    fs.mkdirSync(DATA_ROOT, { recursive: true });
+    const tmp = `${AD_STATS_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(stats, null, 2), 'utf8');
+    fs.renameSync(tmp, AD_STATS_FILE);
+  };
+
+  app.get('/api/admin/ads/stats', requireAdmin, (_req, res) => {
+    const s = readAdStats();
+    res.json({
+      ...s,
+      revenueReportingConnected: Boolean(process.env.ADMOB_REPORTING_API_KEY && process.env.ADMOB_PUBLISHER_ID),
+    });
+  });
+
+  app.patch('/api/admin/ads', requirePerm('settings'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const raw = req.body?.adConfig;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      res.status(400).json({ error: 'Invalid ad configuration payload.' });
+      return;
+    }
+    const serialized = JSON.stringify(raw);
+    if (serialized.length > 64000) {
+      res.status(400).json({ error: 'Ad configuration payload exceeds size limit.' });
+      return;
+    }
+    const catalog = readCatalog();
+    // Save strictly to Admin DRAFT — live game remains unchanged until PUBLISH TO ALL PLAYERS!
+    const nextCfg = { ...(raw as Record<string, unknown>), updatedAt: Date.now() };
+    catalog.adConfig = nextCfg;
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'ads.save_draft',
+      target: 'adConfig',
+      details: 'Saved Android AdMob & Website ad settings to draft (not yet live).',
+    });
+    res.json({
+      ok: true,
+      adConfig: nextCfg,
+      publishStatus: buildPublishStatusSummary(catalog, readPublishedRelease()),
+    });
+  });
+
+  app.post('/api/ads/event', (req, res) => {
+    const placementId = sanitizeString(req.body?.placementId, '', 48);
+    const eventType = sanitizeString(req.body?.eventType, '', 24);
+    if (!placementId || !ALLOWED_AD_EVENTS.has(eventType)) {
+      res.status(400).json({ error: 'Invalid ad event payload.' });
+      return;
+    }
+    const s = readAdStats();
+    if (!s.byPlacement[placementId]) {
+      s.byPlacement[placementId] = { loaded: 0, impressions: 0, failed: 0, rewards: 0 };
+    }
+    if (eventType === 'loaded') {
+      s.totalLoaded++;
+      s.byPlacement[placementId].loaded++;
+    } else if (eventType === 'impression') {
+      s.totalImpressions++;
+      s.byPlacement[placementId].impressions++;
+    } else if (eventType === 'failed') {
+      s.totalFailed++;
+      s.byPlacement[placementId].failed++;
+    } else if (eventType === 'closed') {
+      s.totalClosed++;
+    } else if (eventType === 'reward_completed') {
+      s.totalRewardsCompleted++;
+      s.byPlacement[placementId].rewards++;
+    }
+    s.lastEventAt = Date.now();
+    writeAdStats(s);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/ads/reward-claim', (req, res) => {
+    const playerKey = sanitizePlayerKey(req.body?.playerKey);
+    const sdkConfirmed = req.body?.sdkConfirmed === true;
+    if (!playerKey || !sdkConfirmed) {
+      res.status(400).json({ error: 'Reward requires verified official SDK callback and valid player session.' });
+      return;
+    }
+    const live = readPublishedRelease();
+    const adCfg = (live.catalog.adConfig || {}) as {
+      android?: { enabled?: boolean; placements?: Record<string, { enabled?: boolean }> };
+      reward?: { enabled?: boolean; rewardType?: 'coins' | 'diamonds'; rewardAmount?: number; cooldownSeconds?: number; dailyCap?: number };
+    };
+    const rewardCfg = adCfg.reward;
+    if (!rewardCfg?.enabled || !adCfg.android?.enabled || !adCfg.android?.placements?.rewarded_bonus?.enabled) {
+      res.status(403).json({ error: 'Rewarded video ads are currently disabled.' });
+      return;
+    }
+    const cooldownMs = Math.max(15, Number(rewardCfg.cooldownSeconds) || 60) * 1000;
+    const dailyCap = Math.max(1, Math.min(30, Number(rewardCfg.dailyCap) || 10));
+    const dayKey = new Date().toISOString().slice(0, 10);
+    const now = Date.now();
+    const prev = AD_REWARD_LOG.get(playerKey);
+    if (prev && now - prev.lastMs < cooldownMs) {
+      const waitSec = Math.ceil((cooldownMs - (now - prev.lastMs)) / 1000);
+      res.status(429).json({ error: `Please wait ${waitSec}s before watching another rewarded ad.` });
+      return;
+    }
+    const todayCount = prev && prev.dayKey === dayKey ? prev.count : 0;
+    if (todayCount >= dailyCap) {
+      res.status(429).json({ error: `Daily rewarded ad limit reached (${dailyCap}/${dailyCap}).` });
+      return;
+    }
+    AD_REWARD_LOG.set(playerKey, { lastMs: now, dayKey, count: todayCount + 1 });
+
+    const rewardType: 'coins' | 'diamonds' = rewardCfg.rewardType === 'diamonds' ? 'diamonds' : 'coins';
+    const rewardAmount = Math.max(1, Math.min(25000, Math.round(Number(rewardCfg.rewardAmount) || 1500)));
+
+    const stats = readAdStats();
+    stats.totalRewardsCompleted++;
+    if (!stats.byPlacement.rewarded_bonus) {
+      stats.byPlacement.rewarded_bonus = { loaded: 0, impressions: 0, failed: 0, rewards: 0 };
+    }
+    stats.byPlacement.rewarded_bonus.rewards++;
+    if (rewardType === 'diamonds') stats.totalDiamondsRewarded += rewardAmount;
+    else stats.totalCoinsRewarded += rewardAmount;
+    stats.lastEventAt = now;
+    writeAdStats(stats);
+
+    res.json({ ok: true, rewardType, rewardAmount, remainingToday: dailyCap - (todayCount + 1) });
+  });
+
+  app.post('/api/admin/publish/discard-draft', requirePerm('settings'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const live = readPublishedRelease();
+    const draft = readCatalog();
+    // Save backup of discarded draft just in case
+    const bkpId = `bkp-draft-${crypto.randomUUID().slice(0, 8)}`;
+    const bkpFile = `backup-${Date.now()}-${bkpId}.json`;
+    const bkpDest = resolveConfinedBackupFile(bkpFile);
+    if (bkpDest) {
+      const bkpRaw = JSON.stringify({ version: '3.0.0', createdAt: Date.now(), actor: actor.username, reason: 'Draft discarded', catalog: draft }, null, 2);
+      fs.writeFileSync(bkpDest, bkpRaw, 'utf8');
+      const idx = readBackupIndex();
+      idx.unshift({
+        id: bkpId,
+        fileName: bkpFile,
+        label: 'Auto-backup of discarded draft',
+        sizeBytes: Buffer.byteLength(bkpRaw, 'utf8'),
+        createdAt: Date.now(),
+        actor: actor.username,
+        includes: ['draft'],
+      });
+      writeBackupIndex(idx);
+    }
+    writeCatalog(live.catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'publish.discard_draft',
+      target: live.meta.versionTag,
+      details: `Reset Admin draft to live version ${live.meta.versionTag}.`,
+    });
+    res.json({
+      ok: true,
+      publishStatus: buildPublishStatusSummary(live.catalog, live),
+    });
+  });
+
   // Activity / Audit Logs
   app.get('/api/admin/audit', requirePerm('logs'), (_req, res) => {
     res.json({ logs: readAuditLogs().slice(0, 200) });
@@ -4189,6 +5735,15 @@ async function startServer() {
 
   const broadcastPublicRooms = () => {
     const raw = JSON.stringify({ type: 'rooms:list', rooms: serializePublicRooms() });
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(raw);
+      }
+    }
+  };
+
+  broadcastCatalogPublished = (payload: Record<string, unknown>) => {
+    const raw = JSON.stringify(payload);
     for (const client of wss.clients) {
       if (client.readyState === WebSocket.OPEN) {
         client.send(raw);

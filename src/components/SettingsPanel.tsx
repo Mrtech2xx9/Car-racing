@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
-import { Camera, Gamepad2, Monitor, Sliders, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Activity, Camera, Gamepad2, Monitor, Sliders, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { detectRecommendedGraphics, getPresetPatch } from '../game/deviceBenchmark';
+import { performanceMonitor, type PerformanceSnapshot } from '../game/performanceMonitor';
 import {
   AudioSettings,
   GraphicsQuality,
@@ -60,6 +61,17 @@ export function SettingsPanel({
   onChangeHeadlightMode,
 }: SettingsPanelProps) {
   const recommendation = useMemo(() => detectRecommendedGraphics(), []);
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [perfSnap, setPerfSnap] = useState<PerformanceSnapshot>(() => performanceMonitor.getSnapshot());
+
+  useEffect(() => {
+    if (!diagOpen) return;
+    setPerfSnap(performanceMonitor.getSnapshot());
+    const id = window.setInterval(() => {
+      setPerfSnap(performanceMonitor.getSnapshot());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [diagOpen]);
 
   return (
     <div className="animate-screen-enter mx-auto flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-amber-500/25 bg-zinc-950/94 shadow-2xl">
@@ -146,6 +158,16 @@ export function SettingsPanel({
           <ToggleRow label="HDR Bloom & Glow" checked={graphics.bloomEnabled ?? true} onToggle={() => onChangeGraphics({ ...graphics, bloomEnabled: !(graphics.bloomEnabled ?? true) })} />
           <ToggleRow label="Anti-Aliasing (FXAA)" checked={graphics.antiAliasing} onToggle={() => onChangeGraphics({ ...graphics, antiAliasing: !graphics.antiAliasing })} />
           <ToggleRow label="Motion Blur" checked={graphics.motionBlur} onToggle={() => onChangeGraphics({ ...graphics, motionBlur: !graphics.motionBlur })} />
+          <ToggleRow
+            label="Auto-Optimize Resolution"
+            checked={Boolean(graphics.autoOptimize)}
+            onToggle={() => onChangeGraphics({ ...graphics, autoOptimize: !graphics.autoOptimize })}
+          />
+          <ToggleRow
+            label="Live FPS Overlay"
+            checked={Boolean(graphics.showPerfOverlay)}
+            onToggle={() => onChangeGraphics({ ...graphics, showPerfOverlay: !graphics.showPerfOverlay })}
+          />
           <div>
             <div className="mb-1 text-[11px] text-zinc-400">Texture Quality</div>
             <div className="grid grid-cols-3 gap-1">
@@ -510,6 +532,82 @@ export function SettingsPanel({
             <div className="mt-1 font-mono-tech leading-relaxed">
               WASD/Arrows · Space Drift · Shift NOS · H Horn · Q/E Gear · C Cam · L Lights · Esc Pause
             </div>
+          </div>
+
+          <div className="rounded-lg border border-white/10 bg-zinc-900/55 p-3 text-[10px] text-zinc-400">
+            <button
+              type="button"
+              onClick={() => setDiagOpen((v) => !v)}
+              className="flex w-full items-center justify-between text-left font-semibold text-zinc-200"
+            >
+              <span className="flex items-center gap-1.5">
+                <Activity className="h-3.5 w-3.5 text-sky-400" /> Performance Diagnostics
+              </span>
+              <span className="font-mono-tech text-[10px] text-amber-300">
+                {diagOpen ? 'HIDE' : 'SHOW'}
+              </span>
+            </button>
+            {diagOpen && (
+              <div className="mt-2 space-y-1.5 font-mono-tech text-[10px]">
+                <div className="flex justify-between">
+                  <span>FPS / Avg Frame</span>
+                  <span className="text-zinc-100">
+                    {perfSnap.sampleCount > 0 ? `${perfSnap.fps} / ${perfSnap.avgFrameMs} ms` : 'Waiting...'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>P95 / Max Frame</span>
+                  <span className="text-zinc-100">
+                    {perfSnap.sampleCount > 0 ? `${perfSnap.p95FrameMs} / ${perfSnap.maxFrameMs} ms` : '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Draw Calls / Tris</span>
+                  <span className="text-zinc-100">
+                    {perfSnap.drawCalls} / {perfSnap.triangles.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>GPU Geo / Textures</span>
+                  <span className="text-zinc-100">
+                    {perfSnap.geometries} / {perfSnap.textures}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Physics Bodies</span>
+                  <span className="text-zinc-100">{perfSnap.activePhysicsBodies}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Cached Cars / Props</span>
+                  <span className="text-zinc-100">
+                    {perfSnap.carTemplatesCached} / {perfSnap.propTemplatesCached}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Resolution Scale</span>
+                  <span className="text-zinc-100">{Math.round(perfSnap.adaptiveDprScale * 100)}%</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>JS Heap</span>
+                  <span className="text-zinc-100">
+                    {perfSnap.jsHeapUsedMb !== null
+                      ? `${perfSnap.jsHeapUsedMb}${perfSnap.jsHeapLimitMb ? ` / ${perfSnap.jsHeapLimitMb}` : ''} MB`
+                      : 'Unavailable'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Render Errors</span>
+                  <span className={perfSnap.renderErrors.length > 0 ? 'text-rose-400' : 'text-emerald-400'}>
+                    {perfSnap.renderErrors.length}
+                  </span>
+                </div>
+                {perfSnap.bottlenecks.length > 0 && (
+                  <div className="mt-1 rounded border border-amber-500/30 bg-amber-500/10 p-1.5 text-[9px] text-amber-200">
+                    {perfSnap.bottlenecks.join(' · ')}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </section>
       </div>
