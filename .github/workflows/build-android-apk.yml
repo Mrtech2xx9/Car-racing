@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -44,6 +44,8 @@ jobs:
         env:
           ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID || 'ca-app-pub-5084750569229741~2284126671' }}
           CAPACITOR_SERVER_URL: ${{ vars.CAPACITOR_SERVER_URL || '' }}
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: |
           rm -rf android
           node -e 'const fs=require("fs");const u=(process.env.CAPACITOR_SERVER_URL||"").trim();if(u){const c=JSON.parse(fs.readFileSync("capacitor.config.json","utf8"));c.server={...c.server,url:u,cleartext:false};fs.writeFileSync("capacitor.config.json",JSON.stringify(c,null,2)+"\n");}'
@@ -52,20 +54,113 @@ jobs:
           node android-template/setup-capacitor-ads.mjs
           npx cap sync android
 
-      - name: Build Debug APK
-        working-directory: android
+      - name: Build & sign APK (plus Play Store AAB when signing secrets are set)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          BUILD_TOOLS="$SDK_ROOT/build-tools/35.0.0"
+          OUT_APK="$PWD/DRAVYRON-RACING.apk"
+          OUT_AAB="$PWD/DRAVYRON-RACING.aab"
+
+          KEYSTORE_FILE=""
+          ALIGNED_APK=""
+          cleanup() {
+            rm -f "${KEYSTORE_FILE:-}" "${ALIGNED_APK:-}"
+          }
+          trap cleanup EXIT
+
+          cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Verify APK output
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+            echo "RELEASE_MODE=true" >> "$GITHUB_ENV"
+            echo "Building signed Release APK & Google Play AAB..."
+            ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
+
+            KEYSTORE_FILE="$(mktemp)"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+            export KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+
+            # 1) Sign Release APK (direct install)
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+            ALIGNED_APK="$(mktemp --suffix=.apk)"
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$KEYSTORE_FILE" \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "env:KEY_PASS" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$OUT_APK" \
+              "$ALIGNED_APK"
+
+            # 2) Sign Release AAB (Google Play Console upload)
+            UNSIGNED_AAB="app/build/outputs/bundle/release/app-release.aab"
+            test -s "$UNSIGNED_AAB"
+            jarsigner \
+              -sigalg SHA256withRSA \
+              -digestalg SHA-256 \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD \
+              -keypass:env KEY_PASS \
+              -signedjar "$OUT_AAB" \
+              "$UNSIGNED_AAB" \
+              "$ANDROID_KEY_ALIAS"
+            jarsigner -verify "$OUT_AAB" > /dev/null
+            ls -lh "$OUT_AAB"
+          else
+            echo "RELEASE_MODE=false" >> "$GITHUB_ENV"
+            echo "No release keystore secrets set; building Debug APK..."
+            ./gradlew assembleDebug --no-daemon --stacktrace
+            cp "app/build/outputs/apk/debug/app-debug.apk" "$OUT_APK"
+          fi
+
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$OUT_APK"
+          ls -lh "$OUT_APK"
+
+      - name: Publish direct APK & AAB to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: |
-          test -f android/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+          set -euo pipefail
+          APK_FILE="DRAVYRON-RACING.apk"
+          AAB_FILE="DRAVYRON-RACING.aab"
+          test -s "$APK_FILE"
 
-      - name: Upload APK artifact
+          ASSETS=("$APK_FILE")
+          if [ "${RELEASE_MODE:-false}" = "true" ] && [ -s "$AAB_FILE" ]; then
+            ASSETS+=("$AAB_FILE")
+            TITLE="DRAVYRON RACING v${APP_VERSION_NAME} (Release)"
+            NOTES="Signed Release APK (direct install) and Play Store AAB for DRAVYRON RACING v${APP_VERSION_NAME}."
+          else
+            TITLE="DRAVYRON RACING v${APP_VERSION_NAME} (Debug)"
+            NOTES="Direct APK install for DRAVYRON RACING v${APP_VERSION_NAME} (no ZIP extraction needed)."
+          fi
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "${ASSETS[@]}" --clobber
+            gh release edit latest --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create latest "${ASSETS[@]}" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
+      - name: Upload build artifacts (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: dravyron-racing-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: dravyron-racing-android-build
+          path: |
+            DRAVYRON-RACING.apk
+            DRAVYRON-RACING.aab
+          if-no-files-found: warn
           retention-days: 14

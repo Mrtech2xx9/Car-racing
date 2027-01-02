@@ -81,11 +81,23 @@ if (depsToAdd.length > 0) {
   } else {
     gradle += `\n\ndependencies {\n${block}\n}\n`;
   }
-  fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
   console.log('[setup] Patched android/app/build.gradle with AdMob SDK + UMP');
 } else {
   console.log('[setup] AdMob SDK + UMP already present in android/app/build.gradle');
 }
+
+const rawVersionCode = Number.parseInt(process.env.APP_VERSION_CODE || '', 10);
+if (Number.isFinite(rawVersionCode) && rawVersionCode > 0) {
+  gradle = gradle.replace(/\bversionCode\s+\d+/, `versionCode ${rawVersionCode}`);
+  console.log(`[setup] Set versionCode=${rawVersionCode}`);
+}
+const rawVersionName = (process.env.APP_VERSION_NAME || '').trim();
+if (rawVersionName && /^[0-9A-Za-z._-]+$/.test(rawVersionName)) {
+  gradle = gradle.replace(/\bversionName\s+"[^"]*"/, `versionName "${rawVersionName}"`);
+  console.log(`[setup] Set versionName=${rawVersionName}`);
+}
+
+fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
 
 // 4. Patch AndroidManifest.xml (permissions, landscape game orientation, hardware acceleration, AdMob App ID)
 const rawAppId = (process.env.ADMOB_APP_ID || '').trim();
@@ -145,4 +157,24 @@ if (fs.existsSync(gradlePropsPath)) {
     props += '\norg.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\n';
     fs.writeFileSync(gradlePropsPath, props, 'utf8');
   }
+}
+
+// 6. Safeguard native bridge & AdMob classes against R8/ProGuard stripping in release builds
+const proguardPath = path.join(androidDir, 'app/proguard-rules.pro');
+const keepMarker = '# DRAVYRON_NATIVE_BRIDGE_KEEP';
+const keepRules = `
+${keepMarker}
+-keepattributes JavascriptInterface
+-keepclassmembers class com.dravyron.racing.DravyronNativeBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.dravyron.racing.DravyronNativeBridge { *; }
+-keep class com.dravyron.racing.MainActivity { *; }
+-keep class com.google.android.gms.ads.** { *; }
+-keep class com.google.android.ump.** { *; }
+`;
+const existingProguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, 'utf8') : '';
+if (!existingProguard.includes(keepMarker)) {
+  fs.writeFileSync(proguardPath, existingProguard + keepRules, 'utf8');
+  console.log('[setup] Added native bridge & AdMob keep rules to proguard-rules.pro');
 }
