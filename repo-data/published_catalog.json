@@ -1,17 +1,17 @@
 {
   "meta": {
-    "version": 3,
-    "versionTag": "v3",
-    "publishedAt": 1798885871248,
+    "version": 4,
+    "versionTag": "v4",
+    "publishedAt": 1798886043316,
     "publishedBy": "SuperAdmin",
     "notes": "Published from Admin Control Center",
     "summary": [
-      "Verified republish of current draft"
+      "Vehicles updated (1 cars in catalog)"
     ],
-    "checksum": "f745b5965458baa7",
+    "checksum": "5853b0457eb9a625",
     "sizeBytes": 0,
     "stats": {
-      "carsCount": 0,
+      "carsCount": 1,
       "mapsCount": 0,
       "propsCount": 0,
       "bannersCount": 0,
@@ -21,7 +21,51 @@
     }
   },
   "catalog": {
-    "cars": [],
+    "cars": [
+      {
+        "id": "car-ffb83a54-0aa",
+        "name": "Executive Sedan",
+        "category": "Street Cars",
+        "format": "glb",
+        "fileName": "fb0f546d-905d-4ef5-825c-624eab32e863.glb",
+        "fileSize": 3810216,
+        "fileHash": "ebee0b15f33ea53442b8f0b803cceacba636f935bdc89b78220f4d18671b408c",
+        "defaultColor": "#e11d2a",
+        "yawOffsetDeg": 0,
+        "scale": 1,
+        "topSpeed": 1.8,
+        "acceleration": 2,
+        "handling": 2.4,
+        "braking": 2.2,
+        "tireGrip": 2.5,
+        "suspension": 2.5,
+        "gearbox": 2.5,
+        "baseTopSpeedKmh": 190,
+        "performanceRating": 188,
+        "vehicleNumber": 1,
+        "powerHp": 180,
+        "torqueNm": 220,
+        "weightKg": 1580,
+        "engineSpec": "1.6L I4 NA",
+        "price": 0,
+        "rarity": "COMMON",
+        "stars": 1,
+        "ownershipMode": "free",
+        "isStarter": true,
+        "manualOverride": false,
+        "published": true,
+        "sourceLabel": "Bulk GLB #001",
+        "createdAt": 1798886040878,
+        "upgradeConfig": {
+          "uploadPosition": 1,
+          "maxLevel": 3,
+          "maxSpeedAfterUpgradesKmh": 211,
+          "priceMultiplier": 1,
+          "gainMultiplier": 1,
+          "manualOverride": false
+        }
+      }
+    ],
     "maps": [],
     "props": [],
     "banners": [],
@@ -218,6 +262,55 @@
       "defaultSteeringMode": "buttons",
       "defaultMasterVolume": 0.35,
       "treeDensity": 1
+    },
+    "openWorldState": {
+      "activeMapId": "builtin",
+      "activeMapName": "Built-in Dravyron Open World",
+      "archivedMaps": [],
+      "manualRoadCorridors": [],
+      "roadDetectionConfidence": "high",
+      "publishedAt": null,
+      "updatedAt": 0
+    },
+    "worldPlacements": [],
+    "worldDistributionConfig": {
+      "mode": "automatic",
+      "density": 1,
+      "minSpacing": 12,
+      "minSameModelDist": 65,
+      "roadClearance": 6,
+      "scaleMin": 0.85,
+      "scaleMax": 1.25,
+      "allowRotationVariety": true,
+      "allowTintVariety": true,
+      "enableResidential": true,
+      "enableCommercial": true,
+      "enableRoadside": true,
+      "enableForest": true,
+      "enableNature": true,
+      "seed": 2027,
+      "worldRadius": 560
+    },
+    "worldLayoutBackups": [],
+    "trafficConfig": {
+      "enabled": true,
+      "density": "medium",
+      "vehicleCount": 64,
+      "speedMultiplier": 1,
+      "spawnDistance": 320,
+      "despawnDistance": 460,
+      "enabledCarIds": [],
+      "colorPalette": [
+        "#f4f4f5",
+        "#18181b",
+        "#dc2626",
+        "#2563eb",
+        "#cbd5e1",
+        "#eab308",
+        "#16a34a",
+        "#f97316"
+      ],
+      "allowMultiColorSameModel": true
     }
   }
 }
