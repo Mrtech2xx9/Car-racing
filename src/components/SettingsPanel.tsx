@@ -231,8 +231,8 @@ export function SettingsPanel({
           </div>
           <div>
             <div className="mb-1 text-[11px] text-zinc-400">Steering Mode</div>
-            <div className="grid grid-cols-2 gap-1">
-              {(['buttons', 'tilt'] as const).map((m) => (
+            <div className="grid grid-cols-3 gap-1">
+              {(['buttons', 'wheel', 'tilt'] as const).map((m) => (
                 <button
                   key={m}
                   type="button"

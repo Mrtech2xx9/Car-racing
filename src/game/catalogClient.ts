@@ -1,20 +1,42 @@
 import { createModelTrackDefinition } from './trackImporter';
 import {
+  AdminAuditLog,
+  AdminRole,
+  AdminUserPublic,
+  BackupRecord,
+  BannerItem,
   BiomeId,
   CarModelSpec,
+  CarOwnershipMode,
+  CareerLevelOverride,
   CatalogResponse,
+  EconomyConfig,
   EnvPropKind,
   GameSettings,
+  NewsItem,
+  PlayerDirectoryEntry,
   ServerCarItem,
   ServerMapItem,
   ServerPropItem,
+  ShopItem,
+  SupportTicket,
   TrackDefinition,
+  WeatherOverrideConfig,
+  ZipImportRecord,
 } from './types';
+import type {
+  CarUpgradeConfig,
+  UpgradePartKey,
+  UpgradeProgressionPolicy,
+} from './upgradeProgression';
 
 export interface AdminStatus {
   configured: boolean;
   usesEnvSecret: boolean;
   authenticated: boolean;
+  username?: string | null;
+  role?: AdminRole | null;
+  permissions?: string[];
 }
 
 export function serverCarToSpec(c: ServerCarItem): CarModelSpec {
@@ -34,14 +56,29 @@ export function serverCarToSpec(c: ServerCarItem): CarModelSpec {
     handling: c.handling,
     braking: c.braking,
     powerHp: c.powerHp,
+    torqueNm: c.torqueNm,
+    tireGrip: c.tireGrip,
+    suspension: c.suspension,
+    gearbox: c.gearbox,
+    baseTopSpeedKmh: c.baseTopSpeedKmh,
+    performanceRating: c.performanceRating,
+    vehicleNumber: c.vehicleNumber,
     weightKg: c.weightKg,
+    engineSpec: c.engineSpec,
     price: c.price,
+    previousPrice: c.previousPrice,
+    priceUpdatedAt: c.priceUpdatedAt,
     rarity: c.rarity,
     stars: c.stars,
-    isStarter: c.isStarter,
+    ownershipMode: c.ownershipMode,
+    isStarter: c.ownershipMode === 'free' || Boolean(c.isStarter),
+    fileHash: c.fileHash,
+    manualOverride: c.manualOverride,
+    createdAt: c.createdAt,
     wheelMapping: c.wheelMapping,
     published: c.published,
     fileSize: c.fileSize,
+    upgradeConfig: c.upgradeConfig,
   };
 }
 
@@ -85,24 +122,32 @@ export async function getAdminStatus(token: string | null): Promise<AdminStatus>
   return (await resp.json()) as AdminStatus;
 }
 
-export async function setupAdmin(password: string): Promise<{ token: string; expiresAt: number }> {
+export interface AdminAuthResult {
+  token: string;
+  expiresAt: number;
+  username: string;
+  role: AdminRole;
+  permissions: string[];
+}
+
+export async function setupAdmin(password: string): Promise<AdminAuthResult> {
   const resp = await fetch('/api/admin/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ password }),
   });
   if (!resp.ok) throw new Error(await parseError(resp, 'Could not set up admin account.'));
-  return (await resp.json()) as { token: string; expiresAt: number };
+  return (await resp.json()) as AdminAuthResult;
 }
 
-export async function loginAdmin(password: string): Promise<{ token: string; expiresAt: number }> {
+export async function loginAdmin(password: string, username?: string): Promise<AdminAuthResult> {
   const resp = await fetch('/api/admin/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ username: username || '', password }),
   });
-  if (!resp.ok) throw new Error(await parseError(resp, 'Invalid admin password.'));
-  return (await resp.json()) as { token: string; expiresAt: number };
+  if (!resp.ok) throw new Error(await parseError(resp, 'Invalid admin credentials.'));
+  return (await resp.json()) as AdminAuthResult;
 }
 
 export async function logoutAdmin(token: string | null): Promise<void> {
@@ -128,12 +173,21 @@ export async function uploadCarBinary(
     topSpeed?: number;
     acceleration?: number;
     handling?: number;
+    braking?: number;
+    powerHp?: number;
+    weightKg?: number;
+    engineSpec?: string;
+    price?: number;
+    rarity?: string;
+    stars?: number;
+    ownershipMode?: CarOwnershipMode;
+    published?: boolean;
     sourceLabel?: string;
   }
 ): Promise<ServerCarItem> {
   const qs = new URLSearchParams({
     name: meta.name,
-    category: meta.category || 'GT Class',
+    category: meta.category || 'Supercars',
     format: meta.format,
     defaultColor: meta.defaultColor || '#e11d2a',
     yawOffsetDeg: String(meta.yawOffsetDeg ?? 0),
@@ -141,6 +195,15 @@ export async function uploadCarBinary(
     topSpeed: String(meta.topSpeed ?? 7),
     acceleration: String(meta.acceleration ?? 7),
     handling: String(meta.handling ?? 7),
+    braking: String(meta.braking ?? 7),
+    powerHp: String(meta.powerHp ?? 620),
+    weightKg: String(meta.weightKg ?? 1420),
+    engineSpec: meta.engineSpec || 'V8 Twin-Turbo',
+    price: String(meta.price ?? 250000),
+    rarity: meta.rarity || 'RARE',
+    stars: String(meta.stars ?? 4),
+    ownershipMode: meta.ownershipMode || 'purchasable',
+    published: meta.published === false ? 'false' : 'true',
     sourceLabel: meta.sourceLabel || `Admin · ${meta.format.toUpperCase()}`,
   });
   const resp = await fetch(`/api/admin/cars?${qs.toString()}`, {
@@ -151,6 +214,93 @@ export async function uploadCarBinary(
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to upload car model.'));
   const json = (await resp.json()) as { car: ServerCarItem };
   return json.car;
+}
+
+export async function replaceCarBinary(
+  token: string,
+  id: string,
+  blob: Blob,
+  format: 'glb' | 'gltf' | 'obj' | 'stl'
+): Promise<ServerCarItem> {
+  const resp = await fetch(`/api/admin/cars/${encodeURIComponent(id)}/file?format=${format}`, {
+    method: 'PUT',
+    headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
+    body: blob,
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to replace car model.'));
+  return ((await resp.json()) as { car: ServerCarItem }).car;
+}
+
+export async function checkBulkCarHashes(
+  token: string,
+  hashes: string[]
+): Promise<{
+  duplicates: Record<string, { id: string; name: string; vehicleNumber?: number }>;
+  nextPosition: number;
+  existingCount: number;
+}> {
+  const resp = await fetch('/api/admin/cars/bulk-check', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ hashes }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to check duplicate GLB hashes.'));
+  return (await resp.json()) as {
+    duplicates: Record<string, { id: string; name: string; vehicleNumber?: number }>;
+    nextPosition: number;
+    existingCount: number;
+  };
+}
+
+export interface BulkUploadCarMeta {
+  vehicleNumber: number;
+  name: string;
+  category: string;
+  defaultColor: string;
+  topSpeed: number;
+  acceleration: number;
+  handling: number;
+  braking: number;
+  tireGrip: number;
+  suspension: number;
+  gearbox: number;
+  baseTopSpeedKmh: number;
+  maxSpeedKmh: number;
+  powerHp: number;
+  torqueNm: number;
+  weightKg: number;
+  engineSpec: string;
+  performanceRating: number;
+  price: number;
+  rarity: string;
+  stars: number;
+  ownershipMode: CarOwnershipMode;
+  published: boolean;
+  manualOverride: boolean;
+  upgradeLimit: number;
+  upgradePriceMultiplier: number;
+  replaceExistingId?: string;
+}
+
+export async function uploadBulkCarItem(
+  token: string,
+  blob: Blob,
+  meta: BulkUploadCarMeta
+): Promise<{ ok: boolean; car: ServerCarItem; replaced?: boolean }> {
+  const encoded = encodeURIComponent(JSON.stringify(meta));
+  const resp = await fetch('/api/admin/cars/bulk-upload', {
+    method: 'POST',
+    headers: authHeaders(token, {
+      'Content-Type': 'application/octet-stream',
+      'x-car-meta': encoded,
+    }),
+    body: blob,
+  });
+  if (!resp.ok) {
+    const errText = await parseError(resp, 'Failed to upload bulk GLB car.');
+    throw new Error(errText);
+  }
+  return (await resp.json()) as { ok: boolean; car: ServerCarItem; replaced?: boolean };
 }
 
 export async function importCarUrlToServer(
@@ -180,7 +330,7 @@ export async function importCarUrlToServer(
 export async function updateAdminCar(
   token: string,
   id: string,
-  patch: Partial<Pick<ServerCarItem, 'name' | 'category' | 'defaultColor' | 'yawOffsetDeg' | 'scale' | 'topSpeed' | 'acceleration' | 'handling' | 'published'>>
+  patch: Partial<ServerCarItem>
 ): Promise<ServerCarItem> {
   const resp = await fetch(`/api/admin/cars/${encodeURIComponent(id)}`, {
     method: 'PATCH',
@@ -198,6 +348,45 @@ export async function deleteAdminCar(token: string, id: string): Promise<void> {
     headers: authHeaders(token),
   });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to delete car.'));
+}
+
+export async function bulkUpdateCarPrices(
+  token: string,
+  updates: Array<{ id: string; price: number; ownershipMode?: CarOwnershipMode }>
+): Promise<{ updatedCount: number; cars: ServerCarItem[] }> {
+  const resp = await fetch('/api/admin/cars/pricing/bulk', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ updates }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to save bulk car prices.'));
+  return (await resp.json()) as { updatedCount: number; cars: ServerCarItem[] };
+}
+
+export async function autoAssignGlbCarPrices(
+  token: string,
+  options?: { starterCarId?: string; onlyNonManual?: boolean }
+): Promise<{ updatedCount: number; starterCarId: string | null; cars: ServerCarItem[] }> {
+  const resp = await fetch('/api/admin/cars/pricing/auto-assign', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(options || {}),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to auto-assign vehicle prices.'));
+  return (await resp.json()) as { updatedCount: number; starterCarId: string | null; cars: ServerCarItem[] };
+}
+
+export async function restorePreviousCarPrices(
+  token: string,
+  carIds?: string[]
+): Promise<{ restoredCount: number; cars: ServerCarItem[] }> {
+  const resp = await fetch('/api/admin/cars/pricing/restore', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ carIds }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to restore previous prices.'));
+  return (await resp.json()) as { restoredCount: number; cars: ServerCarItem[] };
 }
 
 export async function uploadMapBinary(
@@ -270,19 +459,29 @@ export async function uploadPropBinary(
   blob: Blob,
   meta: {
     kind: EnvPropKind;
+    subCategory?: string;
     name: string;
     format: 'glb' | 'gltf' | 'obj' | 'stl';
     scale?: number;
     yawOffsetDeg?: number;
+    collision?: boolean;
+    lodLevel?: 'auto' | 'low' | 'medium' | 'high';
+    density?: number;
+    assignedBiomes?: BiomeId[];
     sourceLabel?: string;
   }
 ): Promise<ServerPropItem> {
   const qs = new URLSearchParams({
     kind: meta.kind,
+    subCategory: meta.subCategory || '',
     name: meta.name,
     format: meta.format,
     scale: String(meta.scale ?? 1),
     yawOffsetDeg: String(meta.yawOffsetDeg ?? 0),
+    collision: meta.collision ? 'true' : 'false',
+    lodLevel: meta.lodLevel || 'auto',
+    density: String(meta.density ?? 1),
+    assignedBiomes: (meta.assignedBiomes || []).join(','),
     sourceLabel: meta.sourceLabel || `Admin · ${meta.kind.toUpperCase()} · ${meta.format.toUpperCase()}`,
   });
   const resp = await fetch(`/api/admin/props?${qs.toString()}`, {
@@ -298,7 +497,7 @@ export async function uploadPropBinary(
 export async function updateAdminProp(
   token: string,
   id: string,
-  patch: Partial<Pick<ServerPropItem, 'name' | 'kind' | 'scale' | 'yawOffsetDeg' | 'published'>>
+  patch: Partial<ServerPropItem>
 ): Promise<ServerPropItem> {
   const resp = await fetch(`/api/admin/props/${encodeURIComponent(id)}`, {
     method: 'PATCH',
@@ -330,4 +529,375 @@ export async function updateAdminSettings(
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to save game settings.'));
   const json = (await resp.json()) as { settings: GameSettings };
   return json.settings;
+}
+
+// =========================================================
+// Part 3 Admin Control Center Client Helpers
+// =========================================================
+export interface ZipInspectEntry {
+  path: string;
+  fileName: string;
+  ext: string;
+  size: number;
+  kind: 'model' | 'image' | 'dependency' | 'invalid';
+  suggestedCategory: 'car' | 'tree' | 'nature' | 'building' | 'environment' | 'banner' | 'shop' | 'skip';
+  duplicate: boolean;
+  missingDeps: string[];
+  reason?: string;
+}
+
+export async function inspectAdminZip(
+  token: string,
+  file: Blob
+): Promise<{ totalUncompressed: number; entries: ZipInspectEntry[] }> {
+  const resp = await fetch('/api/admin/zip/inspect', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
+    body: file,
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to inspect ZIP archive.'));
+  return (await resp.json()) as { totalUncompressed: number; entries: ZipInspectEntry[] };
+}
+
+export async function importAdminZip(
+  token: string,
+  file: Blob,
+  fileName: string,
+  selections: Array<{ path: string; category: string }>
+): Promise<ZipImportRecord> {
+  const qs = new URLSearchParams({
+    fileName,
+    selections: JSON.stringify(selections),
+  });
+  const resp = await fetch(`/api/admin/zip/import?${qs.toString()}`, {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
+    body: file,
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'ZIP import failed.'));
+  return ((await resp.json()) as { report: ZipImportRecord }).report;
+}
+
+export async function uploadBannerImage(token: string, file: Blob): Promise<{ fileName: string; imageUrl: string }> {
+  const resp = await fetch('/api/admin/banners/image', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
+    body: file,
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to upload banner image.'));
+  return (await resp.json()) as { fileName: string; imageUrl: string };
+}
+
+export async function createAdminBanner(token: string, payload: Partial<BannerItem>): Promise<BannerItem> {
+  const resp = await fetch('/api/admin/banners', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to create banner.'));
+  return ((await resp.json()) as { banner: BannerItem }).banner;
+}
+
+export async function updateAdminBanner(token: string, id: string, patch: Partial<BannerItem>): Promise<BannerItem> {
+  const resp = await fetch(`/api/admin/banners/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to update banner.'));
+  return ((await resp.json()) as { banner: BannerItem }).banner;
+}
+
+export async function deleteAdminBanner(token: string, id: string): Promise<void> {
+  const resp = await fetch(`/api/admin/banners/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to delete banner.'));
+}
+
+export async function uploadShopImage(token: string, file: Blob): Promise<{ fileName: string; thumbnailUrl: string }> {
+  const resp = await fetch('/api/admin/shop/image', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
+    body: file,
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to upload thumbnail.'));
+  return (await resp.json()) as { fileName: string; thumbnailUrl: string };
+}
+
+export async function createAdminShopItem(token: string, payload: Partial<ShopItem> & { thumbnailFileName?: string }): Promise<ShopItem> {
+  const resp = await fetch('/api/admin/shop', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to create shop item.'));
+  return ((await resp.json()) as { item: ShopItem }).item;
+}
+
+export async function updateAdminShopItem(token: string, id: string, patch: Partial<ShopItem>): Promise<ShopItem> {
+  const resp = await fetch(`/api/admin/shop/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to update shop item.'));
+  return ((await resp.json()) as { item: ShopItem }).item;
+}
+
+export async function deleteAdminShopItem(token: string, id: string): Promise<void> {
+  const resp = await fetch(`/api/admin/shop/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to delete shop item.'));
+}
+
+export async function saveCareerLevelOverride(token: string, level: number, payload: Partial<CareerLevelOverride>): Promise<CareerLevelOverride> {
+  const resp = await fetch(`/api/admin/career/${level}`, {
+    method: 'PUT',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to save career level.'));
+  return ((await resp.json()) as { override: CareerLevelOverride }).override;
+}
+
+export async function resetCareerLevelOverride(token: string, level: number): Promise<void> {
+  const resp = await fetch(`/api/admin/career/${level}`, { method: 'DELETE', headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to reset career level.'));
+}
+
+export async function updateWeatherOverrides(token: string, patch: Partial<WeatherOverrideConfig>): Promise<WeatherOverrideConfig> {
+  const resp = await fetch('/api/admin/weather', {
+    method: 'PATCH',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to save weather overrides.'));
+  return ((await resp.json()) as { weatherOverrides: WeatherOverrideConfig }).weatherOverrides;
+}
+
+export async function updateEconomyConfig(token: string, patch: Partial<EconomyConfig> & { summary?: string }): Promise<EconomyConfig> {
+  const resp = await fetch('/api/admin/economy', {
+    method: 'PATCH',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to save economy settings.'));
+  return ((await resp.json()) as { economyConfig: EconomyConfig }).economyConfig;
+}
+
+export async function restoreEconomyHistory(token: string, historyId: string): Promise<EconomyConfig> {
+  const resp = await fetch(`/api/admin/economy/restore/${encodeURIComponent(historyId)}`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to restore economy snapshot.'));
+  return ((await resp.json()) as { economyConfig: EconomyConfig }).economyConfig;
+}
+
+export async function createAdminNews(token: string, payload: { title: string; body: string; category: NewsItem['category']; published: boolean }): Promise<NewsItem> {
+  const resp = await fetch('/api/admin/news', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to create announcement.'));
+  return ((await resp.json()) as { item: NewsItem }).item;
+}
+
+export async function deleteAdminNews(token: string, id: string): Promise<void> {
+  const resp = await fetch(`/api/admin/news/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to delete announcement.'));
+}
+
+export async function fetchAdminPlayers(token: string, query = ''): Promise<PlayerDirectoryEntry[]> {
+  const resp = await fetch(`/api/admin/players?q=${encodeURIComponent(query)}`, { headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load players.'));
+  return ((await resp.json()) as { players: PlayerDirectoryEntry[] }).players;
+}
+
+export async function moderateAdminPlayer(token: string, playerKey: string, patch: Partial<Pick<PlayerDirectoryEntry, 'status' | 'restrictionReason' | 'suspiciousFlag'>>): Promise<PlayerDirectoryEntry> {
+  const resp = await fetch(`/api/admin/players/${encodeURIComponent(playerKey)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to update player.'));
+  return ((await resp.json()) as { player: PlayerDirectoryEntry }).player;
+}
+
+export async function fetchAdminSupport(token: string): Promise<SupportTicket[]> {
+  const resp = await fetch('/api/admin/support', { headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load support tickets.'));
+  return ((await resp.json()) as { tickets: SupportTicket[] }).tickets;
+}
+
+export async function updateAdminSupport(token: string, id: string, patch: { status?: SupportTicket['status']; adminNote?: string }): Promise<SupportTicket> {
+  const resp = await fetch(`/api/admin/support/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to update ticket.'));
+  return ((await resp.json()) as { ticket: SupportTicket }).ticket;
+}
+
+export async function fetchAdminBackups(token: string): Promise<BackupRecord[]> {
+  const resp = await fetch('/api/admin/backups', { headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load backups.'));
+  return ((await resp.json()) as { backups: BackupRecord[] }).backups;
+}
+
+export async function createAdminBackup(token: string, label: string): Promise<BackupRecord> {
+  const resp = await fetch('/api/admin/backups', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ label }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to create backup.'));
+  return ((await resp.json()) as { backup: BackupRecord }).backup;
+}
+
+export async function restoreAdminBackup(token: string, fileName: string): Promise<void> {
+  const resp = await fetch(`/api/admin/backups/${encodeURIComponent(fileName)}/restore`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to restore backup.'));
+}
+
+export async function downloadAdminBackup(token: string, fileName: string): Promise<void> {
+  const resp = await fetch(`/api/admin/backups/${encodeURIComponent(fileName)}/download`, {
+    headers: authHeaders(token),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to download backup.'));
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function fetchAdminAudit(token: string): Promise<AdminAuditLog[]> {
+  const resp = await fetch('/api/admin/audit', { headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load audit logs.'));
+  return ((await resp.json()) as { logs: AdminAuditLog[] }).logs;
+}
+
+export async function fetchAdminUsers(token: string): Promise<{ roles: AdminRole[]; rolePermissions: Record<AdminRole, string[]>; users: AdminUserPublic[] }> {
+  const resp = await fetch('/api/admin/users', { headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load admin accounts.'));
+  return (await resp.json()) as { roles: AdminRole[]; rolePermissions: Record<AdminRole, string[]>; users: AdminUserPublic[] };
+}
+
+export async function createAdminUser(token: string, payload: { username: string; password: string; role: AdminRole }): Promise<AdminUserPublic> {
+  const resp = await fetch('/api/admin/users', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to create admin user.'));
+  return ((await resp.json()) as { user: AdminUserPublic }).user;
+}
+
+export async function deleteAdminUser(token: string, id: string): Promise<void> {
+  const resp = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to remove admin user.'));
+}
+
+export async function fetchAdminRooms(token: string): Promise<Array<{ roomId: string; roomName: string; mode: string; isPrivate: boolean; trackName: string; status: string; players: number; laps: number; weatherPreset: string }>> {
+  const resp = await fetch('/api/admin/rooms', { headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load active rooms.'));
+  return ((await resp.json()) as { rooms: Array<{ roomId: string; roomName: string; mode: string; isPrivate: boolean; trackName: string; status: string; players: number; laps: number; weatherPreset: string }> }).rooms;
+}
+
+// =========================================================
+// Automatic Upgrade Progression Client Helpers
+// =========================================================
+export interface UpgradePurchaseResponse {
+  ok: boolean;
+  duplicate: boolean;
+  receiptId: string;
+  carId: string;
+  part: UpgradePartKey;
+  fromLevel?: number;
+  newLevel: number;
+  maxLevel: number;
+  costCharged: number;
+  creditsRemaining: number;
+  upgrades: Record<string, number>;
+  expectedGain?: { pct: number; label: string };
+}
+
+export async function purchaseCarUpgrade(payload: {
+  playerKey: string;
+  playerName: string;
+  carId: string;
+  part: UpgradePartKey;
+  txId: string;
+  clientCredits: number;
+  currentLevel: number;
+}): Promise<UpgradePurchaseResponse> {
+  const resp = await fetch('/api/upgrades/purchase', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Upgrade failed.'));
+  return (await resp.json()) as UpgradePurchaseResponse;
+}
+
+export async function fetchAdminUpgradeProgression(
+  token: string
+): Promise<{ upgradePolicy: UpgradeProgressionPolicy; cars: ServerCarItem[] }> {
+  const resp = await fetch('/api/admin/upgrade-progression', { headers: authHeaders(token) });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load upgrade progression.'));
+  return (await resp.json()) as { upgradePolicy: UpgradeProgressionPolicy; cars: ServerCarItem[] };
+}
+
+export async function updateAdminUpgradePolicy(
+  token: string,
+  patch: Partial<UpgradeProgressionPolicy>
+): Promise<UpgradeProgressionPolicy> {
+  const resp = await fetch('/api/admin/upgrade-progression', {
+    method: 'PATCH',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to update upgrade policy.'));
+  return ((await resp.json()) as { upgradePolicy: UpgradeProgressionPolicy }).upgradePolicy;
+}
+
+export async function recalculateAdminUpgradeLimits(
+  token: string,
+  respectManual = true
+): Promise<{ updatedCount: number; cars: ServerCarItem[] }> {
+  const resp = await fetch('/api/admin/upgrade-progression/recalculate', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ respectManual }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to recalculate upgrade limits.'));
+  return (await resp.json()) as { updatedCount: number; cars: ServerCarItem[] };
+}
+
+export async function updateAdminCarUpgradeConfig(
+  token: string,
+  carId: string,
+  patch: Partial<CarUpgradeConfig>
+): Promise<ServerCarItem> {
+  const resp = await fetch(`/api/admin/cars/${encodeURIComponent(carId)}/upgrade-config`, {
+    method: 'PATCH',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Failed to update car upgrade config.'));
+  return ((await resp.json()) as { car: ServerCarItem }).car;
 }

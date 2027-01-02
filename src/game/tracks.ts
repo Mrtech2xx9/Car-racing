@@ -1,11 +1,20 @@
 import {
   BiomeId,
+  CareerEvent,
   Difficulty,
   TrackCategoryId,
   TrackDefinition,
   TrackPoint,
   WeatherPresetId,
 } from './types';
+import {
+  CAREER_TRACK_NAMES_100,
+  CAREER_WEATHER_100,
+  CAREER_WORLDS,
+  getCareerBaseCoins,
+  getCareerBiomeForLevel,
+  getCareerModeForLevel,
+} from './careerData';
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -613,61 +622,152 @@ function buildAllBuiltinTracks(): TrackDefinition[] {
 
 export const BUILTIN_TRACKS: TrackDefinition[] = buildAllBuiltinTracks();
 
+function buildCareerTracks100(): TrackDefinition[] {
+  const worldShapeModes: Array<(typeof CATEGORY_CONFIG)[TrackCategoryId]['shapeMode']> = [
+    'countryside',
+    'forest',
+    'mountain',
+    'coastal',
+    'desert',
+    'city',
+    'gp',
+    'extreme',
+    'highway',
+    'extreme',
+  ];
+  return CAREER_TRACK_NAMES_100.map((name, idx) => {
+    const level = idx + 1;
+    const worldIdx = Math.min(9, Math.floor(idx / 10));
+    const world = CAREER_WORLDS[worldIdx];
+    const biome = getCareerBiomeForLevel(level);
+    const weatherSpec = CAREER_WEATHER_100[idx];
+    const shapeMode =
+      idx === 0
+        ? 'gp'
+        : biome === 'forest'
+          ? 'forest'
+          : biome === 'alpine'
+            ? level > 70
+              ? 'extreme'
+              : 'mountain'
+            : biome === 'coastal'
+              ? 'coastal'
+              : biome === 'desert'
+                ? 'desert'
+                : biome === 'metro'
+                  ? 'city'
+                  : worldShapeModes[worldIdx];
+    const seed = 700001 + level * 15485863 + worldIdx * 31337 + name.length * 997;
+    const widthRange: [number, number] =
+      level <= 10 ? [13.5, 16.0] : level <= 30 ? [11.5, 13.8] : level <= 70 ? [12.5, 15.5] : [11.8, 14.5];
+    const radiusRange: [number, number] =
+      level === 1 ? [210, 225] : [235 + worldIdx * 8, 325 + worldIdx * 11];
+    const elevRange: [number, number] =
+      biome === 'alpine'
+        ? [26, 52]
+        : biome === 'metro'
+          ? [2, 10]
+          : biome === 'coastal'
+            ? [10, 24]
+            : biome === 'forest'
+              ? [12, 26]
+              : [6, 18];
+    const baseGrip =
+      biome === 'desert' ? 0.92 : biome === 'forest' ? 0.93 : biome === 'alpine' ? 0.94 : 1.04;
+
+    const { points, roadWidth } = generateCategoryCircuit(
+      seed,
+      shapeMode,
+      widthRange,
+      radiusRange,
+      elevRange
+    );
+    const stats = computeTrackStats(points, true);
+    const diff: Difficulty = level <= 25 ? 'Club' : level <= 65 ? 'Pro' : 'Master';
+    const id = `career-track-${String(level).padStart(3, '0')}`;
+
+    return {
+      id,
+      name,
+      country: world.name,
+      biome,
+      category: world.category,
+      difficulty: diff,
+      lengthKm: stats.lengthKm,
+      turns: stats.turns,
+      elevationDelta: stats.elevationDelta,
+      roadWidth,
+      defaultLaps: level <= 20 ? 2 : level <= 70 ? 3 : 4,
+      baseGrip,
+      recommendedWeather: weatherSpec.preset,
+      source: 'builtin',
+      closed: true,
+      points,
+      svgPath: buildSvgPath(points, true),
+    };
+  });
+}
+
+export const CAREER_TRACKS_100: TrackDefinition[] = buildCareerTracks100();
+
 export function getTrackById(
   id: string,
   importedTracks: TrackDefinition[]
 ): TrackDefinition {
   return (
     importedTracks.find((t) => t.id === id) ||
+    CAREER_TRACKS_100.find((t) => t.id === id) ||
     BUILTIN_TRACKS.find((t) => t.id === id) ||
     BUILTIN_TRACKS[0]
   );
 }
 
-export function buildCareerChampionship100() {
-  const tiers = [
-    'Rookie Division',
-    'Street Series',
-    'Club GT Cup',
-    'National Tour',
-    'Pro Challenge',
-    'Continental GP',
-    'Supercar Masters',
-    'Hypercar League',
-    'Apex Invitational',
-    'Dravyron World Final',
-  ];
-  return BUILTIN_TRACKS.slice(0, 100).map((track, idx) => {
+export function buildCareerChampionship100(): CareerEvent[] {
+  return CAREER_TRACKS_100.map((track, idx) => {
     const level = idx + 1;
+    const worldIndex = Math.min(9, Math.floor(idx / 10));
+    const world = CAREER_WORLDS[worldIndex];
+    const weatherSpec = CAREER_WEATHER_100[idx];
+    const isChampionship = level % 10 === 0;
+    const isSpecial = level % 5 === 0 && !isChampionship;
     const aiCount = Math.min(12, 3 + Math.floor((level - 1) / 10));
-    const tierIdx = Math.min(tiers.length - 1, Math.floor((level - 1) / 10));
-    const isBoss = level % 10 === 0;
     const laps = level <= 20 ? 2 : level <= 70 ? 3 : 4;
-    const rewardCredits = Math.round(1500 + level * 650 + (isBoss ? 12000 : 0));
-    const rewardDiamonds = isBoss ? 25 + Math.floor(level / 10) * 10 : level % 5 === 0 ? 10 : 0;
-    const mode: 'street_racing' | 'drift_challenge' | 'time_trial' =
-      level % 10 === 4 ? 'drift_challenge' : level % 10 === 7 ? 'time_trial' : 'street_racing';
+    const baseCoins = getCareerBaseCoins(level);
+    const mode = getCareerModeForLevel(level);
+    const rewardDiamonds = isChampionship ? 25 + Math.floor(level / 10) * 5 : isSpecial ? 10 : 0;
+    const driftTarget = 2400 + level * 55;
+
     return {
       id: `career-lv-${String(level).padStart(3, '0')}`,
       level,
+      worldIndex,
+      worldName: world.name,
       title: `LV ${level} · ${track.name}`,
+      trackName: track.name,
+      biome: track.biome,
+      weatherLabel: weatherSpec.label,
+      weatherSettings: { ...weatherSpec.settings },
+      dynamicWeather: weatherSpec.dynamic,
+      isChampionship,
+      isSpecial,
       mode,
       trackId: track.id,
-      description:
-        mode === 'drift_challenge'
-          ? `${tiers[tierIdx]} — Score ${2500 + level * 50} drift pts at ${track.name}.`
+      description: isChampionship
+        ? `${world.name} Championship Final — Defeat ${aiCount} rivals in ${weatherSpec.label}.`
+        : mode === 'drift_challenge'
+          ? `${world.name} Drift Challenge — Score ${driftTarget.toLocaleString()} pts in ${weatherSpec.label}.`
           : mode === 'time_trial'
-            ? `${tiers[tierIdx]} — Set a clean flying lap around ${track.name}.`
-            : `${tiers[tierIdx]} — Beat ${aiCount} rival drivers over ${laps} laps.`,
-      rewardCredits,
+            ? `${world.name} Time Trial — Set a clean flying lap in ${weatherSpec.label}.`
+            : `${world.name} — Race ${laps} laps vs ${aiCount} AI in ${weatherSpec.label}.`,
+      rewardCredits: baseCoins,
       rewardDiamonds,
       targetText:
         mode === 'drift_challenge'
-          ? `${(2500 + level * 50).toLocaleString()} drift pts`
+          ? `${driftTarget.toLocaleString()} drift pts`
           : mode === 'time_trial'
-            ? `1 Clean Lap`
+            ? '1 Clean Lap'
             : `${laps} Laps · ${aiCount} AI`,
-      targetValue: mode === 'drift_challenge' ? 2500 + level * 50 : mode === 'time_trial' ? 1 : laps,
+      targetValue: mode === 'drift_challenge' ? driftTarget : mode === 'time_trial' ? 1 : laps,
       laps: mode === 'time_trial' ? 1 : laps,
       aiCount: mode === 'street_racing' ? aiCount : 0,
     };

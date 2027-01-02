@@ -32,7 +32,12 @@ import {
   createAiDriverState,
   pickPersonalityForSlot,
 } from './racingAi';
-import { createProceduralTextures, ProceduralTextureSet } from './textures';
+import {
+  createGarageFloorTextures,
+  createProceduralTextures,
+  GarageFloorTextureSet,
+  ProceduralTextureSet,
+} from './textures';
 import { TrackSampler, buildTrackSampler } from './trackGeometry';
 import { ImportedCarTemplate, TrafficSystem } from './trafficSystem';
 import { SmokeKind, VolumetricSmokeSystem } from './smokeSystem';
@@ -81,6 +86,7 @@ import {
   WeatherSettings,
   WheelMapping,
 } from './types';
+import { UpgradeProgressionPolicy } from './upgradeProgression';
 
 // Reusable module-scope math objects (zero GC in render loop!)
 const _vecA = new THREE.Vector3();
@@ -187,6 +193,7 @@ export interface LocalPlayerSnapshot {
   finished: boolean;
   finishTimeMs: number | null;
   bestLapMs: number | null;
+  collisions?: number;
 }
 
 export interface EngineCallbacks {
@@ -367,6 +374,7 @@ export class RacingSceneEngine {
   private audioSettings: AudioSettings = { ...DEFAULT_AUDIO_SETTINGS };
   private customization: CarCustomization = { ...DEFAULT_CAR_CUSTOMIZATION };
   private upgrades: CarUpgrades = { ...DEFAULT_CAR_UPGRADES };
+  private upgradePolicy: UpgradeProgressionPolicy | null = null;
   private activeParkingIdx = 0;
   private parkedCount = 0;
   private parkingHoldTimer = 0;
@@ -388,7 +396,15 @@ export class RacingSceneEngine {
   private showcaseAngleOffset = 0;
   private showcaseZoom = 1.0;
   private showcasePreset: 'orbit' | 'hero' | 'front' | 'rear' | 'side' = 'hero';
+  private collisionCount = 0;
+  private dynamicWeatherEnabled = false;
+  private thunderstormActive = false;
+  private lightningTimer = 8;
+  private lightningFlash = 0;
+  private dynamicWeatherPhase = 0;
+  private lastDynamicUpdate = 0;
   private showroomStage: THREE.Group | null = null;
+  private garageFloorTextures: GarageFloorTextureSet | null = null;
   private sessionMaxSpeedKmh = 0;
   private sessionDistanceM = 0;
   private allowDamage = true;
@@ -611,9 +627,24 @@ export class RacingSceneEngine {
     this.playerRig?.setCustomization(custom);
   }
 
+  public setUpgradePolicy(policy?: UpgradeProgressionPolicy | null): void {
+    this.upgradePolicy = policy ?? null;
+    this.playerPhysics.setUpgrades(
+      this.upgrades,
+      this.activeCarSpec?.topSpeed ?? 7,
+      this.activeCarSpec?.upgradeConfig ?? null,
+      this.upgradePolicy
+    );
+  }
+
   public setCarUpgrades(upgrades: CarUpgrades): void {
     this.upgrades = { ...upgrades };
-    this.playerPhysics.setUpgrades(upgrades);
+    this.playerPhysics.setUpgrades(
+      this.upgrades,
+      this.activeCarSpec?.topSpeed ?? 7,
+      this.activeCarSpec?.upgradeConfig ?? null,
+      this.upgradePolicy
+    );
   }
 
   public applyWheelMapping(mapping: WheelMapping): void {
@@ -801,10 +832,34 @@ export class RacingSceneEngine {
     this.audioSettings = { ...next };
     this.audio.setVolumes(
       next.masterVolume,
-      next.sfxVolume * (0.5 + 0.5 * (next.engineVolume ?? 1)),
-      next.ambienceVolume
+      next.sfxVolume,
+      next.ambienceVolume,
+      next.engineVolume ?? 0.9,
+      next.musicVolume ?? 0.3
     );
     this.audio.setMuted(next.muted);
+  }
+
+  public getPlayerPose(): { x: number; y: number; z: number; yaw: number } {
+    return {
+      x: this.playerPhysics.x,
+      y: this.playerPhysics.y,
+      z: this.playerPhysics.z,
+      yaw: this.playerPhysics.yaw,
+    };
+  }
+
+  public setPlayerPose(pose: { x: number; y: number; z: number; yaw: number }): void {
+    this.playerPhysics.resetToPose(pose.x, pose.y, pose.z, pose.yaw);
+    this.syncRenderPoseFromPhysics();
+    this.snapChaseCamera();
+  }
+
+  public setDynamicWeatherEnabled(enabled: boolean, thunderstorm = false): void {
+    this.dynamicWeatherEnabled = enabled;
+    this.thunderstormActive = thunderstorm || this.weather.preset === 'storm';
+    this.dynamicWeatherPhase = 0;
+    this.lightningTimer = 5 + Math.random() * 6;
   }
 
   public setGameMode(mode: GameMode, targetValue = 0): void {
@@ -830,7 +885,11 @@ export class RacingSceneEngine {
     }
   }
 
-  public loadOpenWorld(mode: GameMode, targetValue = 0): void {
+  public loadOpenWorld(
+    mode: GameMode,
+    targetValue = 0,
+    initialPose?: { x: number; y: number; z: number; yaw: number } | null
+  ): void {
     this.activeLoadToken++;
     this.clearTrackGroup();
     this.clearAiCars();
@@ -865,10 +924,20 @@ export class RacingSceneEngine {
     this.trackGroup.add(this.traffic.group);
 
     this.sampler = buildTrackSampler(EMPTY_STAGE_TRACK);
-    const spawn = mode === 'highway_racing' ? world.highwayStart : world.spawnPose;
+    const spawn =
+      initialPose && mode === 'free_drive'
+        ? initialPose
+        : mode === 'highway_racing'
+          ? world.highwayStart
+          : world.spawnPose;
     this.playerPhysics.resetToPose(spawn.x, spawn.y, spawn.z, spawn.yaw);
     this.syncRenderPoseFromPhysics();
-    this.playerPhysics.setUpgrades(this.upgrades);
+    this.playerPhysics.setUpgrades(
+      this.upgrades,
+      this.activeCarSpec?.topSpeed ?? 7,
+      this.activeCarSpec?.upgradeConfig ?? null,
+      this.upgradePolicy
+    );
     this.propAnchors = world.propAnchors;
     this.rebuildWorldProps();
     this.applyWeatherVisuals();
@@ -877,6 +946,23 @@ export class RacingSceneEngine {
 
   public setShowcaseCloseUp(close: boolean): void {
     this.showcaseCloseUp = close;
+    const hideTrack = close && !this.isRacing;
+    this.trackGroup.visible = !hideTrack;
+    this.smoke.mesh.visible = !hideTrack && (this.graphics.smokeQuality ?? 'high') !== 'off';
+    this.vfx.group.visible = !hideTrack;
+    if (this.worldPropsGroup) this.worldPropsGroup.visible = !hideTrack;
+    for (const ai of this.aiRigs) {
+      ai.rig.root.visible = !hideTrack;
+    }
+    for (const remote of this.remoteRigs.values()) {
+      remote.rig.root.visible = !hideTrack;
+    }
+    if (hideTrack) {
+      if (this.rainPoints) this.rainPoints.visible = false;
+      if (this.snowPoints) this.snowPoints.visible = false;
+    } else {
+      this.applyWeatherVisuals();
+    }
   }
 
   public updateCustomCarTransform(yawOffsetDeg: number, scale: number): void {
@@ -912,8 +998,22 @@ export class RacingSceneEngine {
       this.playerRig.dispose();
     }
     this.activeCarSpec = { ...spec };
-    this.playerPhysics.setPerformance(spec.topSpeed ?? 7, spec.acceleration ?? 7, spec.handling ?? 7);
-    this.playerPhysics.setUpgrades(this.upgrades);
+    this.playerPhysics.setPerformance(spec.topSpeed ?? 7, spec.acceleration ?? 7, spec.handling ?? 7, {
+      braking: spec.braking,
+      tireGrip: spec.tireGrip,
+      suspension: spec.suspension,
+      gearbox: spec.gearbox,
+      powerHp: spec.powerHp,
+      torqueNm: spec.torqueNm,
+      weightKg: spec.weightKg,
+      baseTopSpeedKmh: spec.baseTopSpeedKmh,
+    });
+    this.playerPhysics.setUpgrades(
+      this.upgrades,
+      spec.topSpeed ?? 7,
+      spec.upgradeConfig ?? null,
+      this.upgradePolicy
+    );
     this.playerRig = nextRig;
     const p = this.playerPhysics;
     nextRig.root.position.set(p.x, p.y, p.z);
@@ -1008,6 +1108,7 @@ export class RacingSceneEngine {
 
   public setWeather(weather: WeatherSettings): void {
     this.weather = { ...weather };
+    this.thunderstormActive = weather.preset === 'storm';
     this.applyWeatherVisuals();
   }
 
@@ -1037,9 +1138,13 @@ export class RacingSceneEngine {
       this.parkingHoldTimer = 0;
       this.sessionMaxSpeedKmh = 0;
       this.sessionDistanceM = 0;
+      this.collisionCount = 0;
       if (this.inOpenWorld && this.openWorld) {
-        const spawn = this.gameMode === 'highway_racing' ? this.openWorld.highwayStart : this.openWorld.spawnPose;
-        this.playerPhysics.resetToPose(spawn.x, spawn.y, spawn.z, spawn.yaw);
+        const spawn =
+          this.gameMode === 'highway_racing' ? this.openWorld.highwayStart : this.openWorld.spawnPose;
+        if (this.gameMode !== 'free_drive') {
+          this.playerPhysics.resetToPose(spawn.x, spawn.y, spawn.z, spawn.yaw);
+        }
         this.clearAiCars();
       } else {
         this.playerPhysics.resetToGrid(this.sampler, options.gridSlot ?? 0);
@@ -1182,6 +1287,7 @@ export class RacingSceneEngine {
     this.parkingHoldTimer = 0;
     this.sessionMaxSpeedKmh = 0;
     this.sessionDistanceM = 0;
+    this.collisionCount = 0;
     this.chaseYawOffset = 0;
     this.prevWheelValid = false;
     this.prevGear = 1;
@@ -2901,20 +3007,13 @@ export class RacingSceneEngine {
   private gatherControls(): CarControls {
     const k = this.keys;
     const t = this.touchControls;
-    const throttle =
-      t.throttle !== undefined
-        ? t.throttle
-        : k.has('KeyW') || k.has('ArrowUp')
-          ? 1
-          : 0;
-    const brake =
-      t.brake !== undefined
-        ? t.brake
-        : k.has('KeyS') || k.has('ArrowDown')
-          ? 1
-          : 0;
+    const kbThrottle = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
+    const kbBrake = k.has('KeyS') || k.has('ArrowDown') ? 1 : 0;
+    // Combine keyboard + touch cleanly so releasing a touch pedal never locks out keyboard keys
+    const throttle = Math.max(kbThrottle, t.throttle ?? 0);
+    const brake = Math.max(kbBrake, t.brake ?? 0);
     let steer = 0;
-    if (t.steer !== undefined && t.steer !== 0) {
+    if (t.steer !== undefined && Math.abs(t.steer) > 0.001) {
       steer = t.steer;
     } else {
       if (k.has('KeyA') || k.has('ArrowLeft')) steer += 1;
@@ -2994,6 +3093,35 @@ export class RacingSceneEngine {
     if (this.zoneAlertTimer > 0) {
       this.zoneAlertTimer -= dt;
       if (this.zoneAlertTimer <= 0) this.zoneAlert = null;
+    }
+
+    // Dynamic changing weather progression (Levels 90, 99, 100 or enabled)
+    if (this.isRacing && !this.paused && this.dynamicWeatherEnabled) {
+      this.dynamicWeatherPhase += dt * 0.045;
+      if (this.elapsed - this.lastDynamicUpdate > 1.2) {
+        this.lastDynamicUpdate = this.elapsed;
+        const cycle = (Math.sin(this.dynamicWeatherPhase) + 1) * 0.5;
+        this.weather.rain = Math.max(0, Math.min(1, cycle * 0.92));
+        this.weather.fog = Math.max(0.12, Math.min(0.68, 0.14 + cycle * 0.44));
+        this.weather.cloudCover = Math.max(0.28, Math.min(1, 0.35 + cycle * 0.65));
+        this.weather.windSpeed = Math.round(14 + cycle * 58);
+        this.thunderstormActive = this.weather.rain > 0.62;
+        this.applyWeatherVisuals();
+      }
+    }
+
+    // Thunderstorm lightning flash + procedural thunder rumble
+    if (this.isRacing && !this.paused && (this.thunderstormActive || this.weather.preset === 'storm')) {
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        this.lightningTimer = 7 + Math.random() * 11;
+        this.lightningFlash = 1.0;
+        this.audio.playThunder();
+      }
+    }
+    if (this.lightningFlash > 0) {
+      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.8);
+      this.sunLight.intensity += this.lightningFlash * 3.5;
     }
 
     const fogOrDust =
@@ -3096,6 +3224,7 @@ export class RacingSceneEngine {
         if (this.inOpenWorld && this.openWorld) {
           const hitWorld = p.resolveAabbColliders(this.openWorld.colliders, 1.65);
           if (hitWorld > 3.5) {
+            this.collisionCount++;
             this.audio.playCollision(hitWorld / 20);
           }
           // World outer perimeter fence
@@ -3117,6 +3246,7 @@ export class RacingSceneEngine {
             const avz = Math.cos(agent.yaw) * agent.speed;
             const hit = p.resolveCircleCollision(agent.x, agent.z, agent.radius, avx, avz, 1.65);
             if (hit > 2.2) {
+              this.collisionCount++;
               agent.speed *= 0.25;
               this.audio.playCollision(hit / 18);
             }
@@ -3192,6 +3322,7 @@ export class RacingSceneEngine {
         }
 
         if (p.lastCollisionIntensity > 0.15) {
+          this.collisionCount++;
           this.audio.playCollision(p.lastCollisionIntensity);
           if (p.lastCollisionIntensity > 0.25) {
             this.pendingImpactSmoke = Math.max(this.pendingImpactSmoke, p.lastCollisionIntensity);
@@ -3325,6 +3456,7 @@ export class RacingSceneEngine {
               1.7
             );
             if (hitAi > 2.2) {
+              this.collisionCount++;
               const hitPan = -(
                 (ai.physics.x - p.x) * -Math.cos(p.yaw) +
                 (ai.physics.z - p.z) * Math.sin(p.yaw)
@@ -3838,6 +3970,7 @@ export class RacingSceneEngine {
           parkingAligned,
           parkingPct: Math.min(100, Math.round((this.parkingHoldTimer / 1.2) * 100)),
           headlightsOn: this.headlightsOn,
+          collisions: this.collisionCount,
         }),
         leaderboard
       );
@@ -3863,6 +3996,7 @@ export class RacingSceneEngine {
           finished: p.finished,
           finishTimeMs: p.finishTimeMs,
           bestLapMs: p.bestLapMs,
+          collisions: this.collisionCount,
         });
       }
     }
@@ -3931,6 +4065,7 @@ export class RacingSceneEngine {
 
     const wetness = Math.min(1, this.weather.rain * 1.15);
     const enabled =
+      !this.showcaseCloseUp &&
       !this.isSoftwareGl &&
       this.graphics.reflections &&
       this.graphics.quality !== 'low' &&
@@ -4073,38 +4208,115 @@ export class RacingSceneEngine {
     const rRoll = this.renderPlayerRoll;
 
     if (!this.isRacing) {
-      // Attach lightweight illuminated circular showroom turntable beneath active car
-      if (!this.showroomStage) {
+      const showIndoorGarage = this.showcaseCloseUp;
+      this.trackGroup.visible = !showIndoorGarage;
+      this.smoke.mesh.visible = !showIndoorGarage && (this.graphics.smokeQuality ?? 'high') !== 'off';
+      this.vfx.group.visible = !showIndoorGarage;
+      if (this.worldPropsGroup) this.worldPropsGroup.visible = !showIndoorGarage;
+
+      if (showIndoorGarage && !this.showroomStage) {
         const grp = new THREE.Group();
-        const baseGeo = new THREE.CylinderGeometry(3.45, 3.7, 0.08, 48);
+        const tex = this.garageFloorTextures || createGarageFloorTextures(this.maxAnisotropy, this.graphics.quality !== 'low');
+        this.garageFloorTextures = tex;
+
+        // 1. Clean PBR luxury architectural concrete showroom floor (zero road markings / stripes)
+        const floorGeo = new THREE.CircleGeometry(28, 64);
+        floorGeo.rotateX(-Math.PI / 2);
+        const uvAttr = floorGeo.attributes.uv;
+        if (uvAttr) {
+          floorGeo.setAttribute('uv2', new THREE.BufferAttribute(uvAttr.array.slice(0), 2));
+        }
+        const floorMat = new THREE.MeshStandardMaterial({
+          map: tex.floorMap,
+          normalMap: tex.floorNormalMap,
+          normalScale: new THREE.Vector2(0.45, 0.45),
+          roughnessMap: tex.floorRoughnessMap,
+          aoMap: tex.floorAoMap,
+          aoMapIntensity: 0.75,
+          roughness: 0.86,
+          metalness: 0.14,
+          envMapIntensity: 1.05,
+        });
+        const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+        floorMesh.position.y = -0.065;
+        floorMesh.receiveShadow = true;
+
+        // 2. Soft studio contact shadow disc beneath turntable (clean vertical separation -> no z-fighting)
+        const aoPlaneGeo = new THREE.PlaneGeometry(9.2, 9.2);
+        aoPlaneGeo.rotateX(-Math.PI / 2);
+        const aoPlaneMat = new THREE.MeshBasicMaterial({
+          map: tex.turntableAoMap,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+        });
+        const aoDisc = new THREE.Mesh(aoPlaneGeo, aoPlaneMat);
+        aoDisc.position.y = -0.058;
+
+        // 3. Elevated brushed-titanium circular turntable platform (top cleanly at y = -0.004)
+        const baseGeo = new THREE.CylinderGeometry(3.38, 3.58, 0.05, 64);
         const baseMat = new THREE.MeshStandardMaterial({
-          color: 0x0b0e14,
-          metalness: 0.72,
-          roughness: 0.22,
-          envMapIntensity: 1.5,
+          color: 0x11151d,
+          metalness: 0.68,
+          roughness: 0.28,
+          envMapIntensity: 1.35,
         });
         const base = new THREE.Mesh(baseGeo, baseMat);
-        base.position.y = -0.02;
+        base.position.y = -0.029;
         base.receiveShadow = true;
 
-        const goldRingGeo = new THREE.TorusGeometry(3.52, 0.045, 10, 64);
-        const goldRingMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, toneMapped: false });
-        const goldRing = new THREE.Mesh(goldRingGeo, goldRingMat);
-        goldRing.rotation.x = Math.PI / 2;
-        goldRing.position.y = 0.02;
+        // 4. Single warm brushed-champagne bevel ring (clean luxury finish, zero multi-color stripes)
+        const bevelGeo = new THREE.TorusGeometry(3.48, 0.028, 12, 64);
+        const bevelMat = new THREE.MeshStandardMaterial({
+          color: 0xd4af37,
+          metalness: 0.84,
+          roughness: 0.24,
+          envMapIntensity: 1.4,
+        });
+        const bevelRing = new THREE.Mesh(bevelGeo, bevelMat);
+        bevelRing.rotation.x = Math.PI / 2;
+        bevelRing.position.y = -0.004;
 
-        const redRingGeo = new THREE.TorusGeometry(3.75, 0.032, 10, 64);
-        const redRingMat = new THREE.MeshBasicMaterial({ color: 0xef4444, toneMapped: false });
-        const redRing = new THREE.Mesh(redRingGeo, redRingMat);
-        redRing.rotation.x = Math.PI / 2;
-        redRing.position.y = 0.015;
+        // 5. Enclosing matte charcoal garage studio cyclorama wall (prevents track/horizon leak during 360° orbit)
+        const wallGeo = new THREE.CylinderGeometry(26, 26, 14, 48, 1, true);
+        const wallMat = new THREE.MeshStandardMaterial({
+          color: 0x0d1016,
+          roughness: 0.94,
+          metalness: 0.08,
+          side: THREE.BackSide,
+        });
+        const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+        wallMesh.position.y = 6.8;
 
-        grp.add(base, goldRing, redRing);
+        const ceilingGeo = new THREE.CircleGeometry(26.5, 48);
+        ceilingGeo.rotateX(Math.PI / 2);
+        const ceilingMesh = new THREE.Mesh(ceilingGeo, wallMat);
+        ceilingMesh.position.y = 13.5;
+
+        // Overhead studio softbox diffuser light bars & dedicated fill light
+        const diffuserMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+        const diffGeo = new THREE.PlaneGeometry(5.6, 0.42);
+        diffGeo.rotateX(Math.PI / 2);
+        for (const zOff of [-2.8, 0, 2.8]) {
+          const bar = new THREE.Mesh(diffGeo, diffuserMat);
+          bar.position.set(0, 6.9, zOff);
+          grp.add(bar);
+        }
+
+        const keySpot = new THREE.PointLight(0xfff6e8, 2.4, 24, 1.4);
+        keySpot.position.set(3.2, 5.4, 3.6);
+        const rimFill = new THREE.PointLight(0xc7dcff, 1.35, 22, 1.5);
+        rimFill.position.set(-4.2, 3.4, -3.8);
+
+        grp.add(floorMesh, aoDisc, base, bevelRing, wallMesh, ceilingMesh, keySpot, rimFill);
         this.scene.add(grp);
         this.showroomStage = grp;
       }
-      this.showroomStage.visible = this.showcaseCloseUp;
-      this.showroomStage.position.set(rxPos, ryPos, rzPos);
+
+      if (this.showroomStage) {
+        this.showroomStage.visible = showIndoorGarage;
+        this.showroomStage.position.set(rxPos, ryPos, rzPos);
+      }
 
       // Smooth interactive showcase camera (supports 360° orbit, Front/Rear/Side/Hero presets & zoom)
       const autoSpin = this.showcaseCloseUp
@@ -4134,8 +4346,14 @@ export class RacingSceneEngine {
         this.camera.updateProjectionMatrix();
       }
       return;
-    } else if (this.showroomStage) {
-      this.showroomStage.visible = false;
+    } else {
+      this.trackGroup.visible = true;
+      this.smoke.mesh.visible = (this.graphics.smokeQuality ?? 'high') !== 'off';
+      this.vfx.group.visible = true;
+      if (this.worldPropsGroup) this.worldPropsGroup.visible = true;
+      for (const ai of this.aiRigs) ai.rig.root.visible = true;
+      for (const remote of this.remoteRigs.values()) remote.rig.root.visible = true;
+      if (this.showroomStage) this.showroomStage.visible = false;
     }
 
     const fx = Math.sin(rYaw);
@@ -4548,6 +4766,8 @@ export class RacingSceneEngine {
       });
       this.showroomStage = null;
     }
+    this.garageFloorTextures?.dispose();
+    this.garageFloorTextures = null;
     this.textures?.dispose();
     this.contactShadowFallback?.dispose();
     this.trackLampBeams?.dispose();

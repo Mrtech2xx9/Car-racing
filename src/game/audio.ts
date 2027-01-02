@@ -23,12 +23,16 @@ export class RacingAudioEngine {
   private noiseBuf: AudioBuffer | null = null;
 
   private masterVolume = 0.35;
+  private engineVolume = 0.9;
+  private musicVolume = 0.3;
   private sfxVolume = 1.0;
   private ambienceVolume = 0.75;
   private enabled = true;
   private started = false;
   private prevThrottle = 0;
   private crackleCooldown = 0;
+  private musicStep = 0;
+  private musicAccum = 0;
 
   public start(): void {
     if (this.started) {
@@ -235,10 +239,18 @@ export class RacingAudioEngine {
     }
   }
 
-  public setVolumes(master: number, sfx: number, ambience: number): void {
+  public setVolumes(
+    master: number,
+    sfx: number,
+    ambience: number,
+    engine?: number,
+    music?: number
+  ): void {
     this.masterVolume = Math.max(0, Math.min(1, master));
     this.sfxVolume = Math.max(0, Math.min(1, sfx));
     this.ambienceVolume = Math.max(0, Math.min(1, ambience));
+    if (engine !== undefined) this.engineVolume = Math.max(0, Math.min(1, engine));
+    if (music !== undefined) this.musicVolume = Math.max(0, Math.min(1, music));
     if (this.master && this.ctx && this.enabled) {
       this.master.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.05);
     }
@@ -275,7 +287,7 @@ export class RacingAudioEngine {
         0.04
       );
       const vol = params.racing
-        ? (0.13 + params.throttle * 0.16 + ratio * 0.09) * this.sfxVolume
+        ? (0.13 + params.throttle * 0.16 + ratio * 0.09) * this.engineVolume
         : 0;
       this.engineGain.gain.setTargetAtTime(vol, now, 0.08);
     }
@@ -283,7 +295,33 @@ export class RacingAudioEngine {
     if (this.turboOsc && this.turboGain) {
       const spool = params.racing ? Math.max(0, ratio - 0.44) * (0.4 + params.throttle * 0.85) : 0;
       this.turboOsc.frequency.setTargetAtTime(920 + ratio * 2600 + (params.nosActive ? 750 : 0), now, 0.06);
-      this.turboGain.gain.setTargetAtTime(Math.min(0.038, spool * 0.045) * this.sfxVolume, now, 0.07);
+      this.turboGain.gain.setTargetAtTime(Math.min(0.038, spool * 0.045) * this.engineVolume, now, 0.07);
+    }
+
+    // Subtle procedural championship synth pulse during active racing
+    if (params.racing && this.enabled && this.musicVolume > 0.02 && this.master) {
+      this.musicAccum += 1;
+      if (this.musicAccum >= 26) {
+        this.musicAccum = 0;
+        const notes = [110, 110, 130.81, 146.83, 110, 164.81, 146.83, 130.81];
+        const freq = notes[this.musicStep % notes.length];
+        this.musicStep += 1;
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        const f = this.ctx.createBiquadFilter();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(freq, now);
+        f.type = 'lowpass';
+        f.frequency.setValueAtTime(420, now);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.055 * this.musicVolume, now + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+        o.connect(f);
+        f.connect(g);
+        g.connect(this.master);
+        o.start(now);
+        o.stop(now + 0.36);
+      }
     }
 
     // Exhaust overrun pop/crackle when sharply lifting off high RPM throttle
@@ -570,6 +608,51 @@ export class RacingAudioEngine {
       osc.start();
       gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + (go ? 0.38 : 0.18));
       osc.stop(this.ctx.currentTime + (go ? 0.4 : 0.2));
+    } catch {
+      // ignore
+    }
+  }
+
+  public playThunder(): void {
+    if (!this.ctx || !this.master || !this.enabled || !this.noiseBuf) return;
+    try {
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(420, now);
+      filter.frequency.exponentialRampToValueAtTime(65, now + 2.2);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.32 * this.ambienceVolume, now + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.06 * this.ambienceVolume, now + 0.7);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 2.6);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+      src.start(now);
+      src.stop(now + 2.7);
+    } catch {
+      // ignore
+    }
+  }
+
+  public playUiClick(): void {
+    if (!this.ctx || !this.master || !this.enabled) return;
+    try {
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(640, now);
+      osc.frequency.exponentialRampToValueAtTime(920, now + 0.035);
+      gain.gain.setValueAtTime(0.08 * this.sfxVolume, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.055);
     } catch {
       // ignore
     }

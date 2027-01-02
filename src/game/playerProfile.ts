@@ -1,4 +1,5 @@
 import { detectRecommendedGraphics } from './deviceBenchmark';
+import type { CareerLevelRecord, WalletTransaction } from './economy';
 import {
   AudioSettings,
   CarCustomization,
@@ -39,6 +40,7 @@ export interface PlayerProfile {
   dailyStreak: number;
   selectedCarId: string | null;
   selectedMapId: string | null;
+  starterCarId?: string | null;
   ownedCarIds: string[];
   credits: number;
   diamonds: number;
@@ -55,6 +57,17 @@ export interface PlayerProfile {
   perCarCustomization: Record<string, CarCustomization>;
   perCarUpgrades: Record<string, CarUpgrades>;
   wheelMappings: Record<string, WheelMapping>;
+  playerKey: string;
+  walletTransactions: WalletTransaction[];
+  totalCoinsEarned: number;
+  totalCoinsSpent: number;
+  claimedResultIds: string[];
+  dailyClaimHistory: Array<{ day: string; coins: number; timestamp: number }>;
+  careerRecords: Record<string, CareerLevelRecord>;
+  cleanRacesCount: number;
+  discoveredLandmarkIds: string[];
+  openWorldLastPose: { x: number; y: number; z: number; yaw: number } | null;
+  openWorldCooldowns: Record<string, number>;
   autoGear: boolean;
 }
 
@@ -104,7 +117,8 @@ export function getDefaultProfile(): PlayerProfile {
     dailyStreak: 0,
     selectedCarId: null,
     selectedMapId: null,
-    ownedCarIds: ['car-hot-hatch'],
+    starterCarId: null,
+    ownedCarIds: [],
     credits: 15000,
     diamonds: 120,
     purchaseHistory: [],
@@ -123,6 +137,17 @@ export function getDefaultProfile(): PlayerProfile {
     perCarCustomization: {},
     perCarUpgrades: {},
     wheelMappings: {},
+    playerKey: `drv-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`,
+    walletTransactions: [],
+    totalCoinsEarned: 15000,
+    totalCoinsSpent: 0,
+    claimedResultIds: [],
+    dailyClaimHistory: [],
+    careerRecords: {},
+    cleanRacesCount: 0,
+    discoveredLandmarkIds: [],
+    openWorldLastPose: null,
+    openWorldCooldowns: {},
     autoGear: true,
   };
 }
@@ -134,7 +159,13 @@ export function loadPlayerProfile(): PlayerProfile {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
     const owned = Array.isArray(parsed.ownedCarIds)
-      ? Array.from(new Set(['car-hot-hatch', ...parsed.ownedCarIds.filter((s): s is string => typeof s === 'string')]))
+      ? Array.from(
+          new Set(
+            parsed.ownedCarIds.filter(
+              (s): s is string => typeof s === 'string' && s !== 'car-hot-hatch'
+            )
+          )
+        )
       : fallback.ownedCarIds;
 
     return {
@@ -204,6 +235,46 @@ export function loadPlayerProfile(): PlayerProfile {
         parsed.perCarUpgrades && typeof parsed.perCarUpgrades === 'object' ? parsed.perCarUpgrades : {},
       wheelMappings:
         parsed.wheelMappings && typeof parsed.wheelMappings === 'object' ? parsed.wheelMappings : {},
+      playerKey:
+        typeof parsed.playerKey === 'string' && parsed.playerKey.length >= 6
+          ? parsed.playerKey
+          : fallback.playerKey,
+      walletTransactions: Array.isArray(parsed.walletTransactions)
+        ? parsed.walletTransactions.slice(0, 200)
+        : [],
+      totalCoinsEarned:
+        typeof parsed.totalCoinsEarned === 'number' && Number.isFinite(parsed.totalCoinsEarned)
+          ? Math.max(0, Math.floor(parsed.totalCoinsEarned))
+          : fallback.totalCoinsEarned,
+      totalCoinsSpent:
+        typeof parsed.totalCoinsSpent === 'number' && Number.isFinite(parsed.totalCoinsSpent)
+          ? Math.max(0, Math.floor(parsed.totalCoinsSpent))
+          : 0,
+      claimedResultIds: Array.isArray(parsed.claimedResultIds)
+        ? parsed.claimedResultIds.filter((s): s is string => typeof s === 'string').slice(-300)
+        : [],
+      dailyClaimHistory: Array.isArray(parsed.dailyClaimHistory)
+        ? parsed.dailyClaimHistory.slice(0, 30)
+        : [],
+      careerRecords:
+        parsed.careerRecords && typeof parsed.careerRecords === 'object' ? parsed.careerRecords : {},
+      cleanRacesCount:
+        typeof parsed.cleanRacesCount === 'number' && parsed.cleanRacesCount >= 0
+          ? Math.floor(parsed.cleanRacesCount)
+          : 0,
+      discoveredLandmarkIds: Array.isArray(parsed.discoveredLandmarkIds)
+        ? parsed.discoveredLandmarkIds.filter((s): s is string => typeof s === 'string')
+        : [],
+      openWorldLastPose:
+        parsed.openWorldLastPose &&
+        typeof parsed.openWorldLastPose.x === 'number' &&
+        typeof parsed.openWorldLastPose.z === 'number'
+          ? parsed.openWorldLastPose
+          : null,
+      openWorldCooldowns:
+        parsed.openWorldCooldowns && typeof parsed.openWorldCooldowns === 'object'
+          ? parsed.openWorldCooldowns
+          : {},
       autoGear: typeof parsed.autoGear === 'boolean' ? parsed.autoGear : true,
     };
   } catch {

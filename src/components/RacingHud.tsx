@@ -6,14 +6,12 @@ import {
   ChevronDown,
   ChevronUp,
   CloudRain,
-  Fuel,
   Lightbulb,
   Pause,
   Play,
   RotateCcw,
   Settings,
   Smartphone,
-  Thermometer,
   Volume2,
   VolumeX,
   Wrench,
@@ -63,7 +61,7 @@ interface RacingHudProps {
   paused: boolean;
   autoGear: boolean;
   showMobileControls: boolean;
-  steeringMode?: 'buttons' | 'tilt';
+  steeringMode?: 'buttons' | 'wheel' | 'tilt';
   tiltNeedsPermission?: boolean;
   speedUnit: 'kmh' | 'mph';
   buttonSize: 'sm' | 'md' | 'lg';
@@ -73,6 +71,8 @@ interface RacingHudProps {
   goBanner: boolean;
   allowWeatherChange?: boolean;
   inOpenWorld?: boolean;
+  eventBanner?: string | null;
+  multiplayerPingMs?: number | null;
   onCycleCamera: () => void;
   onCycleHeadlights: () => void;
   onToggleAutoGear: () => void;
@@ -95,6 +95,10 @@ export function formatRaceTime(ms: number | null): string {
   const sec = Math.floor(totalSec % 60);
   const centi = Math.floor((ms % 1000) / 10);
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(centi).padStart(2, '0')}`;
+}
+
+function safeNum(val: number | null | undefined, fallback = 0): number {
+  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
 }
 
 function createEmptyPointerSets(): Record<TouchAction, Set<number>> {
@@ -270,6 +274,8 @@ export const RacingHud = memo(function RacingHud({
   goBanner,
   allowWeatherChange = true,
   inOpenWorld = false,
+  eventBanner = null,
+  multiplayerPingMs = null,
   onCycleCamera,
   onCycleHeadlights,
   onToggleAutoGear,
@@ -285,6 +291,9 @@ export const RacingHud = memo(function RacingHud({
   onTouchControl,
 }: RacingHudProps) {
   const [pressedMap, setPressedMap] = useState<Record<TouchAction, boolean>>(INITIAL_PRESSED);
+  const [wheelAngleDeg, setWheelAngleDeg] = useState(0);
+  const wheelPointerRef = useRef<number | null>(null);
+  const wheelStartXRef = useRef<number>(0);
   const activePointersRef = useRef<Record<TouchAction, Set<number>>>(createEmptyPointerSets());
   const steeringModeRef = useRef(steeringMode);
   steeringModeRef.current = steeringMode;
@@ -309,7 +318,7 @@ export const RacingHud = memo(function RacingHud({
 
     const patch: Partial<CarControls> = {
       throttle: nextPressed.throttle ? 1 : 0,
-      brake: nextPressed.brake || nextPressed.reverse ? 1 : 0,
+      brake: nextPressed.brake ? 1 : 0,
       reverse: nextPressed.reverse,
       handbrake: nextPressed.handbrake,
       nos: nextPressed.nos,
@@ -318,7 +327,7 @@ export const RacingHud = memo(function RacingHud({
       horn: nextPressed.horn,
     };
 
-    if (steeringModeRef.current !== 'tilt') {
+    if (steeringModeRef.current === 'buttons') {
       patch.steer = (nextPressed.steerLeft ? 1 : 0) + (nextPressed.steerRight ? -1 : 0);
     }
 
@@ -355,6 +364,11 @@ export const RacingHud = memo(function RacingHud({
         hadAny = true;
       }
     });
+    if (wheelPointerRef.current !== null) {
+      wheelPointerRef.current = null;
+      setWheelAngleDeg(0);
+      onTouchControlRef.current({ steer: 0 });
+    }
     if (hadAny) {
       flushPointersToControls();
     } else {
@@ -373,6 +387,11 @@ export const RacingHud = memo(function RacingHud({
           changed = true;
         }
       });
+      if (wheelPointerRef.current === pid) {
+        wheelPointerRef.current = null;
+        setWheelAngleDeg(0);
+        onTouchControlRef.current({ steer: 0 });
+      }
       if (changed) {
         flushPointersToControls();
       }
@@ -413,15 +432,18 @@ export const RacingHud = memo(function RacingHud({
     }
   }, [paused, showMobileControls, releaseAllPointers]);
 
-  const displaySpeed =
-    speedUnit === 'mph' ? Math.round(telemetry.speedKmh * 0.621371) : telemetry.speedKmh;
+  const rawSpeedKmh = safeNum(telemetry.speedKmh, 0);
+  const displaySpeed = Math.max(
+    0,
+    speedUnit === 'mph' ? Math.round(rawSpeedKmh * 0.621371) : Math.round(rawSpeedKmh)
+  );
   const unitLabel = speedUnit === 'mph' ? 'MPH' : 'KM/H';
 
-  const rpmRatio = Math.max(0, Math.min(1, telemetry.rpm / Math.max(1, telemetry.maxRpm)));
+  const rpmRatio = Math.max(0, Math.min(1, safeNum(telemetry.rpm, 0) / Math.max(1, safeNum(telemetry.maxRpm, 8400))));
   const gearLabel =
-    telemetry.gear === -1 ? 'R' : telemetry.gear === 0 ? 'N' : String(telemetry.gear);
-  const weatherLabel = WEATHER_PRESETS[weather.preset]?.label || 'Custom';
-  const steerDeg = Math.max(-110, Math.min(110, telemetry.steerAngle * 145));
+    telemetry.gear === -1 ? 'R' : telemetry.gear === 0 ? 'N' : String(safeNum(telemetry.gear, 1));
+  const weatherLabel = WEATHER_PRESETS[weather.preset]?.label || 'Clear';
+  const steerDeg = Math.max(-110, Math.min(110, safeNum(telemetry.steerAngle, 0) * 145));
 
   // Responsive circular touch button dimensions respecting Button Size
   const steerDim =
@@ -603,10 +625,28 @@ export const RacingHud = memo(function RacingHud({
                       <span className="font-display text-sm font-extrabold italic leading-none text-yellow-300 sm:text-base">
                         {telemetry.lap}/{telemetry.totalLaps}
                       </span>
+                      {typeof telemetry.checkpoint === 'number' && typeof telemetry.totalCheckpoints === 'number' && (
+                        <span className="font-mono-tech text-[9px] text-sky-300">
+                          CP {Math.min(telemetry.totalCheckpoints, telemetry.checkpoint)}/{telemetry.totalCheckpoints}
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
               </div>
+              {multiplayerPingMs !== null && multiplayerPingMs > 0 && (
+                <div
+                  className={`hud-glass-blue rounded-md px-1.5 py-1 font-mono-tech text-[9px] font-bold ${
+                    multiplayerPingMs < 90
+                      ? 'text-emerald-300'
+                      : multiplayerPingMs < 180
+                        ? 'text-amber-300'
+                        : 'text-red-400'
+                  }`}
+                >
+                  {multiplayerPingMs}ms
+                </div>
+              )}
             </div>
 
             {/* Transparent White-Outline Track Minimap (Green player dot, Red rival dots) */}
@@ -872,9 +912,9 @@ export const RacingHud = memo(function RacingHud({
               GO!
             </div>
           )}
-          {telemetry.isDrifting && !paused && (
-            <div className="hud-glass-blue rounded-lg px-4 py-1 font-display text-sm font-bold text-yellow-300 sm:text-base">
-              DRIFT {telemetry.driftScore.toLocaleString()} ×{telemetry.driftCombo}
+          {eventBanner && !paused && (
+            <div className="rounded-lg border border-amber-400/70 bg-slate-950/92 px-4 py-1.5 font-display text-xs font-bold tracking-wide text-amber-300 shadow-lg sm:text-sm">
+              {eventBanner}
             </div>
           )}
           {telemetry.zoneAlert && !paused && (
@@ -902,7 +942,7 @@ export const RacingHud = memo(function RacingHud({
               <div className="mt-3 flex flex-col gap-1.5 sm:mt-4 sm:gap-2">
                 <button
                   onClick={onTogglePause}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-sky-500 to-cyan-400 py-2 text-sm font-bold text-slate-950 hover:brightness-110 sm:py-2.5"
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-sky-500 to-cyan-400 py-2 text-sm font-bold text-slate-950 hover:opacity-95 sm:py-2.5"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   Resume
@@ -968,7 +1008,7 @@ export const RacingHud = memo(function RacingHud({
                   <div className="leading-tight">
                     <div className="font-display text-[11px] font-bold tracking-wider">TILT STEER</div>
                     <div className="font-mono-tech text-[10px] text-zinc-400">
-                      {Math.round(telemetry.steerAngle * 100)}°
+                      {Math.round((safeNum(telemetry.steerAngle, 0) * 180) / Math.PI)}°
                     </div>
                   </div>
                   {tiltNeedsPermission && onRequestTiltPermission && (
@@ -979,6 +1019,70 @@ export const RacingHud = memo(function RacingHud({
                       Enable
                     </button>
                   )}
+                </div>
+              ) : steeringMode === 'wheel' ? (
+                <div
+                  role="slider"
+                  aria-label="Touch Steering Wheel"
+                  aria-valuemin={-100}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round((wheelAngleDeg / 110) * 100)}
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    wheelPointerRef.current = e.pointerId;
+                    wheelStartXRef.current = e.clientX;
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  onPointerMove={(e) => {
+                    if (wheelPointerRef.current !== e.pointerId) return;
+                    const dx = e.clientX - wheelStartXRef.current;
+                    const norm = Math.max(-1, Math.min(1, -dx / 68));
+                    setWheelAngleDeg(-norm * 105);
+                    onTouchControlRef.current({ steer: norm });
+                  }}
+                  onPointerUp={(e) => {
+                    if (wheelPointerRef.current === e.pointerId) {
+                      wheelPointerRef.current = null;
+                      setWheelAngleDeg(0);
+                      onTouchControlRef.current({ steer: 0 });
+                    }
+                  }}
+                  onPointerCancel={(e) => {
+                    if (wheelPointerRef.current === e.pointerId) {
+                      wheelPointerRef.current = null;
+                      setWheelAngleDeg(0);
+                      onTouchControlRef.current({ steer: 0 });
+                    }
+                  }}
+                  onLostPointerCapture={(e) => {
+                    if (wheelPointerRef.current === e.pointerId) {
+                      wheelPointerRef.current = null;
+                      setWheelAngleDeg(0);
+                      onTouchControlRef.current({ steer: 0 });
+                    }
+                  }}
+                  className="touch-drive-btn flex h-28 w-28 items-center justify-center rounded-full border-2 border-sky-400/80 bg-slate-950/60 shadow-lg sm:h-32 sm:w-32"
+                >
+                  <svg
+                    viewBox="0 0 120 120"
+                    className="pointer-events-none h-24 w-24 sm:h-28 sm:w-28"
+                    style={{ transform: `rotate(${wheelAngleDeg}deg)` }}
+                  >
+                    <circle cx="60" cy="60" r="46" fill="none" stroke="#1e293b" strokeWidth="14" />
+                    <circle cx="60" cy="60" r="46" fill="none" stroke="#38bdf8" strokeWidth="2.2" />
+                    <rect x="55" y="9" width="10" height="10" rx="2" fill="#fde047" />
+                    <path d="M 16 60 L 44 60 M 76 60 L 104 60 M 60 76 L 60 104" stroke="#334155" strokeWidth="9" strokeLinecap="round" />
+                    <circle cx="60" cy="60" r="16" fill="#020617" stroke="#38bdf8" strokeWidth="2" />
+                    <text x="60" y="64" textAnchor="middle" fill="#fde047" fontSize="11" fontWeight="bold" fontFamily="monospace">
+                      DR
+                    </text>
+                  </svg>
                 </div>
               ) : (
                 <>
@@ -1017,28 +1121,11 @@ export const RacingHud = memo(function RacingHud({
                 </>
               )
             ) : (
-              <div className="hidden rounded-lg border border-white/10 bg-slate-950/78 px-3 py-1.5 text-[11px] text-zinc-400 sm:block">
-                WASD drive · Space drift · Shift NOS · H horn · Q/E gear · C camera · Esc pause
-              </div>
+              <div className="w-1" />
             )}
           </div>
 
-          {/* Bottom-Center Subtle Mechanical Status (Desktop only) */}
-          <div className="hud-glass-blue hidden items-center gap-3 rounded-lg px-3 py-1 font-mono-tech text-[10px] lg:flex">
-            <span className="flex items-center gap-1 text-zinc-200">
-              <Fuel className="h-3 w-3 text-yellow-300" />
-              {Math.round(telemetry.fuel)}%
-            </span>
-            <span className="flex items-center gap-1 text-zinc-200">
-              <Thermometer className="h-3 w-3 text-orange-400" />
-              {Math.round(telemetry.engineTemp)}°C
-            </span>
-            <span className="flex items-center gap-1 text-zinc-200">
-              <Wrench className="h-3 w-3 text-zinc-400" />
-              {Math.round(telemetry.damage)}%
-            </span>
-            <span className="text-zinc-400">{telemetry.fps} FPS</span>
-          </div>
+          <div className="w-1" />
 
           {/* Bottom-Right & Mid-Right Circular Control Cluster */}
           {showMobileControls ? (
@@ -1101,8 +1188,24 @@ export const RacingHud = memo(function RacingHud({
                 />
               </div>
 
-              {/* Bottom-Right Row: Circular BRAKE + Larger Circular ACCELERATOR */}
+              {/* Bottom-Right Row: REV + Circular BRAKE + Larger Circular ACCELERATOR */}
               <div className={`flex items-end ${btnGap}`}>
+                <MultiTouchButton
+                  action="reverse"
+                  pressed={pressedMap.reverse}
+                  onBindPointer={bindPointer}
+                  onUnbindPointer={unbindPointer}
+                  className={`flex h-11 w-11 sm:h-12 sm:w-12 flex-col items-center justify-center rounded-full border-2 ${
+                    pressedMap.reverse
+                      ? 'border-amber-200 text-amber-200'
+                      : 'border-sky-400/75 text-zinc-200'
+                  }`}
+                  label={
+                    <span className="font-display text-[10px] font-extrabold tracking-wider sm:text-[11px]">
+                      REV
+                    </span>
+                  }
+                />
                 <MultiTouchButton
                   action="brake"
                   pressed={pressedMap.brake}

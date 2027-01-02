@@ -1021,10 +1021,14 @@ function buildRigFromObject(
   if (isPlayer) bodyGroup.add(decalGroup);
 
   // Active wheel pivot rig management (supports auto-detect AND manual reassignment!)
+  const hasManualMapping = Boolean(
+    spec.wheelMapping &&
+      (spec.wheelMapping.fl || spec.wheelMapping.fr || spec.wheelMapping.rl || spec.wheelMapping.rr)
+  );
   let wheelEntries: WheelRigEntry[] = [];
-  let currentMapping: WheelMapping = spec.wheelMapping
-    ? { ...spec.wheelMapping }
-    : autoDetectWheelMapping(loadedObj, nodeMap);
+  let currentMapping: WheelMapping = hasManualMapping
+    ? { ...spec.wheelMapping! }
+    : { fl: '', fr: '', rl: '', rr: '' };
 
   const restoreWheels = () => {
     for (const w of wheelEntries) {
@@ -1067,7 +1071,8 @@ function buildRigFromObject(
 
       const steerPivot = new THREE.Group();
       const spinPivot = new THREE.Group();
-      const centerLocal = root.worldToLocal(centerWorld.clone());
+      bodyGroup.updateMatrixWorld(true);
+      const centerLocal = bodyGroup.worldToLocal(centerWorld.clone());
       steerPivot.position.copy(centerLocal);
       steerPivot.rotation.set(0, 0, 0);
       steerPivot.add(spinPivot);
@@ -1091,6 +1096,7 @@ function buildRigFromObject(
     }
   };
 
+  let didInitialAutoDetect = false;
   const applyTransform = (yawOffsetDeg: number, scaleMult: number) => {
     restoreWheels();
     loadedObj.position.set(0, 0, 0);
@@ -1101,6 +1107,12 @@ function buildRigFromObject(
     const placedBox = new THREE.Box3().setFromObject(modelPivot);
     const placedCenter = placedBox.getCenter(new THREE.Vector3());
     modelPivot.position.set(-placedCenter.x, -placedBox.min.y, -placedCenter.z);
+    root.updateMatrixWorld(true);
+    // Run spatial auto-detection AFTER yawOffsetDeg orientation so front/rear wheels are never swapped
+    if (!hasManualMapping && (!didInitialAutoDetect || !currentMapping.fl)) {
+      currentMapping = autoDetectWheelMapping(loadedObj, nodeMap);
+      didInitialAutoDetect = true;
+    }
     wireWheels(currentMapping);
   };
 

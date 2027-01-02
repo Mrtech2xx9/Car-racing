@@ -14,6 +14,11 @@ import {
   SurfaceType,
   WeatherSettings,
 } from './types';
+import {
+  CarUpgradeConfig,
+  UpgradeProgressionPolicy,
+  computePhysicsUpgradeEffects,
+} from './upgradeProgression';
 
 // Realistic GT3 / Super-Coupe specifications
 const MASS_KG = 1320;
@@ -180,10 +185,31 @@ export class VehiclePhysics {
   private perfTopSpeedMult = 1.0;
   private perfAccelMult = 1.0;
   private perfGripMult = 1.0;
+  private perfBrakeMult = 1.0;
+  private perfSuspMult = 1.0;
+  private perfGearboxMult = 1.0;
+  private baseTopSpeedKmhOverride: number | null = null;
+  private carTopSpeedStat = 7;
+  private currentUpgrades: CarUpgrades = {
+    engine: 1,
+    turbo: 1,
+    brakes: 1,
+    tires: 1,
+    suspension: 1,
+    gearbox: 1,
+    ecu: 1,
+  };
+  private carUpgradeConfig: CarUpgradeConfig | null = null;
+  private upgradePolicy: UpgradeProgressionPolicy | null = null;
   private upgradeEngineMult = 1.0;
+  private upgradeTurboMult = 1.0;
   private upgradeBrakeMult = 1.0;
   private upgradeSuspMult = 1.0;
   private upgradeTireMult = 1.0;
+  private upgradeGearboxMult = 1.0;
+  private upgradeEcuMult = 1.0;
+  private upgradeShiftSpeedMult = 1.0;
+  private maxSpeedMs = 95;
   private steeringSensitivity = 1.0;
   private smoothedSteerInput = 0;
 
@@ -191,23 +217,116 @@ export class VehiclePhysics {
     this.steeringSensitivity = Math.max(0.4, Math.min(2.2, val || 1.0));
   }
 
-  public setPerformance(topSpeed = 7, acceleration = 7, handling = 7): void {
-    const clamp = (n: number) => Math.max(1, Math.min(10, n));
-    this.perfTopSpeedMult = 0.78 + ((clamp(topSpeed) - 1) / 9) * 0.42;
-    this.perfAccelMult = 0.76 + ((clamp(acceleration) - 1) / 9) * 0.46;
-    this.perfGripMult = 0.8 + ((clamp(handling) - 1) / 9) * 0.36;
+  private recomputeUpgradeEffects(): void {
+    const fx = computePhysicsUpgradeEffects(
+      this.currentUpgrades,
+      this.carTopSpeedStat,
+      this.carUpgradeConfig,
+      this.upgradePolicy,
+      this.baseTopSpeedKmhOverride
+    );
+    this.upgradeEngineMult = fx.engineMult;
+    this.upgradeTurboMult = fx.turboMult;
+    this.upgradeBrakeMult = fx.brakeMult;
+    this.upgradeTireMult = fx.tireMult;
+    this.upgradeSuspMult = fx.suspMult;
+    this.upgradeGearboxMult = fx.gearboxMult;
+    this.upgradeEcuMult = fx.ecuMult;
+    this.upgradeShiftSpeedMult = fx.shiftSpeedMult;
+    this.maxSpeedMs = Math.max(40, fx.maxSpeedMs);
   }
 
-  public setUpgrades(upgrades: CarUpgrades): void {
-    const lv = (n: number | undefined) => Math.max(1, Math.min(5, n || 1)) - 1;
-    const engLv = lv(upgrades.engine);
-    const turboLv = lv(upgrades.turbo);
-    const gearboxLv = lv(upgrades.gearbox);
-    const ecuLv = lv(upgrades.ecu);
-    this.upgradeEngineMult = 1 + engLv * 0.06 + turboLv * 0.055 + ecuLv * 0.04;
-    this.upgradeBrakeMult = 1 + lv(upgrades.brakes) * 0.1 + ecuLv * 0.02;
-    this.upgradeSuspMult = 1 + lv(upgrades.suspension) * 0.08 + gearboxLv * 0.02;
-    this.upgradeTireMult = 1 + lv(upgrades.tires) * 0.07 + ecuLv * 0.025;
+  public setPerformance(
+    topSpeed = 7,
+    acceleration = 7,
+    handling = 7,
+    extra?: {
+      braking?: number;
+      tireGrip?: number;
+      suspension?: number;
+      gearbox?: number;
+      powerHp?: number;
+      torqueNm?: number;
+      weightKg?: number;
+      baseTopSpeedKmh?: number;
+    }
+  ): void {
+    const clamp = (n: number) => Math.max(1, Math.min(10, n));
+    this.carTopSpeedStat = clamp(topSpeed);
+    const baseKmh =
+      typeof extra?.baseTopSpeedKmh === 'number' && Number.isFinite(extra.baseTopSpeedKmh) && extra.baseTopSpeedKmh >= 100
+        ? Math.min(450, extra.baseTopSpeedKmh)
+        : null;
+    this.baseTopSpeedKmhOverride = baseKmh;
+    this.perfTopSpeedMult = baseKmh
+      ? Math.max(0.55, Math.min(1.55, baseKmh / 315))
+      : 0.78 + ((this.carTopSpeedStat - 1) / 9) * 0.42;
+
+    let accelBase = 0.76 + ((clamp(acceleration) - 1) / 9) * 0.46;
+    if (extra?.powerHp && extra?.weightKg) {
+      const pwrRatio = Math.max(0.12, Math.min(1.6, extra.powerHp / Math.max(900, extra.weightKg)));
+      accelBase = accelBase * 0.65 + (0.68 + pwrRatio * 0.62) * 0.35;
+    }
+    if (extra?.torqueNm) {
+      const tqMult = 0.85 + Math.max(0, Math.min(1, (extra.torqueNm - 200) / 1550)) * 0.32;
+      accelBase *= tqMult * 0.96;
+    }
+    this.perfAccelMult = Math.max(0.55, Math.min(1.65, accelBase));
+
+    const gripStat = typeof extra?.tireGrip === 'number' ? clamp(extra.tireGrip) : clamp(handling);
+    this.perfGripMult = 0.78 + ((gripStat * 0.6 + clamp(handling) * 0.4 - 1) / 9) * 0.4;
+    const brakeStat = typeof extra?.braking === 'number' ? clamp(extra.braking) : clamp(handling);
+    this.perfBrakeMult = 0.78 + ((brakeStat - 1) / 9) * 0.46;
+    const suspStat = typeof extra?.suspension === 'number' ? clamp(extra.suspension) : clamp(handling);
+    this.perfSuspMult = 0.82 + ((suspStat - 1) / 9) * 0.36;
+    const gearStat = typeof extra?.gearbox === 'number' ? clamp(extra.gearbox) : clamp(acceleration);
+    this.perfGearboxMult = 0.86 + ((gearStat - 1) / 9) * 0.28;
+    this.recomputeUpgradeEffects();
+  }
+
+  public setUpgradeContext(
+    topSpeedStat: number,
+    carUpgradeConfig?: CarUpgradeConfig | null,
+    policy?: UpgradeProgressionPolicy | null
+  ): void {
+    this.carTopSpeedStat = Math.max(1, Math.min(10, topSpeedStat || 7));
+    this.carUpgradeConfig = carUpgradeConfig ?? null;
+    if (policy !== undefined) {
+      this.upgradePolicy = policy;
+    }
+    this.recomputeUpgradeEffects();
+  }
+
+  public setUpgradePolicy(policy?: UpgradeProgressionPolicy | null): void {
+    this.upgradePolicy = policy ?? null;
+    this.recomputeUpgradeEffects();
+  }
+
+  public setUpgrades(
+    upgrades: CarUpgrades,
+    topSpeedStat?: number,
+    carUpgradeConfig?: CarUpgradeConfig | null,
+    policy?: UpgradeProgressionPolicy | null
+  ): void {
+    this.currentUpgrades = {
+      engine: Math.max(1, Math.floor(upgrades.engine || 1)),
+      turbo: Math.max(1, Math.floor(upgrades.turbo || 1)),
+      brakes: Math.max(1, Math.floor(upgrades.brakes || 1)),
+      tires: Math.max(1, Math.floor(upgrades.tires || 1)),
+      suspension: Math.max(1, Math.floor(upgrades.suspension || 1)),
+      gearbox: Math.max(1, Math.floor(upgrades.gearbox || 1)),
+      ecu: Math.max(1, Math.floor(upgrades.ecu || 1)),
+    };
+    if (topSpeedStat !== undefined) {
+      this.carTopSpeedStat = Math.max(1, Math.min(10, topSpeedStat || 7));
+    }
+    if (carUpgradeConfig !== undefined) {
+      this.carUpgradeConfig = carUpgradeConfig;
+    }
+    if (policy !== undefined) {
+      this.upgradePolicy = policy;
+    }
+    this.recomputeUpgradeEffects();
   }
 
   public repair(): void {
@@ -650,27 +769,33 @@ export class VehiclePhysics {
       this.steerAngle +=
         (targetSteer - this.steerAngle) * (1 - Math.exp(-dt * (14 * this.upgradeSuspMult)));
     } else {
-      // Real-life bicycle-model speed sensitivity: full smooth angle at low speed,
-      // progressive calm precision at highway speed, zero sudden snap or dead zone.
-      const vSq = speed * speed;
-      const maxLatAccel = controls.handbrake ? 13.8 : 11.2;
-      const physWheelAngle = Math.atan((WHEELBASE * maxLatAccel) / Math.max(8.0, vSq));
+      // Smooth speed-sensitive real racing steering curve:
+      // Low speed (0-35 km/h): 0.48 rad (27.5 deg) for tight corners & parking
+      // Medium speed (~100 km/h / 28 m/s): ~0.22 rad (12.6 deg) crisp turn-in
+      // High speed (180-320 km/h / 50-89 m/s): 0.105-0.145 rad responsive & planted
+      const speedKmhSteer = speed * 3.6;
+      const baseSteer =
+        speedKmhSteer <= 35
+          ? 0.48
+          : speedKmhSteer <= 120
+            ? 0.48 - ((speedKmhSteer - 35) / 85) * 0.27
+            : Math.max(0.102, 0.21 - ((speedKmhSteer - 120) / 220) * 0.108);
       maxSteer = controls.handbrake
-        ? Math.max(0.11, Math.min(0.54, physWheelAngle * 1.15 + 0.08))
-        : Math.max(0.038, Math.min(0.48, physWheelAngle * 1.05));
+        ? Math.min(0.54, baseSteer * 1.28 + 0.06)
+        : baseSteer;
 
-      const sensScale = 0.85 + this.steeringSensitivity * 0.25;
-      if (Math.abs(steerIn) > 0.05) {
+      const sensScale = 0.8 + this.steeringSensitivity * 0.28;
+      if (Math.abs(steerIn) > 0.03) {
         const reversingDir =
           this.smoothedSteerInput !== 0 &&
           Math.sign(steerIn) !== Math.sign(this.smoothedSteerInput);
-        // Smooth hydraulic power-steering feel: immediate gentle bite, progressive ramp to lock
-        const rate = (reversingDir ? 5.2 : 3.2) * sensScale;
+        // Responsive crisp turn-in + fast counter-steer reversal
+        const rate = (reversingDir ? 11.0 : 7.0) * sensScale;
         this.smoothedSteerInput +=
           (steerIn - this.smoothedSteerInput) * (1 - Math.exp(-dt * rate));
       } else {
         // Natural caster self-centering torque (smoothly stronger as speed builds)
-        const returnRate = 4.2 + Math.min(3.5, speed * 0.065);
+        const returnRate = 8.5 + Math.min(6.0, speed * 0.09);
         this.smoothedSteerInput *= Math.exp(-dt * returnRate);
         if (Math.abs(this.smoothedSteerInput) < 0.004) {
           this.smoothedSteerInput = 0;
@@ -678,48 +803,49 @@ export class VehiclePhysics {
       }
       const curved =
         Math.sign(this.smoothedSteerInput) *
-        Math.pow(Math.abs(this.smoothedSteerInput), 1.08);
+        Math.pow(Math.abs(this.smoothedSteerInput), 1.06);
       const targetSteer = curved * maxSteer;
       this.steerAngle +=
-        (targetSteer - this.steerAngle) * (1 - Math.exp(-dt * 16));
+        (targetSteer - this.steerAngle) * (1 - Math.exp(-dt * (18 * Math.min(1.4, this.upgradeSuspMult))));
     }
 
     // Gear shifting (Auto vs Manual + explicit Reverse pedal)
+    const shiftCd = (base: number) => Math.max(0.055, base / Math.max(1, this.upgradeShiftSpeedMult));
     if (this.shiftCooldown > 0) this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
     if (controls.reverse) {
       if (this.gear !== -1 && vLong < 4) {
         this.gear = -1;
-        this.shiftCooldown = 0.12;
+        this.shiftCooldown = shiftCd(0.12);
         this.shiftTriggered = true;
       }
     } else if (!assists.autoGear) {
       if (controls.shiftUp && !this.prevShiftUp && this.gear < 6 && this.shiftCooldown === 0) {
         this.gear = this.gear === -1 ? 1 : this.gear + 1;
-        this.shiftCooldown = 0.14;
+        this.shiftCooldown = shiftCd(0.14);
         this.shiftTriggered = true;
       }
       if (controls.shiftDown && !this.prevShiftDown && this.gear > -1 && this.shiftCooldown === 0) {
         this.gear = this.gear === 1 ? -1 : this.gear - 1;
-        this.shiftCooldown = 0.14;
+        this.shiftCooldown = shiftCd(0.14);
         this.shiftTriggered = true;
       }
     } else {
       if (this.gear === -1 && controls.throttle > 0.2 && vLong > -1.5) {
         this.gear = 1;
-        this.shiftCooldown = 0.12;
+        this.shiftCooldown = shiftCd(0.12);
         this.shiftTriggered = true;
       } else if (this.gear >= 1 && controls.brake > 0.35 && vLong < 0.8 && controls.throttle < 0.1) {
         this.gear = -1;
-        this.shiftCooldown = 0.16;
+        this.shiftCooldown = shiftCd(0.16);
         this.shiftTriggered = true;
       } else if (this.gear >= 1 && this.shiftCooldown === 0) {
         if (this.rpm > REDLINE_RPM && this.gear < 6 && vLong > 6) {
           this.gear++;
-          this.shiftCooldown = 0.16;
+          this.shiftCooldown = shiftCd(0.16);
           this.shiftTriggered = true;
         } else if (this.rpm < 3300 && this.gear > 1) {
           this.gear--;
-          this.shiftCooldown = 0.16;
+          this.shiftCooldown = shiftCd(0.16);
           this.shiftTriggered = true;
         }
       }
@@ -761,11 +887,19 @@ export class VehiclePhysics {
 
     let driveForce = 0;
     if (hasFuel && this.shiftCooldown <= 0.04 && this.gear !== 0) {
+      const turboSpool = 0.45 + 0.55 * Math.max(0, Math.min(1, (this.rpm - 2200) / 3600));
+      const effectiveTurboMult = 1 + (this.upgradeTurboMult - 1) * turboSpool;
+      const totalPowerMult =
+        this.upgradeEngineMult *
+        effectiveTurboMult *
+        this.upgradeGearboxMult *
+        this.perfGearboxMult *
+        this.upgradeEcuMult;
       const torque =
         engineTorqueNm(this.rpm) *
         driveThrottle *
         this.perfAccelMult *
-        this.upgradeEngineMult *
+        Math.min(2.8, totalPowerMult) *
         engineHealthMult *
         overheatMult *
         nosMult;
@@ -773,6 +907,11 @@ export class VehiclePhysics {
       driveForce = wheelTorque / WHEEL_RADIUS;
       if (this.rpm >= MAX_RPM - 80 && Math.sign(driveForce) === Math.sign(ratio)) {
         driveForce *= 0.2;
+      }
+      // Smoothly taper drive force near the car's configured maximum speed ceiling
+      if (vLong > this.maxSpeedMs * 0.94 && driveForce > 0) {
+        const taper = Math.max(0, 1 - (vLong - this.maxSpeedMs * 0.94) / Math.max(1, this.maxSpeedMs * 0.06));
+        driveForce *= taper;
       }
     }
 
@@ -792,8 +931,9 @@ export class VehiclePhysics {
     this.absActive = false;
     let brakeForce = 0;
     if (brakeInput > 0.01) {
-      const maxBrake = totalNormalLoad * this.gripFactor * 1.15 * this.upgradeBrakeMult;
-      let rawBrake = brakeInput * 19500 * this.upgradeBrakeMult;
+      const totalBrakeMult = this.perfBrakeMult * this.upgradeBrakeMult;
+      const maxBrake = totalNormalLoad * this.gripFactor * 1.15 * totalBrakeMult;
+      let rawBrake = brakeInput * 19500 * totalBrakeMult;
       if (rawBrake > maxBrake) {
         if (assists.abs) {
           rawBrake = maxBrake * (0.94 + Math.sin(this.totalTimeMs * 0.045) * 0.04);
@@ -812,7 +952,10 @@ export class VehiclePhysics {
       brakeForce += -Math.sign(vLong || 1) * rearLoad * this.gripFactor * 0.72;
     }
 
-    const topSpeedScale = this.perfTopSpeedMult * this.upgradeEngineMult * (this.nosActive ? 1.18 : 1.0);
+    const topSpeedScale =
+      this.perfTopSpeedMult *
+      Math.min(1.65, 1 + (this.upgradeEngineMult - 1) * 0.45 + (this.upgradeTurboMult - 1) * 0.3 + (this.upgradeGearboxMult - 1) * 0.25 + (this.upgradeEcuMult - 1) * 0.2) *
+      (this.nosActive ? 1.14 : 1.0);
     const dragFactor = AERO_DRAG_COEFF / (topSpeedScale * topSpeedScale);
     const dragForce = -0.5 * 1.225 * dragFactor * vLong * Math.abs(vLong);
     const rollingForce = -vLong * (ROLLING_RES + extraRollingDrag) * MASS_KG * 2.2;
@@ -822,35 +965,36 @@ export class VehiclePhysics {
     const windForceLat = windRelLat * Math.abs(windRelLat) * 1.85;
 
     // Consistent right-handed Y-up bicycle tire model:
-    // forward = (sin yaw, cos yaw), right = (-cos yaw, sin yaw) [actually car-left when looking along +Z from behind]
-    // Wait: cross(up=(0,1,0), fwd=(0,0,1)) = (+1, 0, 0) = screen-LEFT from chase camera behind car.
-    // So right = (-cos yaw, sin yaw) is screen-RIGHT, and +yaw rotates fwd toward +X (screen-LEFT).
+    // forward = (sin yaw, cos yaw), right = (-cos yaw, sin yaw) [driver-right from chase camera behind car]
+    // +yaw rotates fwd CCW toward +X (driver-LEFT); -yaw rotates clockwise toward -X (driver-RIGHT).
     const speedReg = Math.max(3.2, Math.abs(vLong));
+    const dirBlend = Math.abs(vLong) < 1.5 ? vLong / 1.5 : Math.sign(vLong);
     const frontSlip =
       Math.atan2(vLat - this.yawRate * (WHEELBASE * 0.48), speedReg) +
-      this.steerAngle * Math.sign(vLong || 1);
+      this.steerAngle * dirBlend;
     const rearSlip = Math.atan2(vLat + this.yawRate * (WHEELBASE * 0.52), speedReg);
 
     const pacejka = (slipRad: number, stiffness: number, peakLoad: number, rearLock: boolean) => {
-      const gripScale = rearLock ? this.gripFactor * 0.46 : this.gripFactor;
-      const peak = peakLoad * gripScale * 1.12;
+      const gripScale = rearLock ? this.gripFactor * 0.48 : this.gripFactor;
+      const peak = peakLoad * gripScale * 1.14;
       const B = stiffness;
       const C = 1.48;
       return -peak * Math.sin(C * Math.atan(B * slipRad));
     };
 
+    const suspStiffMult = Math.min(2.0, this.perfSuspMult * this.upgradeSuspMult);
     const frontStiff =
       this.surface === 'dirt'
-        ? 4.4
+        ? 4.6
         : this.surface === 'gravel'
-          ? 5.6
-          : 7.4 * this.upgradeSuspMult;
+          ? 5.8
+          : 7.8 * suspStiffMult;
     const rearStiff =
       this.surface === 'dirt'
-        ? 4.2
+        ? 4.8
         : this.surface === 'gravel'
-          ? 5.5
-          : 9.0 * this.upgradeSuspMult;
+          ? 6.1
+          : 9.8 * suspStiffMult;
 
     const fLatFront = pacejka(frontSlip, frontStiff, frontLoad, false);
     const fLatRear = pacejka(rearSlip, rearStiff, rearLoad, controls.handbrake);
@@ -861,20 +1005,34 @@ export class VehiclePhysics {
     const aLong = totalLongForce / MASS_KG;
     const aLat = totalLatForce / MASS_KG;
 
-    const inertiaY = MASS_KG * 1.62;
+    const inertiaY = MASS_KG * 1.58;
     let yawTorque =
       -fLatFront * Math.cos(this.steerAngle) * (WHEELBASE * 0.48) +
       fLatRear * (WHEELBASE * 0.52);
-    // Continuous smooth yaw damping (removes abrupt snap discontinuity at 4 m/s)
+    // Smooth speed-adaptive yaw damping for planted cornering without spinouts
     const lowSpdBlend = Math.exp(-Math.max(0, speed - 0.5) * 0.55);
-    const baseYawDamp = controls.handbrake ? 1250 : 2100 + speed * 42;
-    const yawDamp = baseYawDamp + lowSpdBlend * 7200;
+    const baseYawDamp = controls.handbrake ? 1450 : 2550 + speed * 58;
+    const yawDamp = baseYawDamp + lowSpdBlend * 7600;
     yawTorque -= this.yawRate * yawDamp;
 
     vLong += (aLong - vLat * this.yawRate) * dt;
     vLat += (aLat + vLong * this.yawRate) * dt;
     this.yawRate += (yawTorque / inertiaY) * dt;
-    vLong = Math.max(-20, Math.min(102, vLong)); // up to ~367 km/h with upgrades + NOS
+
+    // Anti-spin stability guard when not handbraking (keeps racing smooth while allowing handbrake drifts)
+    if (!controls.handbrake && !this.isAiDriver) {
+      const maxStableYaw = (this.gripFactor * 12.5) / Math.max(8, speed) + 0.35;
+      if (Math.abs(this.yawRate) > maxStableYaw) {
+        this.yawRate += (Math.sign(this.yawRate) * maxStableYaw - this.yawRate) * Math.min(1, dt * 12);
+      }
+      // Subtle lateral scrub damping when steering is centered so car tracks straight out of corners
+      if (Math.abs(steerIn) < 0.05 && Math.abs(vLong) > 6) {
+        vLat *= Math.exp(-dt * 4.5);
+      }
+    }
+
+    // Strict maximum speed ceiling enforced per vehicle configuration (never exceeded)
+    vLong = Math.max(-20, Math.min(this.maxSpeedMs, vLong));
 
     // No turning when the car is stopped
     const isStopped = Math.abs(vLong) < 0.35 && Math.hypot(this.vx, this.vz) < 0.45;
@@ -921,7 +1079,7 @@ export class VehiclePhysics {
     this.longitudinalG = this.prevLongAccel / GRAVITY;
     this.lateralG = this.prevLatAccel / GRAVITY;
 
-    const suspRollDamp = 1 / this.upgradeSuspMult;
+    const suspRollDamp = 1 / Math.max(0.7, this.perfSuspMult * this.upgradeSuspMult);
     const targetPitch = Math.max(-0.05, Math.min(0.05, -this.prevLongAccel * 0.0028 * suspRollDamp));
     const targetRoll =
       Math.max(-0.075, Math.min(0.075, this.prevLatAccel * 0.0038 * suspRollDamp)) +
@@ -1043,6 +1201,7 @@ export class VehiclePhysics {
       parkingAligned: boolean;
       parkingPct: number;
       headlightsOn: boolean;
+      collisions?: number;
     }
   ): CarTelemetry {
     return {
@@ -1095,6 +1254,7 @@ export class VehiclePhysics {
       impactFlash: this.impactFlash,
       checkpoint: this.checkpointsPassed,
       totalCheckpoints: TOTAL_CHECKPOINTS,
+      collisions: extra.collisions ?? 0,
     };
   }
 }

@@ -1,3 +1,5 @@
+import type { CarUpgradeConfig, UpgradeProgressionPolicy } from './upgradeProgression';
+
 export type BiomeId = 'grandprix' | 'alpine' | 'coastal' | 'desert' | 'metro' | 'forest';
 
 export type TrackCategoryId =
@@ -139,7 +141,7 @@ export interface GraphicsSettings {
   speedUnit: 'kmh' | 'mph';
   cameraSensitivity: number; // 0.5 .. 2.0
   steeringSensitivity: number; // 0.5 .. 2.0
-  steeringMode: 'buttons' | 'tilt';
+  steeringMode: 'buttons' | 'wheel' | 'tilt';
   buttonSize: 'sm' | 'md' | 'lg';
   buttonPosition: 'standard' | 'wide' | 'compact';
   buttonOpacity?: number; // 0.35 .. 1.0
@@ -162,6 +164,7 @@ export interface AudioSettings {
 }
 
 export interface RaceResultSummary {
+  resultId?: string;
   won: boolean;
   position: number;
   totalRacers: number;
@@ -171,9 +174,20 @@ export interface RaceResultSummary {
   maxSpeedKmh: number;
   driftScore: number;
   rewardCredits: number;
+  rewardDiamonds?: number;
   xpEarned: number;
   modeTitle: string;
   mapName: string;
+  careerLevel?: number;
+  starsEarned?: number;
+  cleanRace?: boolean;
+  baseCoins?: number;
+  positionBonus?: number;
+  cleanRaceBonus?: number;
+  objectivesBonus?: number;
+  firstCompletionBonus?: number;
+  championshipBonus?: number;
+  hasNextLevel?: boolean;
 }
 
 export const CAR_CATEGORIES = [
@@ -250,7 +264,16 @@ export interface WheelMapping {
 export interface CareerEvent {
   id: string;
   level?: number;
+  worldIndex?: number;
+  worldName?: string;
   title: string;
+  trackName?: string;
+  biome?: BiomeId;
+  weatherLabel?: string;
+  weatherSettings?: WeatherSettings;
+  dynamicWeather?: boolean;
+  isChampionship?: boolean;
+  isSpecial?: boolean;
   mode: GameMode;
   trackId: string;
   description: string;
@@ -394,6 +417,7 @@ export interface CarTelemetry {
   impactFlash: number; // 0..1
   checkpoint?: number;
   totalCheckpoints?: number;
+  collisions?: number;
 }
 
 export interface RemoteRacerState {
@@ -430,9 +454,21 @@ export interface RoomMember {
   progress: number;
 }
 
+export type MultiplayerMode =
+  | 'quick_race'
+  | 'ranked_race'
+  | 'private_room'
+  | 'friends'
+  | 'circuit'
+  | 'sprint'
+  | 'time_trial'
+  | 'championship';
+
 export interface MultiplayerRoomState {
   roomId: string;
   roomName?: string;
+  mode?: MultiplayerMode;
+  isPrivate?: boolean;
   hostId: string;
   trackId: string;
   trackName?: string;
@@ -448,6 +484,8 @@ export interface MultiplayerRoomState {
 export interface PublicRoomSummary {
   roomId: string;
   roomName: string;
+  mode?: MultiplayerMode;
+  isPrivate?: boolean;
   hostName: string;
   trackId: string;
   trackName: string;
@@ -456,6 +494,16 @@ export interface PublicRoomSummary {
   maxPlayers: number;
   laps: number;
   weatherPreset: string;
+}
+
+export interface MultiplayerLeaderboardEntry {
+  playerKey: string;
+  name: string;
+  wins: number;
+  races: number;
+  bestTimeMs: number | null;
+  coinsEarned: number;
+  lastUpdated: number;
 }
 
 export type ActiveTab =
@@ -472,6 +520,15 @@ export type ActiveTab =
   | 'multiplayer'
   | 'settings'
   | 'admin';
+
+export type AdminRole =
+  | 'super_admin'
+  | 'asset_manager'
+  | 'game_content_manager'
+  | 'shop_manager'
+  | 'support_admin';
+
+export type CarOwnershipMode = 'free' | 'purchasable' | 'restricted';
 
 export interface CarModelSpec {
   id: string;
@@ -490,14 +547,29 @@ export interface CarModelSpec {
   braking?: number; // 1..10
   weightKg?: number;
   powerHp?: number;
+  torqueNm?: number;
+  tireGrip?: number; // 1..10
+  suspension?: number; // 1..10
+  gearbox?: number; // 1..10
+  baseTopSpeedKmh?: number;
+  performanceRating?: number;
+  vehicleNumber?: number; // 1..100+
+  engineSpec?: string;
   price?: number;
+  previousPrice?: number;
+  priceUpdatedAt?: number;
   rarity?: CarRarity;
   stars?: number; // 1..5
+  ownershipMode?: CarOwnershipMode;
   isStarter?: boolean;
   published?: boolean;
   localIdb?: boolean;
   fileSize?: number;
+  fileHash?: string;
+  manualOverride?: boolean;
+  createdAt?: number;
   wheelMapping?: WheelMapping;
+  upgradeConfig?: CarUpgradeConfig;
 }
 
 export interface ServerMapItem {
@@ -529,16 +601,30 @@ export interface ServerCarItem {
   handling: number;
   braking?: number;
   powerHp?: number;
+  torqueNm?: number;
+  tireGrip?: number;
+  suspension?: number;
+  gearbox?: number;
+  baseTopSpeedKmh?: number;
+  performanceRating?: number;
+  vehicleNumber?: number;
   weightKg?: number;
+  engineSpec?: string;
   price?: number;
+  previousPrice?: number;
+  priceUpdatedAt?: number;
   rarity?: CarRarity;
   stars?: number;
+  ownershipMode?: CarOwnershipMode;
   isStarter?: boolean;
+  fileHash?: string;
+  manualOverride?: boolean;
   wheelMapping?: WheelMapping;
   published: boolean;
   sourceLabel: string;
   createdAt: number;
   url: string;
+  upgradeConfig?: CarUpgradeConfig;
 }
 
 export interface GameSettings {
@@ -556,32 +642,295 @@ export interface GameSettings {
   allowCarCustomization: boolean;
   maxPlayersPerRoom: number;
   announcement: string;
+  // Part 3 settings
+  gameVersion?: string;
+  maintenanceMode?: boolean;
+  maintenanceMessage?: string;
+  featuredCarId?: string;
+  defaultStarterCarId?: string;
+  defaultNewPlayerCoins?: number;
+  garageEnvironment?: string;
+  logoUrl?: string;
+  menuBackgroundUrl?: string;
+  introEnabled?: boolean;
+  notificationsEnabled?: boolean;
+  defaultGraphicsQuality?: GraphicsQuality;
+  mobileControlsEnabled?: boolean;
+  defaultSteeringMode?: 'buttons' | 'wheel' | 'tilt';
+  defaultMasterVolume?: number;
+  treeDensity?: number; // 0.2..2.0
 }
 
-export type EnvPropKind = 'tree' | 'house' | 'shop' | 'banner';
+export type EnvPropKind =
+  | 'tree'
+  | 'house'
+  | 'shop'
+  | 'banner'
+  | 'nature'
+  | 'environment'
+  | 'building'
+  | 'bridge'
+  | 'tunnel'
+  | 'mountain'
+  | 'rock'
+  | 'streetlight'
+  | 'barrier'
+  | 'sign'
+  | 'spectator';
 
 export interface ServerPropItem {
   id: string;
   kind: EnvPropKind;
+  subCategory?: string;
   name: string;
   format: 'glb' | 'gltf' | 'obj' | 'stl';
   fileName: string;
   fileSize: number;
   scale: number;
   yawOffsetDeg: number;
+  collision?: boolean;
+  lodLevel?: 'auto' | 'low' | 'medium' | 'high';
+  density?: number; // 0.1..2.0
+  assignedBiomes?: BiomeId[];
+  assignedCareerLevels?: number[];
   published: boolean;
   sourceLabel: string;
   createdAt: number;
   url: string;
 }
 
+export type BannerPlacement =
+  | 'main_menu'
+  | 'career'
+  | 'multiplayer'
+  | 'daily_rewards'
+  | 'garage'
+  | 'dealership'
+  | 'shop'
+  | 'events'
+  | 'loading'
+  | 'news';
+
+export interface BannerItem {
+  id: string;
+  placement: BannerPlacement;
+  title: string;
+  description: string;
+  imageFileName?: string;
+  imageUrl?: string;
+  startDate?: string; // ISO date YYYY-MM-DD
+  endDate?: string; // ISO date YYYY-MM-DD
+  active: boolean;
+  published: boolean;
+  order: number;
+  createdAt: number;
+}
+
+export type ShopCategory =
+  | 'car'
+  | 'glb_vehicle'
+  | 'paint'
+  | 'decal'
+  | 'wheels'
+  | 'spoiler'
+  | 'body_kit'
+  | 'neon'
+  | 'upgrade'
+  | 'vehicle_pack'
+  | 'seasonal'
+  | 'limited_cosmetic';
+
+export interface ShopItem {
+  id: string;
+  name: string;
+  description: string;
+  category: ShopCategory;
+  thumbnailUrl?: string;
+  linkedCarId?: string;
+  coinPrice: number;
+  diamondPrice: number;
+  diamondEnabled: boolean;
+  availability: 'available' | 'limited' | 'sold_out';
+  stock: number | null; // null = unlimited
+  startDate?: string;
+  expiryDate?: string;
+  purchaseLimit: number | null;
+  published: boolean;
+  createdAt: number;
+}
+
+export interface CareerLevelOverride {
+  level: number;
+  title?: string;
+  trackId?: string;
+  aiCount?: number;
+  difficulty?: 'easy' | 'medium' | 'hard';
+  weatherPreset?: WeatherPresetId;
+  timeOfDay?: number;
+  rain?: number;
+  fog?: number;
+  windSpeed?: number;
+  baseCoins?: number;
+  rewardDiamonds?: number;
+  objectiveText?: string;
+  assignedAssets?: string[];
+  disabled?: boolean;
+  published?: boolean;
+}
+
+export interface WeatherOverrideConfig {
+  dynamicWeatherEnabled: boolean;
+  transitionSpeed: number; // 0.2..3.0
+  rainIntensityScale: number; // 0..2.0
+  fogDensityScale: number; // 0..2.0
+  windStrengthScale: number; // 0..2.0
+  visibilityScale: number; // 0.4..1.5
+  roadGripScale: number; // 0.5..1.3
+  wetEffectsScale: number; // 0..2.0
+  lightingIntensityScale: number; // 0.5..1.6
+  presetOverrides?: Partial<Record<WeatherPresetId, Partial<WeatherSettings>>>;
+}
+
+export interface EconomyConfig {
+  dailyRewards7Day: number[];
+  mpPositionRewards: Record<number, number>;
+  careerCleanRaceBonus: number;
+  careerAllObjectivesBonus: number;
+  careerFirstCompletionBonus: number;
+  careerChampionshipBonus: number;
+  openWorldDiscoverCoins: number;
+  openWorldLandmarkCoins: number;
+  openWorldDistanceCoins: number;
+  openWorldCleanBonus: number;
+  upgradePrices: Record<keyof CarUpgrades, number>;
+  customizationPrices: {
+    paintStandard: number;
+    paintMetallic: number;
+    paintPremium: number;
+    decal: number;
+    wheels: number;
+    spoiler: number;
+    bodyKit: number;
+    neon: number;
+    plate: number;
+  };
+  history?: Array<{ id: string; timestamp: number; actor: string; summary: string; snapshot: Omit<EconomyConfig, 'history'> }>;
+}
+
+export interface NewsItem {
+  id: string;
+  title: string;
+  body: string;
+  category: 'news' | 'event' | 'update' | 'maintenance';
+  published: boolean;
+  createdAt: number;
+}
+
+export interface AdminUserPublic {
+  id: string;
+  username: string;
+  role: AdminRole;
+  active: boolean;
+  createdAt: number;
+  isEnvSuperAdmin?: boolean;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  timestamp: number;
+  actor: string;
+  role: AdminRole;
+  action: string;
+  target: string;
+  details: string;
+}
+
+export interface PlayerDirectoryEntry {
+  playerKey: string;
+  playerName: string;
+  level: number;
+  xp: number;
+  credits: number;
+  diamonds: number;
+  totalRaces: number;
+  wins: number;
+  careerCompleted: number;
+  ownedCarIds: string[];
+  achievementsCount: number;
+  cleanRacesCount: number;
+  totalCoinsEarned: number;
+  totalCoinsSpent: number;
+  status: 'active' | 'restricted' | 'banned';
+  restrictionReason?: string;
+  suspiciousFlag?: boolean;
+  lastSeenAt: number;
+  recentRaceSummary?: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  playerKey: string;
+  playerName: string;
+  subject: string;
+  category: 'bug' | 'account' | 'economy' | 'multiplayer' | 'suggestion';
+  message: string;
+  status: 'open' | 'in_review' | 'resolved';
+  adminNote?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ZipImportRecord {
+  id: string;
+  fileName: string;
+  totalFiles: number;
+  importedCount: number;
+  skippedCount: number;
+  rejectedCount: number;
+  importedAt: number;
+  actor: string;
+  items: Array<{ name: string; category: string; size: number; status: 'imported' | 'skipped' | 'rejected'; reason?: string }>;
+}
+
+export interface BackupRecord {
+  id: string;
+  fileName: string;
+  label: string;
+  sizeBytes: number;
+  createdAt: number;
+  actor: string;
+  includes: string[];
+}
+
 export interface CatalogResponse {
   cars: ServerCarItem[];
   maps: ServerMapItem[];
   props?: ServerPropItem[];
+  banners?: BannerItem[];
+  shopItems?: ShopItem[];
+  careerOverrides?: Record<string, CareerLevelOverride>;
+  weatherOverrides?: WeatherOverrideConfig;
+  economyConfig?: EconomyConfig;
+  upgradePolicy?: UpgradeProgressionPolicy;
+  news?: NewsItem[];
   settings: GameSettings;
   activeRooms?: number;
   activePlayers?: number;
+  stats?: {
+    registeredPlayers: number;
+    activePlayers: number;
+    totalVehicles: number;
+    importedGlbModels: number;
+    tracksCount: number;
+    envAssetsCount: number;
+    bannersCount: number;
+    shopItemsCount: number;
+    completedRaces: number;
+    multiplayerMatches: number;
+    storageBytes: number;
+  };
+  recentAudit?: AdminAuditLog[];
+  zipImports?: ZipImportRecord[];
 }
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
@@ -599,6 +948,22 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   allowCarCustomization: true,
   maxPlayersPerRoom: 8,
   announcement: '',
+  gameVersion: '3.0.0',
+  maintenanceMode: false,
+  maintenanceMessage: 'Scheduled server maintenance is in progress. Please check back shortly.',
+  featuredCarId: 'builtin-gt3',
+  defaultStarterCarId: 'builtin-gt3',
+  defaultNewPlayerCoins: 5000,
+  garageEnvironment: 'luxury_showroom',
+  logoUrl: '',
+  menuBackgroundUrl: '',
+  introEnabled: true,
+  notificationsEnabled: true,
+  defaultGraphicsQuality: 'high',
+  mobileControlsEnabled: true,
+  defaultSteeringMode: 'buttons',
+  defaultMasterVolume: 0.35,
+  treeDensity: 1.0,
 };
 
 export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {

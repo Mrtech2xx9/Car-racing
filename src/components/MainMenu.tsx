@@ -131,7 +131,7 @@ export function MainMenu({
       title: 'GARAGE',
       sub: `Manage cars (${ownedCount}/${carCount})`,
       icon: CarFront,
-      style: 'from-zinc-900/92 via-zinc-900/88 to-black/95 border-white/15 text-zinc-100 hover:border-amber-400/50',
+      style: 'from-amber-500/28 via-zinc-900/92 to-black/95 border-amber-400/75 text-amber-200 hover:border-amber-300',
       onClick: onOpenGarage,
     },
     {
@@ -206,10 +206,10 @@ export function MainMenu({
 
         {/* Top-Center Metallic Logo */}
         <div className="hidden flex-col items-center text-center md:flex">
-          <div className="font-display text-2xl font-black italic tracking-[0.06em] text-transparent bg-clip-text bg-gradient-to-b from-white via-zinc-200 to-zinc-500 drop-shadow-[0_4px_14px_rgba(0,0,0,0.95)] lg:text-4xl">
-            DRAVYRON <span className="text-transparent bg-clip-text bg-gradient-to-b from-red-400 via-red-600 to-red-800">RACING</span>
+          <div className="font-display text-2xl font-black italic tracking-[0.06em] text-zinc-100 lg:text-4xl">
+            DRAVYRON <span className="text-red-500">RACING</span>
           </div>
-          <div className="-mt-0.5 font-display text-[10px] font-semibold italic tracking-[0.34em] text-zinc-200/90 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]">
+          <div className="-mt-0.5 font-display text-[10px] font-semibold italic tracking-[0.34em] text-zinc-200/95">
             FEEL THE ROAD. OWN THE RACE.
           </div>
         </div>
@@ -246,6 +246,14 @@ export function MainMenu({
             </button>
           </div>
 
+          <button
+            onClick={onOpenGarage}
+            title="Open Garage"
+            className="flex h-8 items-center gap-1 rounded-lg border border-amber-400/70 bg-gradient-to-b from-amber-400 to-amber-500 px-2 font-display text-[10px] font-black tracking-wider text-zinc-950 shadow-lg hover:border-amber-200 sm:h-9 sm:px-2.5 sm:text-[11px]"
+          >
+            <CarFront className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            <span>GARAGE</span>
+          </button>
           <button
             onClick={() => onOpenModal('leaderboard')}
             title="Championship Leaderboard"
@@ -290,27 +298,27 @@ export function MainMenu({
 
       {/* Middle Row: Left Navigation | Open 3D Hero Car | Right Championship + Stats */}
       <div className="relative z-10 my-auto flex min-h-0 flex-1 items-center justify-between gap-3 py-1.5">
-        {/* Left Navigation Stack (8 buttons) */}
-        <nav className="pointer-events-auto track-scroll flex max-h-full w-48 flex-col gap-1 overflow-y-auto pr-0.5 sm:w-56 sm:gap-1.5 lg:w-60">
+        {/* Left Navigation Stack (8 buttons — auto-compacts to 2-column grid on short landscape screens so GARAGE is always visible) */}
+        <nav className="pointer-events-auto track-scroll flex max-h-full w-48 flex-col gap-1 overflow-y-auto pr-0.5 sm:w-56 sm:gap-1.5 lg:w-60 [@media(max-height:540px)]:grid [@media(max-height:540px)]:w-[21rem] [@media(max-height:540px)]:grid-cols-2 [@media(max-height:540px)]:gap-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
               <button
                 key={item.id}
                 onClick={item.onClick}
-                className={`group flex items-center gap-2.5 rounded-lg border bg-gradient-to-r px-2.5 py-1.5 text-left shadow-lg transition hover:brightness-110 sm:px-3 sm:py-2 ${item.style}`}
+                className={`group flex items-center gap-2 rounded-lg border bg-gradient-to-r px-2.5 py-1.5 text-left shadow-lg transition hover:border-amber-300 sm:gap-2.5 sm:px-3 sm:py-2 [@media(max-height:540px)]:px-2 [@media(max-height:540px)]:py-1.5 ${item.style}`}
               >
                 <Icon
-                  className={`h-4 w-4 shrink-0 sm:h-5 sm:w-5 ${
-                    item.darkText ? 'text-zinc-950' : 'text-white'
+                  className={`h-4 w-4 shrink-0 sm:h-5 sm:w-5 [@media(max-height:540px)]:h-4 [@media(max-height:540px)]:w-4 ${
+                    item.darkText ? 'text-zinc-950' : item.id === 'garage' ? 'text-amber-300' : 'text-white'
                   }`}
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate font-display text-[11px] font-black italic tracking-wider sm:text-xs">
+                  <div className="truncate font-display text-[11px] font-black italic tracking-wider sm:text-xs [@media(max-height:540px)]:text-[10.5px]">
                     {item.title}
                   </div>
                   <div
-                    className={`hidden truncate text-[9px] sm:block ${
+                    className={`hidden truncate text-[9px] sm:block [@media(max-height:540px)]:hidden ${
                       item.darkText ? 'text-zinc-900/80 font-medium' : 'text-zinc-200/75'
                     }`}
                   >
@@ -341,7 +349,7 @@ export function MainMenu({
                   CHAMPIONSHIP
                 </div>
               </div>
-              <Trophy className="h-11 w-11 shrink-0 text-amber-400 drop-shadow-[0_0_16px_rgba(250,204,21,0.45)]" />
+              <Trophy className="h-11 w-11 shrink-0 text-amber-400" />
             </div>
             <div className="mt-2.5 flex items-center gap-2">
               <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800">
@@ -413,7 +421,7 @@ export function MainMenu({
 
         <button
           onClick={onPlayNow}
-          className="pointer-events-auto flex shrink-0 items-center gap-1.5 rounded-xl border-2 border-yellow-200 bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 px-5 py-2.5 font-display text-sm font-black italic tracking-wider text-zinc-950 shadow-[0_0_28px_rgba(250,204,21,0.5)] hover:brightness-110 active:scale-95 sm:px-9 sm:py-3.5 sm:text-xl"
+          className="pointer-events-auto flex shrink-0 items-center gap-1.5 rounded-xl border-2 border-yellow-200 bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 px-5 py-2.5 font-display text-sm font-black italic tracking-wider text-zinc-950 shadow-[0_0_28px_rgba(250,204,21,0.5)] hover:border-white active:scale-95 sm:px-9 sm:py-3.5 sm:text-xl"
         >
           PLAY NOW
           <ChevronRight className="h-5 w-5 stroke-[3] sm:h-6 sm:w-6" />

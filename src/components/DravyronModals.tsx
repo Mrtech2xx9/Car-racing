@@ -1,51 +1,62 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   Bell,
   Check,
+  CloudRain,
   Diamond,
   Headphones,
+  Lock,
   Newspaper,
   Play,
+  Star,
   Trophy,
+  Wallet,
   X,
 } from 'lucide-react';
+import { CAREER_WORLDS, getCareerBaseCoins } from '../game/careerData';
+import { ACHIEVEMENTS_CATALOG } from '../game/economy';
 import { PlayerProfile } from '../game/playerProfile';
 import { CAREER_CHAMPIONSHIP_100 } from '../game/tracks';
-import { CareerEvent } from '../game/types';
+import {
+  CarModelSpec,
+  CareerEvent,
+  CareerLevelOverride,
+  MultiplayerLeaderboardEntry,
+  NewsItem,
+  SupportTicket,
+} from '../game/types';
 import { InfoModalKind } from './MainMenu';
+import { formatRaceTime } from './RacingHud';
 
 interface DravyronModalsProps {
   modal: InfoModalKind;
   profile: PlayerProfile;
+  allCars?: CarModelSpec[];
+  newsItems?: NewsItem[];
+  careerOverrides?: Record<string, CareerLevelOverride>;
   onClose: () => void;
   onLaunchCareerEvent: (ev: CareerEvent) => void;
+  onClaimAchievement?: (id: string, coins: number, diamonds: number) => void;
   onClaimDaily: () => void;
   onMarkNotificationsRead: () => void;
 }
 
-const ACHIEVEMENTS = [
-  { id: 'first-race', title: 'Green Light', desc: 'Complete your first race', check: (p: PlayerProfile) => p.totalRaces >= 1, reward: '1,000 Coins' },
-  { id: 'first-win', title: 'Checkered Glory', desc: 'Win your first race', check: (p: PlayerProfile) => p.wins >= 1, reward: '2,500 Coins' },
-  { id: 'collector-3', title: 'Showroom Curator', desc: 'Own 3 or more vehicles', check: (p: PlayerProfile) => p.ownedCarIds.length >= 3, reward: '5,000 Coins' },
-  { id: 'career-10', title: 'Rookie Champion', desc: 'Clear 10 Championship Levels', check: (p: PlayerProfile) => p.completedCareerIds.length >= 10, reward: '25 Diamonds' },
-  { id: 'career-50', title: 'Master Driver', desc: 'Clear 50 Championship Levels', check: (p: PlayerProfile) => p.completedCareerIds.length >= 50, reward: '75 Diamonds' },
-  { id: 'drift-king', title: 'Sideways Legend', desc: 'Score 3,000+ drift points', check: (p: PlayerProfile) => p.bestDriftScore >= 3000, reward: '3,000 Coins' },
-  { id: 'distance-25', title: 'Road Warrior', desc: 'Drive 25 km total distance', check: (p: PlayerProfile) => p.distanceDrivenKm >= 25, reward: '4,000 Coins' },
-  { id: 'upgrade-pro', title: 'Garage Tuner', desc: 'Purchase any vehicle upgrade', check: (p: PlayerProfile) => p.purchaseHistory.some((h) => h.kind === 'upgrade' || h.kind === 'package'), reward: '1,500 Coins' },
-];
-
 export const NOTIFICATIONS_LIST = [
-  { id: 'n-launch', title: 'Welcome to DRAVYRON RACING', body: 'Part 1 is live with 18 real GLB cars, 100 Championship levels, and upgraded wheel & steering physics.' },
-  { id: 'n-starter', title: 'Free Starter Car Claimed', body: 'Your Apex Hatch RS is ready in the Luxury Garage. Win races to unlock Hypercars and Legendary machines.' },
-  { id: 'n-championship', title: '100-Level Championship Open', body: 'Face from 3 rivals in Rookie Division up to 12 competitive AI racers in the World Final.' },
+  { id: 'n-part2', title: 'Part 2 Live — 100 Unique Career Levels', body: 'All 10 Worlds (Levels 1–100) feature unique procedural road layouts, assigned weather/time profiles, special challenges every 5 levels, and World Championships every 10 levels.' },
+  { id: 'n-ow', title: 'Open World & Discovery Rewards', body: 'Explore the connected Open World city, bridges, tunnel, village, and airfield. Discover hidden landmarks for one-time coin bonuses.' },
+  { id: 'n-mp', title: 'Online Multiplayer & IST Daily Rewards', body: 'Race up to 8 real players in 8 modes with private rooms, ping indicator, server-validated rewards, and daily IST login rewards.' },
 ];
 
 export function DravyronModals({
   modal,
   profile,
+  allCars = [],
+  newsItems = [],
+  careerOverrides = {},
   onClose,
   onLaunchCareerEvent,
+  onClaimAchievement,
   onClaimDaily,
   onMarkNotificationsRead,
 }: DravyronModalsProps) {
@@ -53,25 +64,62 @@ export function DravyronModals({
     const done = profile.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length;
     return Math.min(9, Math.floor(done / 10));
   });
+  const [serverBoard, setServerBoard] = useState<MultiplayerLeaderboardEntry[]>([]);
+  const [loadingBoard, setLoadingBoard] = useState(false);
+  const [supportSubject, setSupportSubject] = useState('');
+  const [supportCategory, setSupportCategory] = useState<SupportTicket['category']>('bug');
+  const [supportMessage, setSupportMessage] = useState('');
+  const [supportStatus, setSupportStatus] = useState<string | null>(null);
+  const [supportBusy, setSupportBusy] = useState(false);
+
+  useEffect(() => {
+    if (modal !== 'leaderboard') return;
+    let active = true;
+    setLoadingBoard(true);
+    fetch('/api/leaderboard')
+      .then((r) => (r.ok ? r.json() : { entries: [] }))
+      .then((data) => {
+        if (active && Array.isArray(data?.entries)) {
+          setServerBoard(data.entries as MultiplayerLeaderboardEntry[]);
+        }
+      })
+      .catch(() => {
+        if (active) setServerBoard([]);
+      })
+      .finally(() => {
+        if (active) setLoadingBoard(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [modal]);
 
   const tierEvents = useMemo(() => {
     return CAREER_CHAMPIONSHIP_100.slice(tierIdx * 10, tierIdx * 10 + 10);
   }, [tierIdx]);
 
+  const activeWorld = CAREER_WORLDS[tierIdx] ?? CAREER_WORLDS[0];
+
   if (!modal) return null;
 
+  const totalCareerDone = profile.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length;
+  const totalStars = Object.values(profile.careerRecords ?? {}).reduce(
+    (sum, rec) => sum + (rec.stars || 0),
+    0
+  );
+
   return (
-    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-3 sm:p-5">
+    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/78 p-3 sm:p-5">
       <div className="relative flex max-h-[calc(100dvh-2.5rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-400/35 bg-zinc-950/96 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
           <div className="flex items-center gap-2 font-display text-base font-black italic tracking-wider text-amber-300 sm:text-lg">
-            {modal === 'career100' && <><Trophy className="h-5 w-5" /> 100 LEVELS CHAMPIONSHIP</>}
-            {modal === 'achievements' && <><Award className="h-5 w-5" /> ACHIEVEMENTS</>}
+            {modal === 'career100' && <><Trophy className="h-5 w-5" /> CAREER MODE — 100 LEVELS</>}
+            {modal === 'achievements' && <><Award className="h-5 w-5" /> ACHIEVEMENTS ({ACHIEVEMENTS_CATALOG.length})</>}
             {modal === 'leaderboard' && <><Trophy className="h-5 w-5" /> LEADERBOARD & RECORDS</>}
             {modal === 'news' && <><Newspaper className="h-5 w-5" /> NEWS & UPDATES</>}
             {modal === 'support' && <><Headphones className="h-5 w-5" /> SUPPORT & CONTROLS</>}
             {modal === 'notifications' && <><Bell className="h-5 w-5" /> NOTIFICATIONS</>}
-            {modal === 'currency' && <><Diamond className="h-5 w-5 text-sky-400" /> EARN COINS & DIAMONDS</>}
+            {modal === 'currency' && <><Wallet className="h-5 w-5 text-sky-400" /> SHARED WALLET & ECONOMY</>}
           </div>
           <button
             onClick={onClose}
@@ -84,22 +132,45 @@ export function DravyronModals({
         <div className="track-scroll flex-1 overflow-y-auto p-4 sm:p-5">
           {modal === 'career100' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap gap-1.5">
-                {Array.from({ length: 10 }, (_, i) => {
-                  const startLv = i * 10 + 1;
-                  const endLv = i * 10 + 10;
-                  const aiCount = 3 + i;
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-900/70 px-4 py-2.5 text-xs">
+                <div>
+                  <span className="font-display font-bold text-white">{activeWorld.name}</span>
+                  <span className="ml-2 text-zinc-400">{activeWorld.rangeLabel}</span>
+                  <div className="mt-0.5 text-[11px] text-zinc-400">{activeWorld.description}</div>
+                </div>
+                <div className="flex items-center gap-3 font-mono-tech text-[11px]">
+                  <span className="text-emerald-300">{totalCareerDone}/100 Done</span>
+                  <span className="flex items-center gap-1 text-amber-300">
+                    <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                    {totalStars}/300
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+                {CAREER_WORLDS.map((world) => {
+                  const active = tierIdx === world.index;
+                  const unlockedFirst =
+                    world.index === 0 ||
+                    profile.completedCareerIds.includes(`career-lv-${world.index * 10}`);
                   return (
                     <button
-                      key={i}
-                      onClick={() => setTierIdx(i)}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-display font-bold transition ${
-                        tierIdx === i
+                      key={world.index}
+                      onClick={() => setTierIdx(world.index)}
+                      className={`rounded-lg border px-2 py-1.5 text-left transition ${
+                        active
                           ? 'border-amber-300 bg-amber-500 text-zinc-950'
-                          : 'border-white/10 bg-zinc-900 text-zinc-300 hover:border-amber-400/50'
+                          : unlockedFirst
+                            ? 'border-white/10 bg-zinc-900 text-zinc-200 hover:border-amber-400/50'
+                            : 'border-white/5 bg-zinc-900/40 text-zinc-500'
                       }`}
                     >
-                      LV {startLv}-{endLv} · {aiCount} AI
+                      <div className="truncate font-display text-[10px] font-bold">
+                        W{world.index + 1}: {world.name.replace(' Racing', '').replace(' Challenge', '')}
+                      </div>
+                      <div className={`font-mono-tech text-[9px] ${active ? 'text-zinc-900' : 'text-zinc-400'}`}>
+                        {world.rangeLabel}
+                      </div>
                     </button>
                   );
                 })}
@@ -107,40 +178,90 @@ export function DravyronModals({
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {tierEvents.map((ev) => {
+                  const lv = ev.level ?? 1;
                   const completed = profile.completedCareerIds.includes(ev.id);
+                  const unlocked =
+                    lv === 1 || profile.completedCareerIds.includes(`career-lv-${lv - 1}`);
+                  const rec = profile.careerRecords?.[ev.id];
+                  const baseCoins = getCareerBaseCoins(lv);
                   return (
                     <div
                       key={ev.id}
                       className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${
                         completed
                           ? 'border-emerald-500/40 bg-emerald-950/20'
-                          : 'border-white/10 bg-zinc-900/70'
+                          : unlocked
+                            ? 'border-white/10 bg-zinc-900/70'
+                            : 'border-white/5 bg-zinc-950/70 opacity-65'
                       }`}
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
+                          <span className="font-mono-tech text-[10px] text-amber-300">
+                            LV {lv}
+                          </span>
                           <span className="truncate font-display text-xs font-bold text-white">
-                            {ev.title}
+                            {careerOverrides[String(lv)]?.title || ev.trackName || ev.title}
                           </span>
                           {completed && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
                         </div>
-                        <div className="mt-0.5 text-[10px] text-zinc-400">{ev.targetText}</div>
-                        <div className="mt-1 flex items-center gap-2 font-mono-tech text-[10px]">
-                          <span className="text-amber-300">{ev.rewardCredits.toLocaleString()} Coins</span>
-                          {ev.rewardDiamonds > 0 && (
-                            <span className="text-sky-300">+{ev.rewardDiamonds} Diamonds</span>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
+                          <span className="flex items-center gap-1">
+                            <CloudRain className="h-3 w-3 text-sky-400" />
+                            {ev.weatherLabel || 'Dynamic'}
+                          </span>
+                          {ev.isChampionship && (
+                            <span className="font-bold text-amber-300">CHAMPIONSHIP</span>
+                          )}
+                          {ev.isSpecial && !ev.isChampionship && (
+                            <span className="font-bold text-sky-300">SPECIAL</span>
                           )}
                         </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 font-mono-tech text-[10px]">
+                          <span className="text-amber-300">Base {baseCoins.toLocaleString()} Coins</span>
+                          {(ev.rewardDiamonds ?? 0) > 0 && (
+                            <span className="text-sky-300">+{ev.rewardDiamonds} Diamonds</span>
+                          )}
+                          {rec?.bestTimeMs && (
+                            <span className="text-zinc-400">Best {formatRaceTime(rec.bestTimeMs)}</span>
+                          )}
+                        </div>
+                        {rec && rec.stars > 0 && (
+                          <div className="mt-1 flex items-center gap-0.5">
+                            {[1, 2, 3].map((s) => (
+                              <Star
+                                key={s}
+                                className={`h-3 w-3 ${
+                                  s <= rec.stars ? 'fill-amber-400 text-amber-400' : 'text-zinc-700'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <button
+                        disabled={!unlocked}
                         onClick={() => {
                           onClose();
                           onLaunchCareerEvent(ev);
                         }}
-                        className="flex shrink-0 items-center gap-1 rounded-lg bg-gradient-to-r from-red-600 to-amber-500 px-3 py-1.5 font-display text-[11px] font-bold text-white hover:brightness-110"
+                        className={`flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-display text-[11px] font-bold transition ${
+                          unlocked
+                            ? 'bg-gradient-to-r from-red-600 to-amber-500 text-white hover:brightness-110'
+                            : 'cursor-not-allowed border border-white/10 bg-zinc-900 text-zinc-500'
+                        }`}
                       >
-                        <Play className="h-3 w-3 fill-current" />
-                        RACE
+                        {unlocked ? (
+                          <>
+                            <Play className="h-3 w-3 fill-current" />
+                            {completed ? 'REPLAY' : 'RACE'}
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="h-3 w-3" />
+                            LOCKED
+                          </>
+                        )}
                       </button>
                     </div>
                   );
@@ -151,29 +272,43 @@ export function DravyronModals({
 
           {modal === 'achievements' && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {ACHIEVEMENTS.map((a) => {
-                const done = a.check(profile);
+              {ACHIEVEMENTS_CATALOG.map((a) => {
+                const eligible = a.check(profile, allCars);
+                const claimed = profile.achievementsUnlocked.includes(a.id);
                 return (
                   <div
                     key={a.id}
                     className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 ${
-                      done ? 'border-amber-400/50 bg-amber-500/10' : 'border-white/10 bg-zinc-900/65'
+                      claimed
+                        ? 'border-emerald-500/40 bg-emerald-950/20'
+                        : eligible
+                          ? 'border-amber-400/60 bg-amber-500/12'
+                          : 'border-white/10 bg-zinc-900/65'
                     }`}
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div className="font-display text-xs font-bold text-white">{a.title}</div>
                       <div className="mt-0.5 text-[11px] text-zinc-400">{a.desc}</div>
                       <div className="mt-1 font-mono-tech text-[10px] text-amber-300">
-                        Milestone: {a.reward}
+                        +{a.rewardCoins.toLocaleString()} Coins · +{a.rewardDiamonds} Diamonds
                       </div>
                     </div>
-                    <span
-                      className={`shrink-0 rounded-md px-2 py-1 font-display text-[10px] font-bold ${
-                        done ? 'bg-emerald-500/20 text-emerald-300' : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {done ? 'UNLOCKED' : 'LOCKED'}
-                    </span>
+                    {claimed ? (
+                      <span className="shrink-0 rounded-md bg-emerald-500/20 px-2.5 py-1 font-display text-[10px] font-bold text-emerald-300">
+                        CLAIMED
+                      </span>
+                    ) : eligible && onClaimAchievement ? (
+                      <button
+                        onClick={() => onClaimAchievement(a.id, a.rewardCoins, a.rewardDiamonds)}
+                        className="shrink-0 rounded-md bg-amber-500 px-2.5 py-1.5 font-display text-[10px] font-bold text-zinc-950 hover:bg-amber-400"
+                      >
+                        CLAIM
+                      </button>
+                    ) : (
+                      <span className="shrink-0 rounded-md bg-zinc-800 px-2.5 py-1 font-display text-[10px] font-bold text-zinc-400">
+                        LOCKED
+                      </span>
+                    )}
                   </div>
                 );
               })}
@@ -184,7 +319,7 @@ export function DravyronModals({
             <div className="space-y-4">
               <div className="rounded-xl border border-amber-400/35 bg-zinc-900/80 p-4">
                 <div className="font-display text-xs font-bold tracking-wider text-amber-300">
-                  YOUR CAREER RECORD (LOCAL PROFILE)
+                  YOUR CAREER RECORD
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
@@ -202,27 +337,69 @@ export function DravyronModals({
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-zinc-400">Championship</div>
+                    <div className="text-[10px] text-zinc-400">Career</div>
                     <div className="font-mono-tech text-lg font-bold text-sky-300">
-                      {profile.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length}/100
+                      {totalCareerDone}/100
                     </div>
                   </div>
                 </div>
               </div>
-              <p className="text-xs text-zinc-400">
-                Global cloud leaderboard rankings are not faked — real player multiplayer results are recorded directly inside live WebSocket race rooms.
-              </p>
+
+              <div className="rounded-xl border border-white/10 bg-zinc-900/70 p-4">
+                <div className="mb-2 font-display text-xs font-bold tracking-wider text-sky-300">
+                  LIVE ONLINE MULTIPLAYER LEADERBOARD
+                </div>
+                {loadingBoard ? (
+                  <p className="text-xs text-zinc-400">Loading real player results...</p>
+                ) : serverBoard.length === 0 ? (
+                  <p className="text-xs text-zinc-400">
+                    No completed online multiplayer races recorded yet. Finish a live multiplayer race to appear here.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 font-mono-tech text-xs">
+                    {serverBoard.map((entry, idx) => (
+                      <div
+                        key={entry.playerKey}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-white/8 bg-zinc-950/70 px-3 py-2"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="w-5 text-amber-300">#{idx + 1}</span>
+                          <span className="truncate font-semibold text-white">{entry.name}</span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-3 text-[11px]">
+                          <span className="text-emerald-300">{entry.wins}W / {entry.races}R</span>
+                          <span className="text-zinc-400">{formatRaceTime(entry.bestTimeMs)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
           {modal === 'news' && (
             <div className="space-y-3">
-              {NOTIFICATIONS_LIST.map((item) => (
-                <div key={item.id} className="rounded-xl border border-white/10 bg-zinc-900/75 p-4">
-                  <div className="font-display text-sm font-bold text-amber-300">{item.title}</div>
-                  <p className="mt-1 text-xs leading-relaxed text-zinc-300">{item.body}</p>
-                </div>
-              ))}
+              {newsItems.length === 0 ? (
+                NOTIFICATIONS_LIST.map((item) => (
+                  <div key={item.id} className="rounded-xl border border-white/10 bg-zinc-900/75 p-4">
+                    <div className="font-display text-sm font-bold text-amber-300">{item.title}</div>
+                    <p className="mt-1 text-xs leading-relaxed text-zinc-300">{item.body}</p>
+                  </div>
+                ))
+              ) : (
+                newsItems.map((item) => (
+                  <div key={item.id} className="rounded-xl border border-white/10 bg-zinc-900/75 p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-display text-sm font-bold text-amber-300">{item.title}</div>
+                      <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono-tech text-[9px] uppercase text-zinc-300">
+                        {item.category}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-zinc-300">{item.body}</p>
+                  </div>
+                ))
+              )}
             </div>
           )}
 
@@ -231,15 +408,92 @@ export function DravyronModals({
               <div className="rounded-xl border border-white/10 bg-zinc-900/75 p-4">
                 <div className="font-display text-sm font-bold text-white">Desktop Controls</div>
                 <p className="mt-1 text-zinc-400">
-                  W / Up: Accelerate · S / Down: Brake/Reverse · A/D or Left/Right: Smooth Steering · Space: Handbrake · Shift / N: Nitro · C: Switch Camera · P / Esc: Pause.
+                  W / Up: Accelerate · S / Down: Brake/Reverse · A/D or Left/Right: Smooth Steering · Space: Handbrake · Shift / N: Nitro · H: Horn · Q/E: Gear · C: Switch Camera · Esc: Pause.
                 </p>
               </div>
               <div className="rounded-xl border border-white/10 bg-zinc-900/75 p-4">
-                <div className="font-display text-sm font-bold text-white">Mobile Landscape Controls</div>
+                <div className="font-display text-sm font-bold text-white">Mobile Controls</div>
                 <p className="mt-1 text-zinc-400">
-                  Full multi-touch pointer events allow holding Accelerate + Steering + Nitro simultaneously with zero stuck buttons and smooth speed-sensitive turning.
+                  Choose between Left/Right Buttons, Steering Wheel, or Tilt Steering in Settings. Customize button size, layout, and opacity.
                 </p>
               </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!supportSubject.trim() || !supportMessage.trim()) {
+                    setSupportStatus('Please fill in both subject and message.');
+                    return;
+                  }
+                  setSupportBusy(true);
+                  setSupportStatus(null);
+                  try {
+                    const resp = await fetch('/api/support/ticket', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        playerKey: profile.playerKey,
+                        playerName: profile.playerName,
+                        subject: supportSubject.trim(),
+                        category: supportCategory,
+                        message: supportMessage.trim(),
+                      }),
+                    });
+                    if (!resp.ok) {
+                      const err = await resp.json().catch(() => null);
+                      setSupportStatus(err?.error || 'Could not submit request.');
+                    } else {
+                      setSupportSubject('');
+                      setSupportMessage('');
+                      setSupportStatus('Support request sent to the admin team.');
+                    }
+                  } catch {
+                    setSupportStatus('Network error. Please try again.');
+                  } finally {
+                    setSupportBusy(false);
+                  }
+                }}
+                className="space-y-2.5 rounded-xl border border-amber-400/25 bg-zinc-900/80 p-4"
+              >
+                <div className="font-display text-sm font-bold text-amber-300">Send Support Request</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    value={supportSubject}
+                    onChange={(e) => setSupportSubject(e.target.value)}
+                    placeholder="Issue summary"
+                    maxLength={120}
+                    className="rounded-lg border border-white/12 bg-zinc-950 px-3 py-2 text-xs text-white sm:col-span-2"
+                  />
+                  <select
+                    value={supportCategory}
+                    onChange={(e) => setSupportCategory(e.target.value as SupportTicket['category'])}
+                    className="rounded-lg border border-white/12 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+                  >
+                    <option value="bug">Bug Report</option>
+                    <option value="account">Account</option>
+                    <option value="economy">Coins / Rewards</option>
+                    <option value="multiplayer">Multiplayer</option>
+                    <option value="suggestion">Suggestion</option>
+                  </select>
+                </div>
+                <textarea
+                  value={supportMessage}
+                  onChange={(e) => setSupportMessage(e.target.value)}
+                  rows={3}
+                  maxLength={1200}
+                  placeholder="Describe the issue..."
+                  className="w-full rounded-lg border border-white/12 bg-zinc-950 px-3 py-2 text-xs text-white"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="submit"
+                    disabled={supportBusy}
+                    className="rounded-lg bg-amber-500 px-4 py-1.5 font-display text-xs font-bold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    {supportBusy ? 'SENDING...' : 'SUBMIT TICKET'}
+                  </button>
+                  {supportStatus && <span className="text-[11px] text-emerald-300">{supportStatus}</span>}
+                </div>
+              </form>
             </div>
           )}
 
@@ -264,15 +518,59 @@ export function DravyronModals({
           )}
 
           {modal === 'currency' && (
-            <div className="space-y-3 text-xs text-zinc-300">
-              <div className="rounded-xl border border-amber-400/35 bg-zinc-900/80 p-4">
-                <div className="font-display text-sm font-bold text-amber-300">How to Earn Coins & Diamonds</div>
-                <ul className="mt-2 space-y-1.5 text-zinc-300">
-                  <li>• Win races & complete any of the 100 Championship Levels (up to 78,500 Coins per boss level).</li>
-                  <li>• Earn bonus Diamonds every 5th Championship level and Boss event (Levels 10, 20, ... 100).</li>
-                  <li>• Claim Daily Rewards for free streak Coins every day.</li>
-                </ul>
+            <div className="space-y-4 text-xs text-zinc-300">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-xl border border-amber-400/35 bg-zinc-900/80 p-3">
+                  <div className="text-[10px] uppercase text-zinc-400">Coins</div>
+                  <div className="mt-1 font-mono-tech text-lg font-bold text-amber-300">
+                    {profile.credits.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-sky-400/35 bg-zinc-900/80 p-3">
+                  <div className="text-[10px] uppercase text-zinc-400">Diamonds</div>
+                  <div className="mt-1 flex items-center gap-1 font-mono-tech text-lg font-bold text-sky-300">
+                    <Diamond className="h-4 w-4" />
+                    {profile.diamonds.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-zinc-900/80 p-3">
+                  <div className="text-[10px] uppercase text-zinc-400">Total Earned</div>
+                  <div className="mt-1 font-mono-tech text-lg font-bold text-emerald-300">
+                    {(profile.totalCoinsEarned ?? 0).toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-zinc-900/80 p-3">
+                  <div className="text-[10px] uppercase text-zinc-400">Total Spent</div>
+                  <div className="mt-1 font-mono-tech text-lg font-bold text-red-300">
+                    {(profile.totalCoinsSpent ?? 0).toLocaleString()}
+                  </div>
+                </div>
               </div>
+
+              <div className="rounded-xl border border-white/10 bg-zinc-900/70 p-4">
+                <div className="mb-2 font-display text-xs font-bold uppercase tracking-wider text-amber-300">
+                  Recent Wallet Transactions
+                </div>
+                {(!profile.walletTransactions || profile.walletTransactions.length === 0) ? (
+                  <p className="text-zinc-500">No transactions yet. Complete races or claim Daily Rewards to populate your ledger.</p>
+                ) : (
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto font-mono-tech text-[11px]">
+                    {profile.walletTransactions.slice(0, 20).map((tx) => (
+                      <div key={tx.id} className="flex items-center justify-between border-b border-white/5 pb-1 last:border-0">
+                        <div className="min-w-0">
+                          <span className="text-zinc-200">{tx.label}</span>
+                          <span className="ml-2 text-[10px] uppercase text-zinc-500">{tx.source}</span>
+                        </div>
+                        <span className={tx.amount >= 0 ? 'text-emerald-300' : 'text-red-300'}>
+                          {tx.amount >= 0 ? '+' : ''}
+                          {tx.amount.toLocaleString()} {tx.currency === 'diamonds' ? 'D' : 'C'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <button
                 onClick={() => {
                   onClose();
@@ -280,7 +578,7 @@ export function DravyronModals({
                 }}
                 className="w-full rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-500 to-yellow-400 py-2.5 font-display text-xs font-black tracking-wider text-zinc-950"
               >
-                OPEN DAILY REWARDS
+                OPEN DAILY REWARDS (IST)
               </button>
             </div>
           )}

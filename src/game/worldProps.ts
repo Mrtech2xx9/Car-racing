@@ -13,14 +13,37 @@ export interface PropAnchor {
   scaleMul: number;
 }
 
-export type PropAnchorMap = Record<EnvPropKind, PropAnchor[]>;
+export type PropAnchorMap = {
+  tree: PropAnchor[];
+  house: PropAnchor[];
+  shop: PropAnchor[];
+  banner: PropAnchor[];
+};
 
 const TARGET_SIZE_BY_KIND: Record<EnvPropKind, { height?: number; width?: number }> = {
   tree: { height: 9.0 },
   house: { height: 7.5 },
   shop: { height: 6.5 },
   banner: { width: 5.5 },
+  nature: { height: 3.5 },
+  environment: { height: 6.0 },
+  building: { height: 14.0 },
+  bridge: { width: 16.0 },
+  tunnel: { width: 14.0 },
+  mountain: { height: 22.0 },
+  rock: { height: 3.0 },
+  streetlight: { height: 7.0 },
+  barrier: { width: 4.5 },
+  sign: { height: 3.5 },
+  spectator: { width: 10.0 },
 };
+
+function anchorBucketForKind(kind: EnvPropKind): 'tree' | 'house' | 'shop' | 'banner' {
+  if (kind === 'tree' || kind === 'nature' || kind === 'rock') return 'tree';
+  if (kind === 'house' || kind === 'building' || kind === 'mountain') return 'house';
+  if (kind === 'shop' || kind === 'environment' || kind === 'bridge' || kind === 'tunnel' || kind === 'spectator') return 'shop';
+  return 'banner';
+}
 
 interface ExtractedSubMesh {
   geometry: THREE.BufferGeometry;
@@ -183,8 +206,8 @@ export async function buildWorldPropsGroup(
     return { group, dispose };
   }
 
-  const kinds: EnvPropKind[] = ['tree', 'house', 'shop', 'banner'];
-  const byKind: Record<EnvPropKind, Array<{ item: ServerPropItem; template: PropTemplateEntry }>> = {
+  const kinds: Array<'tree' | 'house' | 'shop' | 'banner'> = ['tree', 'house', 'shop', 'banner'];
+  const byKind: Record<'tree' | 'house' | 'shop' | 'banner', Array<{ item: ServerPropItem; template: PropTemplateEntry }>> = {
     tree: [],
     house: [],
     shop: [],
@@ -195,7 +218,7 @@ export async function buildWorldPropsGroup(
     published.map(async (item) => {
       try {
         const template = await loadPropTemplate(item);
-        byKind[item.kind].push({ item, template });
+        byKind[anchorBucketForKind(item.kind)].push({ item, template });
       } catch {
         // Ignore broken individual model uploads so remaining world props still render
       }
@@ -224,7 +247,7 @@ export async function buildWorldPropsGroup(
 
   for (const kind of kinds) {
     const entries = byKind[kind];
-    const slots = anchors[kind];
+    const slots = anchors[kind] ?? [];
     if (!entries.length || !slots.length) continue;
 
     for (let i = 0; i < slots.length; i++) {

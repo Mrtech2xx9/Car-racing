@@ -7,6 +7,61 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
+import JSZip from 'jszip';
+import {
+  ALL_ADMIN_ROLES,
+  AdminAccountRecord,
+  AdminRole,
+  AdminSessionInfo,
+  BACKUPS_DIR,
+  BackupRecord,
+  PlayerDirectoryEntry,
+  ROLE_PERMISSIONS,
+  SupportTicket,
+  UPLOADS_BANNERS_DIR,
+  UPLOADS_SHOP_DIR,
+  appendAuditLog,
+  appendZipImport,
+  computeDirSizeBytes,
+  ensurePart3Dirs,
+  getRequestAdmin,
+  guessImageMime,
+  hashPasswordScrypt as adminHashPassword,
+  inspectZipBuffer,
+  isZipPathSafe,
+  readAdminAccounts,
+  readAuditLogs,
+  readBackupIndex,
+  readPlayers,
+  readSupportTickets,
+  readZipImports,
+  resolveConfinedBackupFile,
+  resolveConfinedImageFile,
+  roleHasPermission,
+  setRequestAdmin,
+  toPublicAdminAccount,
+  validateImageMagic,
+  validateModelMagic,
+  writeAdminAccounts,
+  writeBackupIndex,
+  writePlayers,
+  writeSupportTickets,
+} from './serverAdmin.js';
+import {
+  CarUpgradeConfig,
+  DEFAULT_UPGRADE_POLICY,
+  UPGRADE_PART_KEYS,
+  UpgradePartKey,
+  UpgradeProgressionPolicy,
+  buildDefaultCarUpgradeConfig,
+  computeDefaultMaxSpeedAfterUpgradesKmh,
+  computeExpectedUpgradeGain,
+  computeMaxUpgradeLevelForPosition,
+  computeUpgradeStepCost,
+  resolveCarMaxLevel,
+  sanitizeUpgradePolicy,
+} from './src/game/upgradeProgression.js';
+import { computeOrganizedGlbCarPrice } from './src/game/bulkProgression.js';
 
 interface WeatherSettings {
   preset: string;
@@ -20,22 +75,60 @@ interface WeatherSettings {
   cloudCover: number;
 }
 
+type MultiplayerMode =
+  | 'quick_race'
+  | 'ranked_race'
+  | 'private_room'
+  | 'friends'
+  | 'circuit'
+  | 'sprint'
+  | 'time_trial'
+  | 'championship';
+
+const ALLOWED_MP_MODES = new Set<MultiplayerMode>([
+  'quick_race',
+  'ranked_race',
+  'private_room',
+  'friends',
+  'circuit',
+  'sprint',
+  'time_trial',
+  'championship',
+]);
+
+const DAILY_REWARDS_7DAY = [1000, 1500, 2000, 2500, 3500, 4500, 7500] as const;
+const MP_POSITION_REWARDS: Record<number, number> = {
+  1: 6000,
+  2: 4500,
+  3: 3500,
+  4: 2500,
+  5: 1500,
+  6: 1500,
+  7: 1500,
+  8: 1500,
+};
+
 interface Member {
   id: string;
+  playerKey: string;
   name: string;
   color: string;
   isHost: boolean;
   ready: boolean;
   finished: boolean;
   finishTimeMs: number | null;
+  cleanRace: boolean;
   lap: number;
   progress: number;
+  rewardIssued: boolean;
   ws: WebSocket;
 }
 
 interface Room {
   roomId: string;
   roomName: string;
+  mode: MultiplayerMode;
+  isPrivate: boolean;
   hostId: string;
   trackId: string;
   trackName: string;
@@ -134,6 +227,8 @@ function serializeRoom(room: Room) {
   return {
     roomId: room.roomId,
     roomName: room.roomName,
+    mode: room.mode,
+    isPrivate: room.isPrivate,
     hostId: room.hostId,
     trackId: room.trackId,
     trackName: room.trackName,
@@ -160,11 +255,14 @@ function serializeRoom(room: Room) {
 function serializePublicRooms() {
   const maxPlayers = Math.max(2, Math.min(8, readCatalog().settings.maxPlayersPerRoom || 8));
   return Array.from(rooms.values())
+    .filter((r) => !r.isPrivate)
     .map((r) => {
       const host = r.members.get(r.hostId);
       return {
         roomId: r.roomId,
         roomName: r.roomName,
+        mode: r.mode,
+        isPrivate: r.isPrivate,
         hostName: host?.name || 'Host',
         trackId: r.trackId,
         trackName: r.trackName,
@@ -266,6 +364,7 @@ function sanitizeCustomTrack(input: unknown): Record<string, unknown> | null {
 }
 
 type ModelFormat = 'glb' | 'gltf' | 'obj' | 'stl';
+type CarOwnershipMode = 'free' | 'purchasable' | 'restricted';
 
 interface StoredCarCatalogItem {
   id: string;
@@ -280,9 +379,30 @@ interface StoredCarCatalogItem {
   topSpeed: number; // 1..10
   acceleration: number; // 1..10
   handling: number; // 1..10
+  braking?: number; // 1..10
+  powerHp?: number;
+  torqueNm?: number;
+  tireGrip?: number; // 1..10
+  suspension?: number; // 1..10
+  gearbox?: number; // 1..10
+  baseTopSpeedKmh?: number;
+  performanceRating?: number;
+  vehicleNumber?: number;
+  weightKg?: number;
+  engineSpec?: string;
+  price?: number;
+  previousPrice?: number;
+  priceUpdatedAt?: number;
+  rarity?: string;
+  stars?: number;
+  ownershipMode?: CarOwnershipMode;
+  isStarter?: boolean;
+  fileHash?: string;
+  manualOverride?: boolean;
   published: boolean;
   sourceLabel: string;
   createdAt: number;
+  upgradeConfig?: CarUpgradeConfig;
 }
 
 interface StoredMapCatalogItem {
@@ -313,21 +433,155 @@ interface GameSettings {
   allowCarCustomization: boolean;
   maxPlayersPerRoom: number;
   announcement: string;
+  gameVersion?: string;
+  maintenanceMode?: boolean;
+  maintenanceMessage?: string;
+  featuredCarId?: string;
+  defaultStarterCarId?: string;
+  defaultNewPlayerCoins?: number;
+  garageEnvironment?: string;
+  logoUrl?: string;
+  menuBackgroundUrl?: string;
+  introEnabled?: boolean;
+  notificationsEnabled?: boolean;
+  defaultGraphicsQuality?: 'low' | 'medium' | 'high' | 'ultra';
+  mobileControlsEnabled?: boolean;
+  defaultSteeringMode?: 'buttons' | 'wheel' | 'tilt';
+  defaultMasterVolume?: number;
+  treeDensity?: number;
 }
 
-type EnvPropKind = 'tree' | 'house' | 'shop' | 'banner';
+type EnvPropKind =
+  | 'tree'
+  | 'house'
+  | 'shop'
+  | 'banner'
+  | 'nature'
+  | 'environment'
+  | 'building'
+  | 'bridge'
+  | 'tunnel'
+  | 'mountain'
+  | 'rock'
+  | 'streetlight'
+  | 'barrier'
+  | 'sign'
+  | 'spectator';
 
 interface StoredPropCatalogItem {
   id: string;
   kind: EnvPropKind;
+  subCategory?: string;
   name: string;
   format: ModelFormat;
   fileName: string;
   fileSize: number;
   scale: number;
   yawOffsetDeg: number;
+  collision?: boolean;
+  lodLevel?: 'auto' | 'low' | 'medium' | 'high';
+  density?: number;
+  assignedBiomes?: string[];
+  assignedCareerLevels?: number[];
   published: boolean;
   sourceLabel: string;
+  createdAt: number;
+}
+
+interface StoredBannerItem {
+  id: string;
+  placement: string;
+  title: string;
+  description: string;
+  imageFileName?: string;
+  imageUrl?: string;
+  startDate?: string;
+  endDate?: string;
+  active: boolean;
+  published: boolean;
+  order: number;
+  createdAt: number;
+}
+
+interface StoredShopItem {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  thumbnailFileName?: string;
+  thumbnailUrl?: string;
+  linkedCarId?: string;
+  coinPrice: number;
+  diamondPrice: number;
+  diamondEnabled: boolean;
+  availability: 'available' | 'limited' | 'sold_out';
+  stock: number | null;
+  startDate?: string;
+  expiryDate?: string;
+  purchaseLimit: number | null;
+  published: boolean;
+  createdAt: number;
+}
+
+interface StoredCareerOverride {
+  level: number;
+  title?: string;
+  trackId?: string;
+  aiCount?: number;
+  difficulty?: 'easy' | 'medium' | 'hard';
+  weatherPreset?: string;
+  timeOfDay?: number;
+  rain?: number;
+  fog?: number;
+  windSpeed?: number;
+  baseCoins?: number;
+  rewardDiamonds?: number;
+  objectiveText?: string;
+  assignedAssets?: string[];
+  disabled?: boolean;
+  published?: boolean;
+}
+
+interface StoredWeatherOverride {
+  dynamicWeatherEnabled: boolean;
+  transitionSpeed: number;
+  rainIntensityScale: number;
+  fogDensityScale: number;
+  windStrengthScale: number;
+  visibilityScale: number;
+  roadGripScale: number;
+  wetEffectsScale: number;
+  lightingIntensityScale: number;
+}
+
+interface StoredEconomyConfig {
+  dailyRewards7Day: number[];
+  mpPositionRewards: Record<number, number>;
+  careerCleanRaceBonus: number;
+  careerAllObjectivesBonus: number;
+  careerFirstCompletionBonus: number;
+  careerChampionshipBonus: number;
+  openWorldDiscoverCoins: number;
+  openWorldLandmarkCoins: number;
+  openWorldDistanceCoins: number;
+  openWorldCleanBonus: number;
+  upgradePrices: Record<string, number>;
+  customizationPrices: Record<string, number>;
+  history: Array<{
+    id: string;
+    timestamp: number;
+    actor: string;
+    summary: string;
+    snapshot: Omit<StoredEconomyConfig, 'history'>;
+  }>;
+}
+
+interface StoredNewsItem {
+  id: string;
+  title: string;
+  body: string;
+  category: 'news' | 'event' | 'update' | 'maintenance';
+  published: boolean;
   createdAt: number;
 }
 
@@ -335,6 +589,13 @@ interface ServerCatalog {
   cars: StoredCarCatalogItem[];
   maps: StoredMapCatalogItem[];
   props: StoredPropCatalogItem[];
+  banners: StoredBannerItem[];
+  shopItems: StoredShopItem[];
+  careerOverrides: Record<string, StoredCareerOverride>;
+  weatherOverrides: StoredWeatherOverride;
+  economyConfig: StoredEconomyConfig;
+  upgradePolicy: UpgradeProgressionPolicy;
+  news: StoredNewsItem[];
   settings: GameSettings;
 }
 
@@ -344,23 +605,207 @@ interface AdminAuthRecord {
   createdAt: number;
 }
 
-interface AdminSession {
-  token: string;
-  createdAt: number;
-  expiresAt: number;
-}
-
 const DATA_ROOT = path.resolve(process.cwd(), 'data');
 const UPLOADS_CARS_DIR = path.resolve(DATA_ROOT, 'uploads', 'cars');
 const UPLOADS_MAPS_DIR = path.resolve(DATA_ROOT, 'uploads', 'maps');
 const UPLOADS_PROPS_DIR = path.resolve(DATA_ROOT, 'uploads', 'props');
 const CATALOG_FILE = path.resolve(DATA_ROOT, 'catalog.json');
 const ADMIN_AUTH_FILE = path.resolve(DATA_ROOT, 'admin.json');
+const ECONOMY_FILE = path.resolve(DATA_ROOT, 'economy.json');
+const LEADERBOARD_FILE = path.resolve(DATA_ROOT, 'leaderboard.json');
 const MAX_UPLOAD_BYTES = 45 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const ALLOWED_BIOMES = new Set(['grandprix', 'alpine', 'coastal', 'desert', 'metro', 'forest']);
 const ALLOWED_FORMATS = new Set<ModelFormat>(['glb', 'gltf', 'obj', 'stl']);
-const ALLOWED_PROP_KINDS = new Set<EnvPropKind>(['tree', 'house', 'shop', 'banner']);
+const ALLOWED_PROP_KINDS = new Set<EnvPropKind>([
+  'tree', 'house', 'shop', 'banner', 'nature', 'environment', 'building',
+  'bridge', 'tunnel', 'mountain', 'rock', 'streetlight', 'barrier', 'sign', 'spectator',
+]);
+const ALLOWED_BANNER_PLACEMENTS = new Set([
+  'main_menu', 'career', 'multiplayer', 'daily_rewards', 'garage',
+  'dealership', 'shop', 'events', 'loading', 'news',
+]);
+const ALLOWED_SHOP_CATEGORIES = new Set([
+  'car', 'glb_vehicle', 'paint', 'decal', 'wheels', 'spoiler', 'body_kit',
+  'neon', 'upgrade', 'vehicle_pack', 'seasonal', 'limited_cosmetic',
+]);
+const ALLOWED_OWNERSHIP_MODES = new Set<CarOwnershipMode>(['free', 'purchasable', 'restricted']);
+const DEFAULT_WEATHER_OVERRIDE: StoredWeatherOverride = {
+  dynamicWeatherEnabled: true,
+  transitionSpeed: 1.0,
+  rainIntensityScale: 1.0,
+  fogDensityScale: 1.0,
+  windStrengthScale: 1.0,
+  visibilityScale: 1.0,
+  roadGripScale: 1.0,
+  wetEffectsScale: 1.0,
+  lightingIntensityScale: 1.0,
+};
+const DEFAULT_ECONOMY_CONFIG: StoredEconomyConfig = {
+  dailyRewards7Day: [1000, 1500, 2000, 2500, 3500, 4500, 7500],
+  mpPositionRewards: { 1: 6000, 2: 4500, 3: 3500, 4: 2500, 5: 1500, 6: 1500, 7: 1500, 8: 1500 },
+  careerCleanRaceBonus: 500,
+  careerAllObjectivesBonus: 1000,
+  careerFirstCompletionBonus: 2000,
+  careerChampionshipBonus: 5000,
+  openWorldDiscoverCoins: 500,
+  openWorldLandmarkCoins: 1000,
+  openWorldDistanceCoins: 2000,
+  openWorldCleanBonus: 1000,
+  upgradePrices: { engine: 2000, turbo: 3000, brakes: 1500, tires: 1000, suspension: 2000, gearbox: 2500, ecu: 3500 },
+  customizationPrices: { paintStandard: 300, paintMetallic: 800, paintPremium: 1500, decal: 1000, wheels: 1500, spoiler: 2000, bodyKit: 4000, neon: 2500, plate: 500 },
+  history: [],
+};
+
+interface DailyClaimHistoryItem {
+  dateKey: string;
+  day: number;
+  coins: number;
+  claimedAt: number;
+}
+
+interface PlayerDailyState {
+  lastClaimDate: string | null;
+  streak: number;
+  history: DailyClaimHistoryItem[];
+}
+
+interface EconomyStore {
+  daily: Record<string, PlayerDailyState>;
+}
+
+interface LeaderboardEntry {
+  playerKey: string;
+  name: string;
+  wins: number;
+  races: number;
+  bestTimeMs: number | null;
+  coinsEarned: number;
+  lastUpdated: number;
+}
+
+interface PendingRewardToken {
+  token: string;
+  playerKey: string;
+  position: number;
+  baseCoins: number;
+  cleanBonus: number;
+  championshipBonus: number;
+  totalCoins: number;
+  finishTimeMs: number;
+  roomId: string;
+  mode: MultiplayerMode;
+  expiresAt: number;
+  consumed: boolean;
+}
+
+const issuedRewardTokens = new Map<string, PendingRewardToken>();
+
+function getIstDateKey(nowMs = Date.now()): string {
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  return new Date(nowMs + istOffsetMs).toISOString().slice(0, 10);
+}
+
+function getPreviousIstDateKey(nowMs = Date.now()): string {
+  return getIstDateKey(nowMs - 24 * 60 * 60 * 1000);
+}
+
+function getMsUntilNextIstReset(nowMs = Date.now()): number {
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  const shifted = nowMs + istOffsetMs;
+  const dayMs = 24 * 60 * 60 * 1000;
+  const nextMidnightShifted = (Math.floor(shifted / dayMs) + 1) * dayMs;
+  return Math.max(0, nextMidnightShifted - shifted);
+}
+
+function sanitizePlayerKey(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return cleaned.length >= 6 ? cleaned : '';
+}
+
+function readEconomy(): EconomyStore {
+  ensureDataDirs();
+  try {
+    if (!fs.existsSync(ECONOMY_FILE)) return { daily: {} };
+    const raw = JSON.parse(fs.readFileSync(ECONOMY_FILE, 'utf8')) as Partial<EconomyStore>;
+    return {
+      daily: raw.daily && typeof raw.daily === 'object' ? raw.daily : {},
+    };
+  } catch {
+    return { daily: {} };
+  }
+}
+
+function writeEconomy(store: EconomyStore): void {
+  ensureDataDirs();
+  const tmpFile = `${ECONOMY_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf8');
+  fs.renameSync(tmpFile, ECONOMY_FILE);
+}
+
+function readLeaderboard(): LeaderboardEntry[] {
+  ensureDataDirs();
+  try {
+    if (!fs.existsSync(LEADERBOARD_FILE)) return [];
+    const raw = JSON.parse(fs.readFileSync(LEADERBOARD_FILE, 'utf8')) as unknown;
+    return Array.isArray(raw) ? (raw as LeaderboardEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLeaderboard(entries: LeaderboardEntry[]): void {
+  ensureDataDirs();
+  const tmpFile = `${LEADERBOARD_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(entries.slice(0, 200), null, 2), 'utf8');
+  fs.renameSync(tmpFile, LEADERBOARD_FILE);
+}
+
+function recordMultiplayerLeaderboard(params: {
+  playerKey: string;
+  name: string;
+  won: boolean;
+  finishTimeMs: number;
+  coinsEarned: number;
+}): void {
+  if (!params.playerKey) return;
+  const list = readLeaderboard();
+  const existing = list.find((e) => e.playerKey === params.playerKey);
+  if (existing) {
+    existing.name = sanitizeString(params.name, existing.name, 24);
+    existing.races += 1;
+    if (params.won) existing.wins += 1;
+    existing.coinsEarned += params.coinsEarned;
+    if (
+      Number.isFinite(params.finishTimeMs) &&
+      params.finishTimeMs > 0 &&
+      (existing.bestTimeMs === null || params.finishTimeMs < existing.bestTimeMs)
+    ) {
+      existing.bestTimeMs = Math.round(params.finishTimeMs);
+    }
+    existing.lastUpdated = Date.now();
+  } else {
+    list.push({
+      playerKey: params.playerKey,
+      name: sanitizeString(params.name, 'Driver', 24),
+      wins: params.won ? 1 : 0,
+      races: 1,
+      bestTimeMs: params.finishTimeMs > 0 ? Math.round(params.finishTimeMs) : null,
+      coinsEarned: params.coinsEarned,
+      lastUpdated: Date.now(),
+    });
+  }
+  list.sort((a, b) => {
+    if (b.wins !== a.wins) return b.wins - a.wins;
+    if ((a.bestTimeMs ?? Infinity) !== (b.bestTimeMs ?? Infinity)) {
+      return (a.bestTimeMs ?? Infinity) - (b.bestTimeMs ?? Infinity);
+    }
+    return b.races - a.races;
+  });
+  writeLeaderboard(list);
+}
 
 const DEFAULT_SETTINGS: GameSettings = {
   title: 'DRAVYRON RACING',
@@ -377,28 +822,93 @@ const DEFAULT_SETTINGS: GameSettings = {
   allowCarCustomization: true,
   maxPlayersPerRoom: 8,
   announcement: '',
+  gameVersion: '3.0.0',
+  maintenanceMode: false,
+  maintenanceMessage: 'Scheduled server maintenance is in progress. Please check back shortly.',
+  featuredCarId: 'builtin-gt3',
+  defaultStarterCarId: 'builtin-gt3',
+  defaultNewPlayerCoins: 5000,
+  garageEnvironment: 'luxury_showroom',
+  logoUrl: '',
+  menuBackgroundUrl: '',
+  introEnabled: true,
+  notificationsEnabled: true,
+  defaultGraphicsQuality: 'high',
+  mobileControlsEnabled: true,
+  defaultSteeringMode: 'buttons',
+  defaultMasterVolume: 0.35,
+  treeDensity: 1.0,
 };
 
-const adminSessions = new Map<string, AdminSession>();
+const adminSessions = new Map<string, AdminSessionInfo>();
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
 function ensureDataDirs(): void {
   fs.mkdirSync(UPLOADS_CARS_DIR, { recursive: true });
   fs.mkdirSync(UPLOADS_MAPS_DIR, { recursive: true });
   fs.mkdirSync(UPLOADS_PROPS_DIR, { recursive: true });
+  ensurePart3Dirs();
 }
 
 function readCatalog(): ServerCatalog {
   ensureDataDirs();
+  const empty: ServerCatalog = {
+    cars: [],
+    maps: [],
+    props: [],
+    banners: [],
+    shopItems: [],
+    careerOverrides: {},
+    weatherOverrides: { ...DEFAULT_WEATHER_OVERRIDE },
+    economyConfig: {
+      ...DEFAULT_ECONOMY_CONFIG,
+      dailyRewards7Day: [...DEFAULT_ECONOMY_CONFIG.dailyRewards7Day],
+      mpPositionRewards: { ...DEFAULT_ECONOMY_CONFIG.mpPositionRewards },
+      upgradePrices: { ...DEFAULT_ECONOMY_CONFIG.upgradePrices },
+      customizationPrices: { ...DEFAULT_ECONOMY_CONFIG.customizationPrices },
+      history: [],
+    },
+    upgradePolicy: sanitizeUpgradePolicy(DEFAULT_UPGRADE_POLICY),
+    news: [],
+    settings: { ...DEFAULT_SETTINGS },
+  };
   try {
-    if (!fs.existsSync(CATALOG_FILE)) {
-      return { cars: [], maps: [], props: [], settings: { ...DEFAULT_SETTINGS } };
-    }
+    if (!fs.existsSync(CATALOG_FILE)) return empty;
     const raw = JSON.parse(fs.readFileSync(CATALOG_FILE, 'utf8')) as Partial<ServerCatalog>;
     return {
       cars: Array.isArray(raw.cars) ? raw.cars : [],
       maps: Array.isArray(raw.maps) ? raw.maps : [],
       props: Array.isArray(raw.props) ? raw.props : [],
+      banners: Array.isArray(raw.banners) ? raw.banners : [],
+      shopItems: Array.isArray(raw.shopItems) ? raw.shopItems : [],
+      careerOverrides: raw.careerOverrides && typeof raw.careerOverrides === 'object' ? raw.careerOverrides : {},
+      weatherOverrides: {
+        ...DEFAULT_WEATHER_OVERRIDE,
+        ...(raw.weatherOverrides && typeof raw.weatherOverrides === 'object' ? raw.weatherOverrides : {}),
+      },
+      economyConfig: {
+        ...DEFAULT_ECONOMY_CONFIG,
+        ...(raw.economyConfig && typeof raw.economyConfig === 'object' ? raw.economyConfig : {}),
+        dailyRewards7Day:
+          Array.isArray(raw.economyConfig?.dailyRewards7Day) && raw.economyConfig!.dailyRewards7Day.length === 7
+            ? raw.economyConfig!.dailyRewards7Day
+            : [...DEFAULT_ECONOMY_CONFIG.dailyRewards7Day],
+        mpPositionRewards:
+          raw.economyConfig?.mpPositionRewards && typeof raw.economyConfig.mpPositionRewards === 'object'
+            ? { ...DEFAULT_ECONOMY_CONFIG.mpPositionRewards, ...raw.economyConfig.mpPositionRewards }
+            : { ...DEFAULT_ECONOMY_CONFIG.mpPositionRewards },
+        upgradePrices:
+          raw.economyConfig?.upgradePrices && typeof raw.economyConfig.upgradePrices === 'object'
+            ? { ...DEFAULT_ECONOMY_CONFIG.upgradePrices, ...raw.economyConfig.upgradePrices }
+            : { ...DEFAULT_ECONOMY_CONFIG.upgradePrices },
+        customizationPrices:
+          raw.economyConfig?.customizationPrices && typeof raw.economyConfig.customizationPrices === 'object'
+            ? { ...DEFAULT_ECONOMY_CONFIG.customizationPrices, ...raw.economyConfig.customizationPrices }
+            : { ...DEFAULT_ECONOMY_CONFIG.customizationPrices },
+        history: Array.isArray(raw.economyConfig?.history) ? raw.economyConfig!.history : [],
+      },
+      upgradePolicy: sanitizeUpgradePolicy(raw.upgradePolicy),
+      news: Array.isArray(raw.news) ? raw.news : [],
       settings: {
         ...DEFAULT_SETTINGS,
         ...(raw.settings && typeof raw.settings === 'object' ? raw.settings : {}),
@@ -408,7 +918,7 @@ function readCatalog(): ServerCatalog {
       },
     };
   } catch {
-    return { cars: [], maps: [], props: [], settings: { ...DEFAULT_SETTINGS } };
+    return empty;
   }
 }
 
@@ -438,35 +948,70 @@ function getEnvAdminPassword(): string {
 }
 
 function hashPasswordScrypt(password: string, saltHex: string): Buffer {
-  return crypto.scryptSync(password, saltHex, 64);
+  return adminHashPassword(password, saltHex);
 }
 
-function verifyAdminPassword(candidate: string): boolean {
+function authenticateAdminCredentials(
+  usernameInput: string,
+  password: string
+): { adminId: string; username: string; role: AdminRole } | null {
   const envPw = getEnvAdminPassword();
-  if (envPw) {
-    const a = crypto.createHash('sha256').update(candidate).digest();
+  const cleanUser = usernameInput.trim().toLowerCase();
+
+  // Check env super admin override
+  if (envPw && (!cleanUser || cleanUser === 'admin' || cleanUser === 'superadmin')) {
+    const a = crypto.createHash('sha256').update(password).digest();
     const b = crypto.createHash('sha256').update(envPw).digest();
-    return crypto.timingSafeEqual(a, b);
+    if (crypto.timingSafeEqual(a, b)) {
+      return { adminId: 'env-super', username: 'SuperAdmin', role: 'super_admin' };
+    }
   }
+
+  // Check RBAC admin accounts
+  const accounts = readAdminAccounts();
+  if (cleanUser && accounts.length > 0) {
+    const acc = accounts.find((u) => u.active && u.username.toLowerCase() === cleanUser);
+    if (acc) {
+      const computed = hashPasswordScrypt(password, acc.salt);
+      const expected = Buffer.from(acc.hash, 'hex');
+      if (computed.length === expected.length && crypto.timingSafeEqual(computed, expected)) {
+        return { adminId: acc.id, username: acc.username, role: acc.role };
+      }
+      return null;
+    }
+  }
+
+  // Check primary claimed admin password (acts as super_admin)
   const stored = readAdminAuthRecord();
-  if (!stored) return false;
-  const computed = hashPasswordScrypt(candidate, stored.salt);
-  const expected = Buffer.from(stored.hash, 'hex');
-  if (computed.length !== expected.length) return false;
-  return crypto.timingSafeEqual(computed, expected);
+  if (stored && (!cleanUser || cleanUser === 'admin' || cleanUser === 'superadmin')) {
+    const computed = hashPasswordScrypt(password, stored.salt);
+    const expected = Buffer.from(stored.hash, 'hex');
+    if (computed.length === expected.length && crypto.timingSafeEqual(computed, expected)) {
+      return { adminId: 'primary-super', username: 'SuperAdmin', role: 'super_admin' };
+    }
+  }
+
+  return null;
 }
 
 function isAdminConfigured(): boolean {
-  return Boolean(getEnvAdminPassword()) || readAdminAuthRecord() !== null;
+  return Boolean(getEnvAdminPassword()) || readAdminAuthRecord() !== null || readAdminAccounts().length > 0;
 }
 
-function issueAdminSession(): AdminSession {
+function issueAdminSession(identity: { adminId: string; username: string; role: AdminRole }): AdminSessionInfo {
   const now = Date.now();
   for (const [k, v] of adminSessions.entries()) {
     if (v.expiresAt <= now) adminSessions.delete(k);
   }
   const token = crypto.randomBytes(32).toString('hex');
-  const session: AdminSession = { token, createdAt: now, expiresAt: now + SESSION_TTL_MS };
+  const session: AdminSessionInfo = {
+    token,
+    adminId: identity.adminId,
+    username: identity.username,
+    role: identity.role,
+    createdAt: now,
+    expiresAt: now + SESSION_TTL_MS,
+  };
   adminSessions.set(token, session);
   return session;
 }
@@ -479,24 +1024,81 @@ function extractBearerToken(req: express.Request): string | null {
   return token || null;
 }
 
-function isValidAdminRequest(req: express.Request): boolean {
+function getValidAdminSession(req: express.Request): AdminSessionInfo | null {
   const token = extractBearerToken(req);
-  if (!token) return false;
+  if (!token) return null;
   const session = adminSessions.get(token);
-  if (!session) return false;
+  if (!session) return null;
   if (session.expiresAt <= Date.now()) {
     adminSessions.delete(token);
-    return false;
+    return null;
   }
-  return true;
+  return session;
+}
+
+function isValidAdminRequest(req: express.Request): boolean {
+  return getValidAdminSession(req) !== null;
 }
 
 function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction): void {
-  if (!isValidAdminRequest(req)) {
+  const session = getValidAdminSession(req);
+  if (!session) {
     res.status(401).json({ error: 'Admin sign-in required.' });
     return;
   }
+  setRequestAdmin(req, session);
   next();
+}
+
+function requirePerm(perm: string) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+    const session = getValidAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Admin sign-in required.' });
+      return;
+    }
+    if (!roleHasPermission(session.role, perm)) {
+      res.status(403).json({ error: `Permission denied for role ${session.role} (${perm}).` });
+      return;
+    }
+    setRequestAdmin(req, session);
+    next();
+  };
+}
+
+function isBannerCurrentlyActive(b: StoredBannerItem): boolean {
+  if (!b.published || !b.active) return false;
+  const today = new Date().toISOString().slice(0, 10);
+  if (b.startDate && b.startDate > today) return false;
+  if (b.endDate && b.endDate < today) return false;
+  return true;
+}
+
+function computeDashboardStats(catalog: ServerCatalog) {
+  const players = Object.values(readPlayers());
+  const now = Date.now();
+  const activePlayers =
+    Array.from(rooms.values()).reduce((sum, r) => sum + r.members.size, 0) +
+    players.filter((p) => now - p.lastSeenAt < 15 * 60 * 1000).length;
+  const leaderboard = readLeaderboard();
+  const mpMatches = leaderboard.reduce((s, e) => s + e.races, 0);
+  const completedRaces = players.reduce((s, p) => s + p.totalRaces, 0);
+  const storageBytes = computeDirSizeBytes(path.resolve(DATA_ROOT, 'uploads'));
+  return {
+    registeredPlayers: players.length,
+    activePlayers,
+    totalVehicles: catalog.cars.length + 1,
+    importedGlbModels: catalog.cars.filter((c) => c.format === 'glb' || c.format === 'gltf').length +
+      catalog.props.filter((p) => p.format === 'glb' || p.format === 'gltf').length +
+      catalog.maps.filter((m) => m.format === 'glb' || m.format === 'gltf').length,
+    tracksCount: catalog.maps.length + 100,
+    envAssetsCount: catalog.props.length,
+    bannersCount: catalog.banners.length,
+    shopItemsCount: catalog.shopItems.length,
+    completedRaces,
+    multiplayerMatches: mpMatches,
+    storageBytes,
+  };
 }
 
 function checkLoginRateLimit(ip: string): boolean {
@@ -554,9 +1156,33 @@ function guessModelMime(fileName: string): string {
   return 'application/octet-stream';
 }
 
-function serializePublicCar(c: StoredCarCatalogItem) {
+function getNextCarUploadPosition(cars: StoredCarCatalogItem[]): number {
+  let maxPos = 0;
+  for (const c of cars) {
+    const pos = c.upgradeConfig?.uploadPosition ?? 0;
+    if (pos > maxPos) maxPos = pos;
+  }
+  return Math.max(maxPos, cars.length) + 1;
+}
+
+function ensureCarUpgradeConfig(
+  c: StoredCarCatalogItem,
+  fallbackPosition: number,
+  policy: UpgradeProgressionPolicy
+): CarUpgradeConfig {
+  if (c.upgradeConfig && typeof c.upgradeConfig.maxLevel === 'number' && c.upgradeConfig.uploadPosition >= 1) {
+    return c.upgradeConfig;
+  }
+  return buildDefaultCarUpgradeConfig(fallbackPosition, c.topSpeed ?? 7, policy, c.rarity);
+}
+
+function serializePublicCar(c: StoredCarCatalogItem, fallbackPos = 1, policy?: UpgradeProgressionPolicy) {
+  const upgradeConfig = c.upgradeConfig
+    ? c.upgradeConfig
+    : buildDefaultCarUpgradeConfig(fallbackPos, c.topSpeed ?? 7, policy || DEFAULT_UPGRADE_POLICY, c.rarity);
   return {
     ...c,
+    upgradeConfig,
     url: `/api/files/cars/${c.fileName}`,
   };
 }
@@ -649,10 +1275,23 @@ async function startServer() {
   // =========================================================
   app.get('/api/catalog', (_req, res) => {
     const catalog = readCatalog();
+    const { history: _omitHistory, ...publicEconomy } = catalog.economyConfig;
+    const orderedIds = [...catalog.cars].sort((a, b) => a.createdAt - b.createdAt).map((c) => c.id);
+    const posMap = new Map<string, number>();
+    orderedIds.forEach((id, i) => posMap.set(id, i + 1));
     res.json({
-      cars: catalog.cars.filter((c) => c.published).map(serializePublicCar),
+      cars: catalog.cars
+        .filter((c) => c.published)
+        .map((c) => serializePublicCar(c, posMap.get(c.id) || 1, catalog.upgradePolicy)),
       maps: catalog.maps.filter((m) => m.published).map(serializePublicMap),
       props: catalog.props.filter((p) => p.published).map(serializePublicProp),
+      banners: catalog.banners.filter(isBannerCurrentlyActive).sort((a, b) => a.order - b.order),
+      shopItems: catalog.shopItems.filter((s) => s.published),
+      careerOverrides: catalog.careerOverrides,
+      weatherOverrides: catalog.weatherOverrides,
+      economyConfig: publicEconomy,
+      upgradePolicy: catalog.upgradePolicy,
+      news: catalog.news.filter((n) => n.published).sort((a, b) => b.createdAt - a.createdAt),
       settings: catalog.settings,
     });
   });
@@ -660,6 +1299,19 @@ async function startServer() {
   app.get('/api/files/:kind/:filename', (req, res) => {
     const kind = req.params.kind;
     const filename = req.params.filename;
+    if (kind === 'banners' || kind === 'shop') {
+      const imgDir = kind === 'banners' ? UPLOADS_BANNERS_DIR : UPLOADS_SHOP_DIR;
+      const target = resolveConfinedImageFile(imgDir, filename);
+      if (!target || !fs.existsSync(target)) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', guessImageMime(filename));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(target);
+      return;
+    }
     const baseDir =
       kind === 'cars'
         ? UPLOADS_CARS_DIR
@@ -684,13 +1336,325 @@ async function startServer() {
   });
 
   // =========================================================
-  // Admin Authentication (Env override or One-Time Setup)
+  // Public Player Sync, Shop Purchase Validation & Support Tickets
+  // =========================================================
+  app.post('/api/player/sync', (req, res) => {
+    const playerKey = sanitizePlayerKey(req.body?.playerKey);
+    if (!playerKey) {
+      res.status(400).json({ error: 'Valid playerKey is required.' });
+      return;
+    }
+    const players = readPlayers();
+    const existing = players[playerKey];
+    const earned = Math.max(0, Math.round(Number(req.body?.totalCoinsEarned) || 0));
+    const credits = Math.max(0, Math.round(Number(req.body?.credits) || 0));
+    const totalRaces = Math.max(0, Math.round(Number(req.body?.totalRaces) || 0));
+    const suspicious = credits > 5_000_000 && totalRaces < 5;
+    const mergedUpgrades: Record<string, Record<string, number>> = {
+      ...(existing?.perCarUpgrades || {}),
+    };
+    if (req.body?.perCarUpgrades && typeof req.body.perCarUpgrades === 'object') {
+      for (const [cid, upg] of Object.entries(req.body.perCarUpgrades as Record<string, unknown>)) {
+        if (!upg || typeof upg !== 'object') continue;
+        const safeCid = sanitizeString(cid, '', 64);
+        if (!safeCid) continue;
+        const curMap = { ...(mergedUpgrades[safeCid] || {}) };
+        for (const k of UPGRADE_PART_KEYS) {
+          const incoming = Math.round(Number((upg as Record<string, unknown>)[k]) || 1);
+          const safeIn = Math.max(1, Math.min(60, incoming));
+          curMap[k] = Math.max(curMap[k] ?? 1, safeIn);
+        }
+        mergedUpgrades[safeCid] = curMap;
+      }
+    }
+    players[playerKey] = {
+      playerKey,
+      playerName: sanitizeString(req.body?.playerName, existing?.playerName || 'Driver', 28),
+      level: Math.max(1, Math.min(200, Math.round(Number(req.body?.level) || 1))),
+      xp: Math.max(0, Math.round(Number(req.body?.xp) || 0)),
+      credits,
+      diamonds: Math.max(0, Math.round(Number(req.body?.diamonds) || 0)),
+      totalRaces,
+      wins: Math.max(0, Math.round(Number(req.body?.wins) || 0)),
+      careerCompleted: Math.max(0, Math.min(100, Math.round(Number(req.body?.careerCompleted) || 0))),
+      ownedCarIds: Array.isArray(req.body?.ownedCarIds)
+        ? req.body.ownedCarIds.filter((x: unknown): x is string => typeof x === 'string').slice(0, 120)
+        : existing?.ownedCarIds || [],
+      achievementsCount: Math.max(0, Math.round(Number(req.body?.achievementsCount) || 0)),
+      cleanRacesCount: Math.max(0, Math.round(Number(req.body?.cleanRacesCount) || 0)),
+      totalCoinsEarned: earned,
+      totalCoinsSpent: Math.max(0, Math.round(Number(req.body?.totalCoinsSpent) || 0)),
+      status: existing?.status || 'active',
+      restrictionReason: existing?.restrictionReason,
+      suspiciousFlag: suspicious || existing?.suspiciousFlag,
+      lastSeenAt: Date.now(),
+      recentRaceSummary: sanitizeString(req.body?.recentRaceSummary, existing?.recentRaceSummary || '', 80),
+      perCarUpgrades: mergedUpgrades,
+      upgradeHistory: existing?.upgradeHistory || [],
+      processedUpgradeTxIds: existing?.processedUpgradeTxIds || [],
+    };
+    writePlayers(players);
+    res.json({
+      ok: true,
+      status: players[playerKey].status,
+      restrictionReason: players[playerKey].restrictionReason,
+      perCarUpgrades: players[playerKey].perCarUpgrades,
+    });
+  });
+
+  // Server-validated idempotent upgrade purchase (deducts coins ONCE, checks max level & balance)
+  app.post('/api/upgrades/purchase', (req, res) => {
+    const playerKey = sanitizePlayerKey(req.body?.playerKey);
+    const carId = sanitizeString(req.body?.carId, '', 64);
+    const partRaw = String(req.body?.part || '') as UpgradePartKey;
+    const txId = sanitizeString(req.body?.txId, '', 96);
+    if (!playerKey || !carId || !UPGRADE_PART_KEYS.includes(partRaw) || !txId || txId.length < 6) {
+      res.status(400).json({ error: 'Invalid upgrade purchase request.' });
+      return;
+    }
+
+    const players = readPlayers();
+    const existing = players[playerKey];
+    const processed = Array.isArray(existing?.processedUpgradeTxIds) ? existing.processedUpgradeTxIds : [];
+    const catalog = readCatalog();
+    const orderedIds = [...catalog.cars].sort((a, b) => a.createdAt - b.createdAt).map((c) => c.id);
+    const posIdx = orderedIds.indexOf(carId);
+    const car = catalog.cars.find((c) => c.id === carId);
+    if (!car) {
+      res.status(404).json({ error: 'Vehicle not found in catalog.' });
+      return;
+    }
+    const carWithConfig = {
+      ...car,
+      upgradeConfig: ensureCarUpgradeConfig(car, posIdx >= 0 ? posIdx + 1 : 1, catalog.upgradePolicy),
+    };
+
+    // Idempotent duplicate check: never charge twice for the same txId!
+    if (processed.includes(txId)) {
+      const savedMap = existing?.perCarUpgrades?.[carId] || {};
+      const maxLevel = resolveCarMaxLevel(carWithConfig, partRaw, catalog.upgradePolicy);
+      res.json({
+        ok: true,
+        duplicate: true,
+        receiptId: txId,
+        carId,
+        part: partRaw,
+        newLevel: savedMap[partRaw] ?? 1,
+        maxLevel,
+        costCharged: 0,
+        creditsRemaining: existing?.credits ?? 0,
+        upgrades: savedMap,
+      });
+      return;
+    }
+
+    const clientCredits = Number.isFinite(Number(req.body?.clientCredits))
+      ? Math.max(0, Math.floor(Number(req.body.clientCredits)))
+      : 0;
+    const currentCredits = existing ? existing.credits : clientCredits;
+    const curCarUpgrades: Record<string, number> = {
+      engine: 1,
+      turbo: 1,
+      brakes: 1,
+      tires: 1,
+      suspension: 1,
+      gearbox: 1,
+      ecu: 1,
+      ...(existing?.perCarUpgrades?.[carId] || {}),
+    };
+    const requestedCurrentLv = Number(req.body?.currentLevel);
+    if (Number.isFinite(requestedCurrentLv) && requestedCurrentLv >= 1 && requestedCurrentLv > curCarUpgrades[partRaw]) {
+      // Allow higher already-saved client level up to server max on first migration sync
+      const capPre = resolveCarMaxLevel(carWithConfig, partRaw, catalog.upgradePolicy);
+      curCarUpgrades[partRaw] = Math.min(capPre, Math.floor(requestedCurrentLv));
+    }
+
+    const currentLevel = Math.max(1, Math.floor(curCarUpgrades[partRaw] ?? 1));
+    const maxLevel = resolveCarMaxLevel(carWithConfig, partRaw, catalog.upgradePolicy);
+    if (currentLevel >= maxLevel) {
+      res.status(409).json({
+        error: `MAX LEVEL (${maxLevel}) already reached for ${partRaw.toUpperCase()}.`,
+        maxLevel,
+        currentLevel,
+      });
+      return;
+    }
+
+    const cost = computeUpgradeStepCost(currentLevel, partRaw, carWithConfig, catalog.upgradePolicy);
+    const availableBalance = existing ? Math.max(0, Math.min(existing.credits, clientCredits > 0 ? clientCredits : existing.credits)) : clientCredits;
+    if (availableBalance < cost && currentCredits < cost) {
+      res.status(409).json({
+        error: `Insufficient coins. Need ${cost.toLocaleString()} coins.`,
+        required: cost,
+        creditsRemaining: currentCredits,
+      });
+      return;
+    }
+
+    const effectiveCredits = existing ? existing.credits : clientCredits;
+    if (effectiveCredits < cost) {
+      res.status(409).json({
+        error: `Insufficient coins. Need ${cost.toLocaleString()} coins.`,
+        required: cost,
+        creditsRemaining: effectiveCredits,
+      });
+      return;
+    }
+
+    const newLevel = currentLevel + 1;
+    curCarUpgrades[partRaw] = newLevel;
+    const nextCredits = effectiveCredits - cost;
+    const nextSpent = (existing?.totalCoinsSpent ?? 0) + cost;
+    const nextHistory = [
+      {
+        txId,
+        carId,
+        part: partRaw,
+        fromLevel: currentLevel,
+        toLevel: newLevel,
+        cost,
+        timestamp: Date.now(),
+      },
+      ...(existing?.upgradeHistory || []),
+    ].slice(0, 300);
+
+    players[playerKey] = {
+      playerKey,
+      playerName: existing?.playerName || sanitizeString(req.body?.playerName, 'Driver', 28),
+      level: existing?.level || 1,
+      xp: existing?.xp || 0,
+      credits: nextCredits,
+      diamonds: existing?.diamonds ?? 120,
+      totalRaces: existing?.totalRaces ?? 0,
+      wins: existing?.wins ?? 0,
+      careerCompleted: existing?.careerCompleted ?? 0,
+      ownedCarIds: existing?.ownedCarIds || [],
+      achievementsCount: existing?.achievementsCount ?? 0,
+      cleanRacesCount: existing?.cleanRacesCount ?? 0,
+      totalCoinsEarned: existing?.totalCoinsEarned ?? effectiveCredits,
+      totalCoinsSpent: nextSpent,
+      status: existing?.status || 'active',
+      restrictionReason: existing?.restrictionReason,
+      suspiciousFlag: existing?.suspiciousFlag,
+      lastSeenAt: Date.now(),
+      recentRaceSummary: existing?.recentRaceSummary || '',
+      perCarUpgrades: {
+        ...(existing?.perCarUpgrades || {}),
+        [carId]: curCarUpgrades,
+      },
+      upgradeHistory: nextHistory,
+      processedUpgradeTxIds: [txId, ...processed].slice(0, 400),
+    };
+    writePlayers(players);
+
+    res.json({
+      ok: true,
+      duplicate: false,
+      receiptId: txId,
+      carId,
+      part: partRaw,
+      fromLevel: currentLevel,
+      newLevel,
+      maxLevel,
+      costCharged: cost,
+      creditsRemaining: nextCredits,
+      upgrades: curCarUpgrades,
+      expectedGain: computeExpectedUpgradeGain(partRaw, carWithConfig, catalog.upgradePolicy),
+    });
+  });
+
+  app.post('/api/shop/purchase', (req, res) => {
+    const itemId = sanitizeString(req.body?.itemId, '', 64);
+    const currency = req.body?.currency === 'diamonds' ? 'diamonds' : 'coins';
+    const playerKey = sanitizePlayerKey(req.body?.playerKey);
+    if (!itemId || !playerKey) {
+      res.status(400).json({ error: 'Invalid purchase request.' });
+      return;
+    }
+    const catalog = readCatalog();
+    const item = catalog.shopItems.find((s) => s.id === itemId && s.published);
+    if (!item) {
+      res.status(404).json({ error: 'Shop item not found or unavailable.' });
+      return;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (item.startDate && item.startDate > today) {
+      res.status(409).json({ error: 'This item is not yet available.' });
+      return;
+    }
+    if (item.expiryDate && item.expiryDate < today) {
+      res.status(409).json({ error: 'This limited-time item has expired.' });
+      return;
+    }
+    if (item.availability === 'sold_out' || (item.stock !== null && item.stock <= 0)) {
+      res.status(409).json({ error: 'This item is sold out.' });
+      return;
+    }
+    if (currency === 'diamonds' && !item.diamondEnabled) {
+      res.status(400).json({ error: 'Diamond purchase is not enabled for this item.' });
+      return;
+    }
+    const price = currency === 'diamonds' ? item.diamondPrice : item.coinPrice;
+    if (item.stock !== null) {
+      item.stock = Math.max(0, item.stock - 1);
+      if (item.stock === 0) item.availability = 'sold_out';
+      writeCatalog(catalog);
+    }
+    res.json({
+      ok: true,
+      receiptId: `rcpt-${crypto.randomUUID().slice(0, 12)}`,
+      itemId: item.id,
+      itemName: item.name,
+      category: item.category,
+      linkedCarId: item.linkedCarId || null,
+      currency,
+      priceCharged: price,
+      stockRemaining: item.stock,
+    });
+  });
+
+  app.post('/api/support/ticket', (req, res) => {
+    const playerKey = sanitizePlayerKey(req.body?.playerKey) || 'guest';
+    const playerName = sanitizeString(req.body?.playerName, 'Driver', 32);
+    const subject = sanitizeString(req.body?.subject, '', 96);
+    const message = sanitizeString(req.body?.message, '', 800);
+    const catRaw = String(req.body?.category || 'bug');
+    const category: SupportTicket['category'] = ['bug', 'account', 'economy', 'multiplayer', 'suggestion'].includes(catRaw)
+      ? (catRaw as SupportTicket['category'])
+      : 'bug';
+    if (!subject || !message) {
+      res.status(400).json({ error: 'Please include both a subject and message.' });
+      return;
+    }
+    const tickets = readSupportTickets();
+    const ticket: SupportTicket = {
+      id: `tkt-${crypto.randomUUID().slice(0, 10)}`,
+      playerKey,
+      playerName,
+      subject,
+      category,
+      message,
+      status: 'open',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    tickets.unshift(ticket);
+    writeSupportTickets(tickets);
+    res.status(201).json({ ok: true, ticket });
+  });
+
+  // =========================================================
+  // Admin Authentication (RBAC + Env Super Admin + One-Time Claim)
   // =========================================================
   app.get('/api/admin/status', (req, res) => {
+    const session = getValidAdminSession(req);
     res.json({
       configured: isAdminConfigured(),
       usesEnvSecret: Boolean(getEnvAdminPassword()),
-      authenticated: isValidAdminRequest(req),
+      authenticated: Boolean(session),
+      username: session?.username || null,
+      role: session?.role || null,
+      permissions: session ? ROLE_PERMISSIONS[session.role] : [],
     });
   });
 
@@ -718,8 +1682,22 @@ async function startServer() {
       res.status(409).json({ error: 'Admin account was already configured.' });
       return;
     }
-    const session = issueAdminSession();
-    res.status(201).json({ ok: true, token: session.token, expiresAt: session.expiresAt });
+    const session = issueAdminSession({ adminId: 'primary-super', username: 'SuperAdmin', role: 'super_admin' });
+    appendAuditLog({
+      actor: session.username,
+      role: session.role,
+      action: 'admin.setup',
+      target: 'primary-super',
+      details: 'Initial Super Admin account claimed.',
+    });
+    res.status(201).json({
+      ok: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      username: session.username,
+      role: session.role,
+      permissions: ROLE_PERMISSIONS[session.role],
+    });
   });
 
   app.post('/api/admin/login', (req, res) => {
@@ -732,42 +1710,85 @@ async function startServer() {
       res.status(400).json({ error: 'Admin password has not been set up yet.' });
       return;
     }
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    if (!password || !verifyAdminPassword(password)) {
+    const identity = password ? authenticateAdminCredentials(username, password) : null;
+    if (!identity) {
       recordFailedLogin(ip);
-      res.status(401).json({ error: 'Invalid admin password.' });
+      res.status(401).json({ error: 'Invalid admin credentials.' });
       return;
     }
     loginAttempts.delete(ip);
-    const session = issueAdminSession();
-    res.json({ ok: true, token: session.token, expiresAt: session.expiresAt });
+    const session = issueAdminSession(identity);
+    appendAuditLog({
+      actor: session.username,
+      role: session.role,
+      action: 'admin.login',
+      target: session.username,
+      details: 'Signed into Admin Control Center.',
+    });
+    res.json({
+      ok: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      username: session.username,
+      role: session.role,
+      permissions: ROLE_PERMISSIONS[session.role],
+    });
   });
 
   app.post('/api/admin/logout', (req, res) => {
     const token = extractBearerToken(req);
+    const existing = token ? adminSessions.get(token) : null;
     if (token) adminSessions.delete(token);
+    if (existing) {
+      appendAuditLog({
+        actor: existing.username,
+        role: existing.role,
+        action: 'admin.logout',
+        target: existing.username,
+        details: 'Signed out of Admin Control Center.',
+      });
+    }
     res.json({ ok: true });
   });
 
   // =========================================================
-  // Protected Admin Catalog Management Endpoints
+  // Protected Admin Catalog, Dashboard & Control Center APIs
   // =========================================================
   app.get('/api/admin/catalog', requireAdmin, (_req, res) => {
     const catalog = readCatalog();
+    const orderedIds = [...catalog.cars].sort((a, b) => a.createdAt - b.createdAt).map((c) => c.id);
+    const posMap = new Map<string, number>();
+    orderedIds.forEach((id, i) => posMap.set(id, i + 1));
     res.json({
-      cars: catalog.cars.map(serializePublicCar),
+      cars: catalog.cars.map((c) => serializePublicCar(c, posMap.get(c.id) || 1, catalog.upgradePolicy)),
       maps: catalog.maps.map(serializePublicMap),
       props: catalog.props.map(serializePublicProp),
+      banners: catalog.banners,
+      shopItems: catalog.shopItems,
+      careerOverrides: catalog.careerOverrides,
+      weatherOverrides: catalog.weatherOverrides,
+      economyConfig: catalog.economyConfig,
+      upgradePolicy: catalog.upgradePolicy,
+      news: catalog.news,
       settings: catalog.settings,
       activeRooms: rooms.size,
       activePlayers: Array.from(rooms.values()).reduce((sum, r) => sum + r.members.size, 0),
+      stats: computeDashboardStats(catalog),
+      recentAudit: readAuditLogs().slice(0, 20),
+      zipImports: readZipImports().slice(0, 20),
     });
   });
 
   app.get('/api/admin/rooms', requireAdmin, (_req, res) => {
     const list = Array.from(rooms.values()).map((r) => ({
       roomId: r.roomId,
+      roomName: r.roomName,
+      mode: r.mode,
+      isPrivate: r.isPrivate,
       trackId: r.trackId,
+      trackName: r.trackName,
       status: r.status,
       players: r.members.size,
       laps: r.laps,
@@ -779,17 +1800,17 @@ async function startServer() {
   // Upload car binary (.glb / .gltf / .obj / .stl)
   app.post(
     '/api/admin/cars',
-    requireAdmin,
+    requirePerm('cars'),
     express.raw({ type: '*/*', limit: MAX_UPLOAD_BYTES }),
     (req, res) => {
       const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      if (bodyBuf.byteLength < 16) {
-        res.status(400).json({ error: 'Uploaded car file is empty or invalid.' });
+      const format = normalizeFormat(req.query.format);
+      if (!validateModelMagic(bodyBuf, format)) {
+        res.status(400).json({ error: `Uploaded file is empty or not a valid ${format.toUpperCase()} model.` });
         return;
       }
-      const format = normalizeFormat(req.query.format);
       const name = sanitizeString(req.query.name, 'Race Car', 64);
-      const category = sanitizeString(req.query.category, 'GT Class', 32);
+      const category = sanitizeString(req.query.category, 'Supercars', 32);
       const defaultColor = sanitizeColor(req.query.defaultColor);
       const yawOffsetDeg = [0, 90, 180, 270].includes(Number(req.query.yawOffsetDeg))
         ? Number(req.query.yawOffsetDeg)
@@ -798,6 +1819,16 @@ async function startServer() {
       const topSpeed = Math.round(clampNum(req.query.topSpeed, 1, 10, 7));
       const acceleration = Math.round(clampNum(req.query.acceleration, 1, 10, 7));
       const handling = Math.round(clampNum(req.query.handling, 1, 10, 7));
+      const braking = Math.round(clampNum(req.query.braking, 1, 10, 7));
+      const powerHp = Math.round(clampNum(req.query.powerHp, 80, 2500, 620));
+      const weightKg = Math.round(clampNum(req.query.weightKg, 600, 3500, 1420));
+      const engineSpec = sanitizeString(req.query.engineSpec, 'V8 Twin-Turbo', 48);
+      const price = Math.round(clampNum(req.query.price, 0, 50_000_000, 250000));
+      const rarity = sanitizeString(req.query.rarity, 'RARE', 16).toUpperCase();
+      const stars = Math.round(clampNum(req.query.stars, 1, 5, 4));
+      const ownershipRaw = String(req.query.ownershipMode || 'purchasable') as CarOwnershipMode;
+      const ownershipMode: CarOwnershipMode = ALLOWED_OWNERSHIP_MODES.has(ownershipRaw) ? ownershipRaw : 'purchasable';
+      const published = req.query.published === 'false' ? false : true;
       const sourceLabel = sanitizeString(req.query.sourceLabel, `Admin Upload · ${format.toUpperCase()}`, 48);
 
       const id = `car-${crypto.randomUUID().slice(0, 12)}`;
@@ -822,19 +1853,293 @@ async function startServer() {
         topSpeed,
         acceleration,
         handling,
-        published: true,
+        braking,
+        powerHp,
+        weightKg,
+        engineSpec,
+        price,
+        rarity,
+        stars,
+        ownershipMode,
+        isStarter: ownershipMode === 'free',
+        published,
         sourceLabel,
         createdAt: Date.now(),
       };
       const catalog = readCatalog();
+      const uploadPos = getNextCarUploadPosition(catalog.cars);
+      item.upgradeConfig = buildDefaultCarUpgradeConfig(uploadPos, item.topSpeed, catalog.upgradePolicy, item.rarity);
       catalog.cars.unshift(item);
       writeCatalog(catalog);
-      res.status(201).json({ ok: true, car: serializePublicCar(item) });
+      const actor = getRequestAdmin(req);
+      if (actor) {
+        appendAuditLog({
+          actor: actor.username,
+          role: actor.role,
+          action: 'car.upload',
+          target: item.id,
+          details: `Uploaded car "${item.name}" #${uploadPos} (Max Lv ${item.upgradeConfig.maxLevel}, ${format.toUpperCase()}, ${ownershipMode}).`,
+        });
+      }
+      res.status(201).json({ ok: true, car: serializePublicCar(item, uploadPos, catalog.upgradePolicy) });
+    }
+  );
+
+  // Pre-upload duplicate SHA-256 check for Bulk GLB Import (up to 100 files)
+  app.post('/api/admin/cars/bulk-check', requirePerm('cars'), (req, res) => {
+    const rawHashes = Array.isArray(req.body?.hashes) ? req.body.hashes : [];
+    const hashes = rawHashes
+      .filter((h: unknown): h is string => typeof h === 'string' && h.length >= 8 && h.length <= 128)
+      .slice(0, 200);
+    const catalog = readCatalog();
+    const byHash = new Map<string, StoredCarCatalogItem>();
+    for (const c of catalog.cars) {
+      if (c.fileHash) byHash.set(c.fileHash, c);
+    }
+    const duplicates: Record<string, { id: string; name: string; vehicleNumber?: number }> = {};
+    for (const h of hashes) {
+      const hit = byHash.get(h);
+      if (hit) {
+        duplicates[h] = { id: hit.id, name: hit.name, vehicleNumber: hit.vehicleNumber };
+      }
+    }
+    res.json({
+      duplicates,
+      nextPosition: getNextCarUploadPosition(catalog.cars),
+      existingCount: catalog.cars.length,
+    });
+  });
+
+  // Bulk GLB single-item upload (validates binary, SHA-256 dedupe, supports replace preserving ownership & upgrades)
+  app.post(
+    '/api/admin/cars/bulk-upload',
+    requirePerm('cars'),
+    express.raw({ type: '*/*', limit: MAX_UPLOAD_BYTES }),
+    (req, res) => {
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!validateModelMagic(bodyBuf, 'glb')) {
+        res.status(400).json({ error: 'Uploaded file is empty or not a valid GLB binary.' });
+        return;
+      }
+      const headerMetaRaw = typeof req.headers['x-car-meta'] === 'string' ? req.headers['x-car-meta'] : '';
+      let meta: Record<string, unknown> = {};
+      if (headerMetaRaw) {
+        try {
+          meta = JSON.parse(decodeURIComponent(headerMetaRaw)) as Record<string, unknown>;
+        } catch {
+          res.status(400).json({ error: 'Malformed x-car-meta JSON header.' });
+          return;
+        }
+      }
+
+      const fileHash = crypto.createHash('sha256').update(bodyBuf).digest('hex');
+      const replaceExistingId = typeof meta.replaceExistingId === 'string' ? meta.replaceExistingId.trim() : '';
+      const catalog = readCatalog();
+
+      // Replace existing car GLB binary while preserving ID, ownership, manual edits & player upgrades
+      if (replaceExistingId) {
+        const existing = catalog.cars.find((c) => c.id === replaceExistingId);
+        if (!existing) {
+          res.status(404).json({ error: 'Target vehicle to replace was not found.' });
+          return;
+        }
+        const newFileName = `${crypto.randomUUID()}.glb`;
+        const dest = resolveConfinedFile(UPLOADS_CARS_DIR, newFileName);
+        if (!dest) {
+          res.status(400).json({ error: 'Invalid target file path.' });
+          return;
+        }
+        fs.writeFileSync(dest, bodyBuf);
+        const oldFile = existing.fileName;
+        existing.fileName = newFileName;
+        existing.format = 'glb';
+        existing.fileSize = bodyBuf.byteLength;
+        existing.fileHash = fileHash;
+        writeCatalog(catalog);
+        removeConfinedFile(UPLOADS_CARS_DIR, oldFile);
+        const actor = getRequestAdmin(req);
+        if (actor) {
+          appendAuditLog({
+            actor: actor.username,
+            role: actor.role,
+            action: 'car.bulk_replace',
+            target: existing.id,
+            details: `Replaced GLB for "${existing.name}" (preserved ownership & upgrades).`,
+          });
+        }
+        res.json({ ok: true, replaced: true, car: serializePublicCar(existing, existing.vehicleNumber || 1, catalog.upgradePolicy) });
+        return;
+      }
+
+      // Prevent duplicate files inside the server catalog
+      const dup = catalog.cars.find((c) => c.fileHash && c.fileHash === fileHash);
+      if (dup) {
+        res.status(409).json({
+          error: `Duplicate GLB already exists as "${dup.name}".`,
+          duplicate: true,
+          existingId: dup.id,
+          existingName: dup.name,
+        });
+        return;
+      }
+
+      const fallbackPos = getNextCarUploadPosition(catalog.cars);
+      const vehicleNumber = Math.max(1, Math.min(500, Math.round(clampNum(meta.vehicleNumber, 1, 500, fallbackPos))));
+      const name = sanitizeString(meta.name, `Vehicle ${String(vehicleNumber).padStart(3, '0')}`, 64);
+      const category = sanitizeString(meta.category, 'Supercars', 32);
+      const defaultColor = sanitizeColor(meta.defaultColor);
+      const topSpeed = Math.round(clampNum(meta.topSpeed, 1, 10, 7) * 10) / 10;
+      const acceleration = Math.round(clampNum(meta.acceleration, 1, 10, 7) * 10) / 10;
+      const handling = Math.round(clampNum(meta.handling, 1, 10, 7) * 10) / 10;
+      const braking = Math.round(clampNum(meta.braking, 1, 10, 7) * 10) / 10;
+      const tireGrip = Math.round(clampNum(meta.tireGrip, 1, 10, handling) * 10) / 10;
+      const suspension = Math.round(clampNum(meta.suspension, 1, 10, handling) * 10) / 10;
+      const gearbox = Math.round(clampNum(meta.gearbox, 1, 10, acceleration) * 10) / 10;
+      const baseTopSpeedKmh = Math.round(clampNum(meta.baseTopSpeedKmh, 120, 450, 260));
+      const maxSpeedKmh = Math.round(
+        clampNum(meta.maxSpeedKmh, baseTopSpeedKmh, 500, baseTopSpeedKmh + 30)
+      );
+      const powerHp = Math.round(clampNum(meta.powerHp, 80, 2600, 620));
+      const torqueNm = Math.round(clampNum(meta.torqueNm, 100, 2400, 560));
+      const weightKg = Math.round(clampNum(meta.weightKg, 600, 3500, 1400));
+      const engineSpec = sanitizeString(meta.engineSpec, 'V8 Twin-Turbo', 48);
+      const performanceRating = Math.round(clampNum(meta.performanceRating, 100, 999, 600));
+      const price = vehicleNumber === 1 && meta.ownershipMode === 'free'
+        ? 0
+        : Math.round(clampNum(meta.price, 0, 50_000_000, 250000));
+      const rarity = sanitizeString(meta.rarity, 'RARE', 16).toUpperCase();
+      const stars = Math.round(clampNum(meta.stars, 1, 5, 3));
+      const ownershipRaw = String(meta.ownershipMode || (price === 0 ? 'free' : 'purchasable')) as CarOwnershipMode;
+      const ownershipMode: CarOwnershipMode = ALLOWED_OWNERSHIP_MODES.has(ownershipRaw) ? ownershipRaw : 'purchasable';
+      const published = meta.published === false ? false : true;
+      const manualOverride = Boolean(meta.manualOverride);
+      const maxLevel = Math.round(clampNum(meta.upgradeLimit, 1, 60, 5));
+      const upgradePriceMultiplier = Number(
+        clampNum(meta.upgradePriceMultiplier, 0.25, 10, 1 + (vehicleNumber - 1) * catalog.upgradePolicy.positionPriceScale).toFixed(2)
+      );
+      const scale = clampNum(meta.scale, 0.3, 3.0, 1);
+      const yawOffsetDeg = [0, 90, 180, 270].includes(Number(meta.yawOffsetDeg)) ? Number(meta.yawOffsetDeg) : 0;
+
+      const id = `car-${crypto.randomUUID().slice(0, 12)}`;
+      const fileName = `${crypto.randomUUID()}.glb`;
+      const dest = resolveConfinedFile(UPLOADS_CARS_DIR, fileName);
+      if (!dest) {
+        res.status(400).json({ error: 'Invalid target file path.' });
+        return;
+      }
+      fs.writeFileSync(dest, bodyBuf);
+
+      const defaultCfg = buildDefaultCarUpgradeConfig(vehicleNumber, topSpeed, catalog.upgradePolicy, rarity);
+      const upgradeConfig: CarUpgradeConfig = {
+        ...defaultCfg,
+        uploadPosition: vehicleNumber,
+        maxLevel,
+        maxSpeedAfterUpgradesKmh: maxSpeedKmh,
+        priceMultiplier: upgradePriceMultiplier,
+        manualOverride,
+      };
+
+      const item: StoredCarCatalogItem = {
+        id,
+        name,
+        category,
+        format: 'glb',
+        fileName,
+        fileSize: bodyBuf.byteLength,
+        fileHash,
+        defaultColor,
+        yawOffsetDeg,
+        scale,
+        topSpeed,
+        acceleration,
+        handling,
+        braking,
+        tireGrip,
+        suspension,
+        gearbox,
+        baseTopSpeedKmh,
+        performanceRating,
+        vehicleNumber,
+        powerHp,
+        torqueNm,
+        weightKg,
+        engineSpec,
+        price,
+        rarity,
+        stars,
+        ownershipMode,
+        isStarter: ownershipMode === 'free',
+        manualOverride,
+        published,
+        sourceLabel: `Bulk GLB #${String(vehicleNumber).padStart(3, '0')}`,
+        createdAt: Date.now(),
+        upgradeConfig,
+      };
+
+      catalog.cars.push(item);
+      catalog.cars.sort((a, b) => (a.vehicleNumber ?? a.upgradeConfig?.uploadPosition ?? 9999) - (b.vehicleNumber ?? b.upgradeConfig?.uploadPosition ?? 9999));
+      writeCatalog(catalog);
+      const actor = getRequestAdmin(req);
+      if (actor) {
+        appendAuditLog({
+          actor: actor.username,
+          role: actor.role,
+          action: 'car.bulk_upload',
+          target: item.id,
+          details: `Bulk #${String(vehicleNumber).padStart(3, '0')} "${item.name}" (price: ${price}, maxLv: ${maxLevel}, ${baseTopSpeedKmh}-${maxSpeedKmh} km/h).`,
+        });
+      }
+      res.status(201).json({ ok: true, car: serializePublicCar(item, vehicleNumber, catalog.upgradePolicy) });
+    }
+  );
+
+  // Replace existing car GLB file without losing ID/metadata
+  app.put(
+    '/api/admin/cars/:id/file',
+    requirePerm('cars'),
+    express.raw({ type: '*/*', limit: MAX_UPLOAD_BYTES }),
+    (req, res) => {
+      const catalog = readCatalog();
+      const car = catalog.cars.find((c) => c.id === req.params.id);
+      if (!car) {
+        res.status(404).json({ error: 'Car not found.' });
+        return;
+      }
+      const format = normalizeFormat(req.query.format || car.format);
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!validateModelMagic(bodyBuf, format)) {
+        res.status(400).json({ error: `Uploaded file is not a valid ${format.toUpperCase()} model.` });
+        return;
+      }
+      const newFileName = `${crypto.randomUUID()}.${format}`;
+      const dest = resolveConfinedFile(UPLOADS_CARS_DIR, newFileName);
+      if (!dest) {
+        res.status(400).json({ error: 'Invalid target file path.' });
+        return;
+      }
+      fs.writeFileSync(dest, bodyBuf);
+      const oldFile = car.fileName;
+      car.fileName = newFileName;
+      car.format = format;
+      car.fileSize = bodyBuf.byteLength;
+      writeCatalog(catalog);
+      removeConfinedFile(UPLOADS_CARS_DIR, oldFile);
+      const actor = getRequestAdmin(req);
+      if (actor) {
+        appendAuditLog({
+          actor: actor.username,
+          role: actor.role,
+          action: 'car.replace',
+          target: car.id,
+          details: `Replaced GLB binary for "${car.name}".`,
+        });
+      }
+      res.json({ ok: true, car: serializePublicCar(car) });
     }
   );
 
   // Import car from external URL directly into server catalog
-  app.post('/api/admin/cars/from-url', requireAdmin, async (req, res) => {
+  app.post('/api/admin/cars/from-url', requirePerm('cars'), async (req, res) => {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
     if (!rawUrl) {
       res.status(400).json({ error: 'Please provide a valid car model URL.' });
@@ -845,9 +2150,13 @@ async function startServer() {
       const cleanPath = rawUrl.split('?')[0].split('#')[0];
       const extMatch = cleanPath.match(/\.(glb|gltf|obj|stl)$/i);
       const format = normalizeFormat(req.body?.format || extMatch?.[1] || 'glb');
+      if (!validateModelMagic(buf, format)) {
+        res.status(400).json({ error: `Remote file is not a valid ${format.toUpperCase()} model.` });
+        return;
+      }
       const fallbackName = cleanPath.split('/').pop()?.replace(/\.(glb|gltf|obj|stl)$/i, '') || 'Imported Car';
       const name = sanitizeString(req.body?.name, fallbackName, 64);
-      const category = sanitizeString(req.body?.category, 'GT Class', 32);
+      const category = sanitizeString(req.body?.category, 'Supercars', 32);
 
       const id = `car-${crypto.randomUUID().slice(0, 12)}`;
       const fileName = `${crypto.randomUUID()}.${format}`;
@@ -873,20 +2182,44 @@ async function startServer() {
         topSpeed: Math.round(clampNum(req.body?.topSpeed, 1, 10, 7)),
         acceleration: Math.round(clampNum(req.body?.acceleration, 1, 10, 7)),
         handling: Math.round(clampNum(req.body?.handling, 1, 10, 7)),
-        published: true,
+        braking: Math.round(clampNum(req.body?.braking, 1, 10, 7)),
+        powerHp: Math.round(clampNum(req.body?.powerHp, 80, 2500, 620)),
+        weightKg: Math.round(clampNum(req.body?.weightKg, 600, 3500, 1420)),
+        price: Math.round(clampNum(req.body?.price, 0, 50_000_000, 250000)),
+        rarity: 'RARE',
+        stars: 4,
+        ownershipMode: 'purchasable',
+        published: false,
         sourceLabel: `${hostname} · ${format.toUpperCase()}`,
         createdAt: Date.now(),
       };
       const catalog = readCatalog();
+      const uploadPos = getNextCarUploadPosition(catalog.cars);
+      item.upgradeConfig = buildDefaultCarUpgradeConfig(uploadPos, item.topSpeed, catalog.upgradePolicy, item.rarity);
       catalog.cars.unshift(item);
       writeCatalog(catalog);
-      res.status(201).json({ ok: true, car: serializePublicCar(item) });
+      const actor = getRequestAdmin(req);
+      if (actor) {
+        appendAuditLog({
+          actor: actor.username,
+          role: actor.role,
+          action: 'car.import_url',
+          target: item.id,
+          details: `Imported "${item.name}" #${uploadPos} (Max Lv ${item.upgradeConfig.maxLevel}) from ${hostname}.`,
+        });
+      }
+      res.status(201).json({ ok: true, car: serializePublicCar(item, uploadPos, catalog.upgradePolicy) });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to import car from URL.' });
     }
   });
 
   app.patch('/api/admin/cars/:id', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'cars') && !roleHasPermission(actor.role, 'pricing')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
     const catalog = readCatalog();
     const car = catalog.cars.find((c) => c.id === req.params.id);
     if (!car) {
@@ -900,15 +2233,227 @@ async function startServer() {
       car.yawOffsetDeg = Number(req.body.yawOffsetDeg);
     }
     if (req.body?.scale !== undefined) car.scale = clampNum(req.body.scale, 0.3, 3.0, car.scale);
-    if (req.body?.topSpeed !== undefined) car.topSpeed = Math.round(clampNum(req.body.topSpeed, 1, 10, car.topSpeed));
-    if (req.body?.acceleration !== undefined) car.acceleration = Math.round(clampNum(req.body.acceleration, 1, 10, car.acceleration));
-    if (req.body?.handling !== undefined) car.handling = Math.round(clampNum(req.body.handling, 1, 10, car.handling));
+    if (req.body?.topSpeed !== undefined) car.topSpeed = Math.round(clampNum(req.body.topSpeed, 1, 10, car.topSpeed) * 10) / 10;
+    if (req.body?.acceleration !== undefined) car.acceleration = Math.round(clampNum(req.body.acceleration, 1, 10, car.acceleration) * 10) / 10;
+    if (req.body?.handling !== undefined) car.handling = Math.round(clampNum(req.body.handling, 1, 10, car.handling) * 10) / 10;
+    if (req.body?.braking !== undefined) car.braking = Math.round(clampNum(req.body.braking, 1, 10, car.braking ?? 7) * 10) / 10;
+    if (req.body?.tireGrip !== undefined) car.tireGrip = Math.round(clampNum(req.body.tireGrip, 1, 10, car.tireGrip ?? car.handling) * 10) / 10;
+    if (req.body?.suspension !== undefined) car.suspension = Math.round(clampNum(req.body.suspension, 1, 10, car.suspension ?? car.handling) * 10) / 10;
+    if (req.body?.gearbox !== undefined) car.gearbox = Math.round(clampNum(req.body.gearbox, 1, 10, car.gearbox ?? car.acceleration) * 10) / 10;
+    if (req.body?.baseTopSpeedKmh !== undefined) car.baseTopSpeedKmh = Math.round(clampNum(req.body.baseTopSpeedKmh, 120, 450, car.baseTopSpeedKmh ?? 260));
+    if (req.body?.torqueNm !== undefined) car.torqueNm = Math.round(clampNum(req.body.torqueNm, 100, 2400, car.torqueNm ?? 560));
+    if (req.body?.performanceRating !== undefined) car.performanceRating = Math.round(clampNum(req.body.performanceRating, 100, 999, car.performanceRating ?? 600));
+    if (req.body?.vehicleNumber !== undefined) car.vehicleNumber = Math.round(clampNum(req.body.vehicleNumber, 1, 500, car.vehicleNumber ?? 1));
+    if (req.body?.powerHp !== undefined) car.powerHp = Math.round(clampNum(req.body.powerHp, 80, 2500, car.powerHp ?? 620));
+    if (req.body?.weightKg !== undefined) car.weightKg = Math.round(clampNum(req.body.weightKg, 600, 3500, car.weightKg ?? 1420));
+    if (req.body?.engineSpec !== undefined) car.engineSpec = sanitizeString(req.body.engineSpec, car.engineSpec || 'V8', 48);
+    if (req.body?.price !== undefined) {
+      const nextPrice = Math.round(clampNum(req.body.price, 0, 50_000_000, car.price ?? 250000));
+      if (car.price !== nextPrice) {
+        car.previousPrice = car.price ?? nextPrice;
+        car.priceUpdatedAt = Date.now();
+      }
+      car.price = nextPrice;
+    }
+    if (req.body?.rarity !== undefined) car.rarity = sanitizeString(req.body.rarity, car.rarity || 'RARE', 16).toUpperCase();
+    if (req.body?.stars !== undefined) car.stars = Math.round(clampNum(req.body.stars, 1, 5, car.stars ?? 4));
+    if (req.body?.ownershipMode !== undefined && ALLOWED_OWNERSHIP_MODES.has(req.body.ownershipMode)) {
+      car.ownershipMode = req.body.ownershipMode;
+      car.isStarter = req.body.ownershipMode === 'free';
+    }
+    if (req.body?.manualOverride !== undefined) car.manualOverride = Boolean(req.body.manualOverride);
     if (req.body?.published !== undefined) car.published = Boolean(req.body.published);
     writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'car.update',
+      target: car.id,
+      details: `Updated "${car.name}" (price: ${car.price ?? 0}, live: ${car.published}).`,
+    });
     res.json({ ok: true, car: serializePublicCar(car) });
   });
 
-  app.delete('/api/admin/cars/:id', requireAdmin, (req, res) => {
+  // Bulk edit GLB car prices (preserves IDs, GLBs, textures, upgrades, and player ownership)
+  app.post('/api/admin/cars/pricing/bulk', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'cars') && !roleHasPermission(actor.role, 'pricing')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const updates = Array.isArray(req.body?.updates) ? req.body.updates : [];
+    if (updates.length === 0) {
+      res.status(400).json({ error: 'No price updates provided.' });
+      return;
+    }
+    const catalog = readCatalog();
+    const byId = new Map(catalog.cars.map((c) => [c.id, c]));
+    let updatedCount = 0;
+    const now = Date.now();
+    for (const u of updates.slice(0, 500)) {
+      if (!u || typeof u.id !== 'string') continue;
+      const car = byId.get(u.id);
+      if (!car) continue;
+      const nextPrice = Math.round(clampNum(u.price, 0, 50_000_000, car.price ?? 250000));
+      if (car.price !== nextPrice) {
+        car.previousPrice = car.price ?? nextPrice;
+        car.priceUpdatedAt = now;
+        car.price = nextPrice;
+        car.manualOverride = true;
+        updatedCount++;
+      }
+      if (u.ownershipMode !== undefined && ALLOWED_OWNERSHIP_MODES.has(u.ownershipMode)) {
+        car.ownershipMode = u.ownershipMode;
+        car.isStarter = u.ownershipMode === 'free';
+      }
+    }
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'car.pricing_bulk',
+      target: 'cars',
+      details: `Updated prices for ${updatedCount} GLB vehicles (preserved models, upgrades & player data).`,
+    });
+    const posMap = new Map(
+      [...catalog.cars]
+        .sort((a, b) => (a.vehicleNumber ?? a.upgradeConfig?.uploadPosition ?? a.createdAt) - (b.vehicleNumber ?? b.upgradeConfig?.uploadPosition ?? b.createdAt))
+        .map((c, idx) => [c.id, idx + 1])
+    );
+    res.json({
+      ok: true,
+      updatedCount,
+      cars: catalog.cars.map((c) => serializePublicCar(c, posMap.get(c.id) || 1, catalog.upgradePolicy)),
+    });
+  });
+
+  // Auto-assign progressive prices across existing imported GLB cars by import order + category + performance + rarity
+  app.post('/api/admin/cars/pricing/auto-assign', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'cars') && !roleHasPermission(actor.role, 'pricing')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const onlyNonManual = Boolean(req.body?.onlyNonManual);
+    const preferredStarterId = typeof req.body?.starterCarId === 'string' ? req.body.starterCarId.trim() : '';
+    const catalog = readCatalog();
+    const ordered = [...catalog.cars].sort((a, b) => {
+      const ka = a.vehicleNumber ?? a.upgradeConfig?.uploadPosition ?? Number.MAX_SAFE_INTEGER;
+      const kb = b.vehicleNumber ?? b.upgradeConfig?.uploadPosition ?? Number.MAX_SAFE_INTEGER;
+      return ka !== kb ? ka - kb : a.createdAt - b.createdAt;
+    });
+
+    const starterTarget =
+      (preferredStarterId && ordered.find((c) => c.id === preferredStarterId)) ||
+      (catalog.settings.defaultStarterCarId && ordered.find((c) => c.id === catalog.settings.defaultStarterCarId)) ||
+      ordered.find((c) => c.isStarter || c.ownershipMode === 'free') ||
+      ordered[0] ||
+      null;
+
+    const now = Date.now();
+    let updatedCount = 0;
+    let lastNonStarterPrice = 0;
+
+    ordered.forEach((car, idx) => {
+      const pos = idx + 1;
+      const isOneStarter = Boolean(starterTarget && car.id === starterTarget.id);
+      if (onlyNonManual && car.manualOverride && !isOneStarter) {
+        if ((car.price ?? 0) > lastNonStarterPrice) lastNonStarterPrice = car.price ?? 0;
+        return;
+      }
+
+      let nextPrice = computeOrganizedGlbCarPrice({
+        orderIndex: pos,
+        totalCount: ordered.length,
+        isStarter: isOneStarter,
+        category: car.category,
+        rarity: car.rarity,
+        topSpeed: car.topSpeed,
+        acceleration: car.acceleration,
+        handling: car.handling,
+        powerHp: car.powerHp,
+        baseTopSpeedKmh: car.baseTopSpeedKmh,
+      });
+
+      if (!isOneStarter) {
+        // Ensure monotonically non-decreasing progression along import order so no cars collapse to identical flat prices
+        if (nextPrice <= lastNonStarterPrice) {
+          const step = nextPrice >= 500_000 ? 10_000 : 2_500;
+          nextPrice = lastNonStarterPrice + step;
+        }
+        lastNonStarterPrice = nextPrice;
+      }
+
+      const nextOwnership: CarOwnershipMode = isOneStarter ? 'free' : car.ownershipMode === 'restricted' ? 'restricted' : 'purchasable';
+      if (car.price !== nextPrice || car.ownershipMode !== nextOwnership || Boolean(car.isStarter) !== isOneStarter) {
+        car.previousPrice = car.price ?? nextPrice;
+        car.priceUpdatedAt = now;
+        car.price = nextPrice;
+        car.ownershipMode = nextOwnership;
+        car.isStarter = isOneStarter;
+        if (!car.vehicleNumber) car.vehicleNumber = pos;
+        updatedCount++;
+      }
+    });
+
+    if (starterTarget) {
+      catalog.settings.defaultStarterCarId = starterTarget.id;
+    }
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'car.pricing_auto_assign',
+      target: 'cars',
+      details: `Auto-assigned progressive GLB prices for ${updatedCount} cars (Starter #${starterTarget?.name || 'none'} FREE).`,
+    });
+    res.json({
+      ok: true,
+      updatedCount,
+      starterCarId: starterTarget?.id || null,
+      cars: catalog.cars.map((c, i) => serializePublicCar(c, c.vehicleNumber || i + 1, catalog.upgradePolicy)),
+    });
+  });
+
+  // Restore previously saved prices (per-car subset or all)
+  app.post('/api/admin/cars/pricing/restore', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'cars') && !roleHasPermission(actor.role, 'pricing')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const targetIds = Array.isArray(req.body?.carIds)
+      ? new Set(req.body.carIds.filter((x: unknown): x is string => typeof x === 'string'))
+      : null;
+    const catalog = readCatalog();
+    let restoredCount = 0;
+    const now = Date.now();
+    for (const car of catalog.cars) {
+      if (targetIds && !targetIds.has(car.id)) continue;
+      if (typeof car.previousPrice === 'number' && Number.isFinite(car.previousPrice) && car.previousPrice !== car.price) {
+        const cur = car.price ?? car.previousPrice;
+        car.price = car.previousPrice;
+        car.previousPrice = cur;
+        car.priceUpdatedAt = now;
+        restoredCount++;
+      }
+    }
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'car.pricing_restore',
+      target: 'cars',
+      details: `Restored previous price for ${restoredCount} vehicle(s).`,
+    });
+    res.json({
+      ok: true,
+      restoredCount,
+      cars: catalog.cars.map((c, i) => serializePublicCar(c, c.vehicleNumber || i + 1, catalog.upgradePolicy)),
+    });
+  });
+
+  app.delete('/api/admin/cars/:id', requirePerm('cars'), (req, res) => {
     const catalog = readCatalog();
     const idx = catalog.cars.findIndex((c) => c.id === req.params.id);
     if (idx === -1) {
@@ -918,21 +2463,29 @@ async function startServer() {
     const [removed] = catalog.cars.splice(idx, 1);
     writeCatalog(catalog);
     removeConfinedFile(UPLOADS_CARS_DIR, removed.fileName);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'car.delete',
+      target: removed.id,
+      details: `Deleted car "${removed.name}".`,
+    });
     res.json({ ok: true });
   });
 
   // Upload map binary (.glb / .gltf / .obj / .stl)
   app.post(
     '/api/admin/maps',
-    requireAdmin,
+    requirePerm('tracks'),
     express.raw({ type: '*/*', limit: MAX_UPLOAD_BYTES }),
     (req, res) => {
       const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      if (bodyBuf.byteLength < 16) {
-        res.status(400).json({ error: 'Uploaded map file is empty or invalid.' });
+      const format = normalizeFormat(req.query.format);
+      if (!validateModelMagic(bodyBuf, format)) {
+        res.status(400).json({ error: `Uploaded map file is empty or not a valid ${format.toUpperCase()} model.` });
         return;
       }
-      const format = normalizeFormat(req.query.format);
       const name = sanitizeString(req.query.name, 'Custom Map', 64);
       const biomeRaw = typeof req.query.biome === 'string' ? req.query.biome.toLowerCase() : 'grandprix';
       const biome = ALLOWED_BIOMES.has(biomeRaw) ? biomeRaw : 'grandprix';
@@ -963,12 +2516,20 @@ async function startServer() {
       const catalog = readCatalog();
       catalog.maps.unshift(item);
       writeCatalog(catalog);
+      const actor = getRequestAdmin(req)!;
+      appendAuditLog({
+        actor: actor.username,
+        role: actor.role,
+        action: 'map.upload',
+        target: item.id,
+        details: `Uploaded 3D map "${item.name}" (${biome}).`,
+      });
       res.status(201).json({ ok: true, map: serializePublicMap(item) });
     }
   );
 
   // Import map from external URL directly into server catalog
-  app.post('/api/admin/maps/from-url', requireAdmin, async (req, res) => {
+  app.post('/api/admin/maps/from-url', requirePerm('tracks'), async (req, res) => {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
     if (!rawUrl) {
       res.status(400).json({ error: 'Please provide a valid map model URL.' });
@@ -979,6 +2540,10 @@ async function startServer() {
       const cleanPath = rawUrl.split('?')[0].split('#')[0];
       const extMatch = cleanPath.match(/\.(glb|gltf|obj|stl)$/i);
       const format = normalizeFormat(req.body?.format || extMatch?.[1] || 'glb');
+      if (!validateModelMagic(buf, format)) {
+        res.status(400).json({ error: `Remote file is not a valid ${format.toUpperCase()} model.` });
+        return;
+      }
       const fallbackName = cleanPath.split('/').pop()?.replace(/\.(glb|gltf|obj|stl)$/i, '') || 'Imported Map';
       const name = sanitizeString(req.body?.name, fallbackName, 64);
       const biomeRaw = typeof req.body?.biome === 'string' ? req.body.biome.toLowerCase() : 'grandprix';
@@ -1009,13 +2574,21 @@ async function startServer() {
       const catalog = readCatalog();
       catalog.maps.unshift(item);
       writeCatalog(catalog);
+      const actor = getRequestAdmin(req)!;
+      appendAuditLog({
+        actor: actor.username,
+        role: actor.role,
+        action: 'map.import_url',
+        target: item.id,
+        details: `Imported map "${item.name}" from ${hostname}.`,
+      });
       res.status(201).json({ ok: true, map: serializePublicMap(item) });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to import map from URL.' });
     }
   });
 
-  app.patch('/api/admin/maps/:id', requireAdmin, (req, res) => {
+  app.patch('/api/admin/maps/:id', requirePerm('tracks'), (req, res) => {
     const catalog = readCatalog();
     const map = catalog.maps.find((m) => m.id === req.params.id);
     if (!map) {
@@ -1031,10 +2604,18 @@ async function startServer() {
     }
     if (req.body?.published !== undefined) map.published = Boolean(req.body.published);
     writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'map.update',
+      target: map.id,
+      details: `Updated map "${map.name}".`,
+    });
     res.json({ ok: true, map: serializePublicMap(map) });
   });
 
-  app.delete('/api/admin/maps/:id', requireAdmin, (req, res) => {
+  app.delete('/api/admin/maps/:id', requirePerm('tracks'), (req, res) => {
     const catalog = readCatalog();
     const idx = catalog.maps.findIndex((m) => m.id === req.params.id);
     if (idx === -1) {
@@ -1044,32 +2625,53 @@ async function startServer() {
     const [removed] = catalog.maps.splice(idx, 1);
     writeCatalog(catalog);
     removeConfinedFile(UPLOADS_MAPS_DIR, removed.fileName);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'map.delete',
+      target: removed.id,
+      details: `Deleted map "${removed.name}".`,
+    });
     res.json({ ok: true });
   });
 
-  // Upload world environment prop binary (tree / house / shop / banner)
+  // Upload world environment / nature prop binary
   app.post(
     '/api/admin/props',
     requireAdmin,
     express.raw({ type: '*/*', limit: MAX_UPLOAD_BYTES }),
     (req, res) => {
+      const actor = getRequestAdmin(req)!;
+      if (!roleHasPermission(actor.role, 'nature') && !roleHasPermission(actor.role, 'env')) {
+        res.status(403).json({ error: 'Permission denied.' });
+        return;
+      }
       const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      if (bodyBuf.byteLength < 16) {
-        res.status(400).json({ error: 'Uploaded prop file is empty or invalid.' });
+      const format = normalizeFormat(req.query.format);
+      if (!validateModelMagic(bodyBuf, format)) {
+        res.status(400).json({ error: `Uploaded prop file is not a valid ${format.toUpperCase()} model.` });
         return;
       }
       const kindRaw = typeof req.query.kind === 'string' ? req.query.kind.toLowerCase() : '';
       if (!ALLOWED_PROP_KINDS.has(kindRaw as EnvPropKind)) {
-        res.status(400).json({ error: 'Invalid prop category (must be tree, house, shop, or banner).' });
+        res.status(400).json({ error: 'Invalid prop category.' });
         return;
       }
       const kind = kindRaw as EnvPropKind;
-      const format = normalizeFormat(req.query.format);
       const name = sanitizeString(req.query.name, `Custom ${kind}`, 64);
-      const scale = clampNum(req.query.scale, 0.25, 4.0, 1);
+      const subCategory = sanitizeString(req.query.subCategory, '', 32);
+      const scale = clampNum(req.query.scale, 0.2, 5.0, 1);
       const yawOffsetDeg = [0, 90, 180, 270].includes(Number(req.query.yawOffsetDeg))
         ? Number(req.query.yawOffsetDeg)
         : 0;
+      const collision = req.query.collision === 'true';
+      const lodRaw = String(req.query.lodLevel || 'auto');
+      const lodLevel = (['auto', 'low', 'medium', 'high'].includes(lodRaw) ? lodRaw : 'auto') as 'auto' | 'low' | 'medium' | 'high';
+      const density = clampNum(req.query.density, 0.1, 2.0, 1.0);
+      const assignedBiomes = typeof req.query.assignedBiomes === 'string'
+        ? req.query.assignedBiomes.split(',').map((s) => s.trim()).filter((b) => ALLOWED_BIOMES.has(b))
+        : [];
       const sourceLabel = sanitizeString(req.query.sourceLabel, `Admin · ${kind.toUpperCase()} · ${format.toUpperCase()}`, 48);
 
       const id = `prop-${crypto.randomUUID().slice(0, 12)}`;
@@ -1084,12 +2686,18 @@ async function startServer() {
       const item: StoredPropCatalogItem = {
         id,
         kind,
+        subCategory: subCategory || undefined,
         name,
         format,
         fileName,
         fileSize: bodyBuf.byteLength,
         scale,
         yawOffsetDeg,
+        collision,
+        lodLevel,
+        density,
+        assignedBiomes,
+        assignedCareerLevels: [],
         published: true,
         sourceLabel,
         createdAt: Date.now(),
@@ -1097,11 +2705,63 @@ async function startServer() {
       const catalog = readCatalog();
       catalog.props.unshift(item);
       writeCatalog(catalog);
+      appendAuditLog({
+        actor: actor.username,
+        role: actor.role,
+        action: 'prop.upload',
+        target: item.id,
+        details: `Uploaded ${kind} asset "${item.name}".`,
+      });
       res.status(201).json({ ok: true, prop: serializePublicProp(item) });
     }
   );
 
+  app.put(
+    '/api/admin/props/:id/file',
+    requireAdmin,
+    express.raw({ type: '*/*', limit: MAX_UPLOAD_BYTES }),
+    (req, res) => {
+      const actor = getRequestAdmin(req)!;
+      if (!roleHasPermission(actor.role, 'nature') && !roleHasPermission(actor.role, 'env')) {
+        res.status(403).json({ error: 'Permission denied.' });
+        return;
+      }
+      const catalog = readCatalog();
+      const prop = catalog.props.find((p) => p.id === req.params.id);
+      if (!prop) {
+        res.status(404).json({ error: 'Asset not found.' });
+        return;
+      }
+      const format = normalizeFormat(req.query.format || prop.format);
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!validateModelMagic(bodyBuf, format)) {
+        res.status(400).json({ error: 'Invalid 3D model file.' });
+        return;
+      }
+      const newFile = `${crypto.randomUUID()}.${format}`;
+      const dest = resolveConfinedFile(UPLOADS_PROPS_DIR, newFile);
+      if (!dest) {
+        res.status(400).json({ error: 'Invalid path.' });
+        return;
+      }
+      fs.writeFileSync(dest, bodyBuf);
+      const old = prop.fileName;
+      prop.fileName = newFile;
+      prop.format = format;
+      prop.fileSize = bodyBuf.byteLength;
+      writeCatalog(catalog);
+      removeConfinedFile(UPLOADS_PROPS_DIR, old);
+      appendAuditLog({ actor: actor.username, role: actor.role, action: 'prop.replace', target: prop.id, details: `Replaced file for "${prop.name}".` });
+      res.json({ ok: true, prop: serializePublicProp(prop) });
+    }
+  );
+
   app.patch('/api/admin/props/:id', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'nature') && !roleHasPermission(actor.role, 'env')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
     const catalog = readCatalog();
     const prop = catalog.props.find((p) => p.id === req.params.id);
     if (!prop) {
@@ -1112,16 +2772,37 @@ async function startServer() {
     if (typeof req.body?.kind === 'string' && ALLOWED_PROP_KINDS.has(req.body.kind as EnvPropKind)) {
       prop.kind = req.body.kind as EnvPropKind;
     }
-    if (req.body?.scale !== undefined) prop.scale = clampNum(req.body.scale, 0.25, 4.0, prop.scale);
+    if (req.body?.subCategory !== undefined) prop.subCategory = sanitizeString(req.body.subCategory, '', 32) || undefined;
+    if (req.body?.scale !== undefined) prop.scale = clampNum(req.body.scale, 0.2, 5.0, prop.scale);
     if (req.body?.yawOffsetDeg !== undefined && [0, 90, 180, 270].includes(Number(req.body.yawOffsetDeg))) {
       prop.yawOffsetDeg = Number(req.body.yawOffsetDeg);
     }
+    if (req.body?.collision !== undefined) prop.collision = Boolean(req.body.collision);
+    if (['auto', 'low', 'medium', 'high'].includes(String(req.body?.lodLevel || ''))) {
+      prop.lodLevel = req.body.lodLevel;
+    }
+    if (req.body?.density !== undefined) prop.density = clampNum(req.body.density, 0.1, 2.0, prop.density ?? 1);
+    if (Array.isArray(req.body?.assignedBiomes)) {
+      prop.assignedBiomes = req.body.assignedBiomes.filter((b: unknown): b is string => typeof b === 'string' && ALLOWED_BIOMES.has(b));
+    }
+    if (Array.isArray(req.body?.assignedCareerLevels)) {
+      prop.assignedCareerLevels = req.body.assignedCareerLevels
+        .map((n: unknown) => Math.round(Number(n)))
+        .filter((n: number) => Number.isFinite(n) && n >= 1 && n <= 100)
+        .slice(0, 100);
+    }
     if (req.body?.published !== undefined) prop.published = Boolean(req.body.published);
     writeCatalog(catalog);
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'prop.update', target: prop.id, details: `Updated "${prop.name}".` });
     res.json({ ok: true, prop: serializePublicProp(prop) });
   });
 
   app.delete('/api/admin/props/:id', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'nature') && !roleHasPermission(actor.role, 'env')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
     const catalog = readCatalog();
     const idx = catalog.props.findIndex((p) => p.id === req.params.id);
     if (idx === -1) {
@@ -1131,10 +2812,993 @@ async function startServer() {
     const [removed] = catalog.props.splice(idx, 1);
     writeCatalog(catalog);
     removeConfinedFile(UPLOADS_PROPS_DIR, removed.fileName);
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'prop.delete', target: removed.id, details: `Deleted "${removed.name}".` });
     res.json({ ok: true });
   });
 
-  app.patch('/api/admin/settings', requireAdmin, (req, res) => {
+  // =========================================================
+  // Hardened Bulk ZIP Inspect & Selective Import
+  // =========================================================
+  app.post(
+    '/api/admin/zip/inspect',
+    requirePerm('zip'),
+    express.raw({ type: '*/*', limit: 60 * 1024 * 1024 }),
+    async (req, res) => {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const catalog = readCatalog();
+      const existingNames = new Set([
+        ...catalog.cars.map((c) => c.name.toLowerCase()),
+        ...catalog.props.map((p) => p.name.toLowerCase()),
+        ...catalog.banners.map((b) => b.title.toLowerCase()),
+      ]);
+      const result = await inspectZipBuffer(buf, existingNames);
+      if (!result.valid) {
+        res.status(400).json({ error: result.error || 'Invalid ZIP package.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        totalUncompressed: result.totalUncompressed,
+        entries: result.entries,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/zip/import',
+    requirePerm('zip'),
+    express.raw({ type: '*/*', limit: 60 * 1024 * 1024 }),
+    async (req, res) => {
+      const actor = getRequestAdmin(req)!;
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buf.byteLength < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+        res.status(400).json({ error: 'Invalid ZIP archive.' });
+        return;
+      }
+      let selections: Array<{ path: string; category: string }> = [];
+      try {
+        const rawSel = typeof req.query.selections === 'string' ? req.query.selections : '[]';
+        const parsed = JSON.parse(rawSel) as unknown;
+        if (Array.isArray(parsed)) {
+          selections = parsed
+            .filter((x): x is { path: string; category: string } => Boolean(x && typeof x.path === 'string' && typeof x.category === 'string'))
+            .slice(0, 100);
+        }
+      } catch {
+        res.status(400).json({ error: 'Invalid selection payload.' });
+        return;
+      }
+      let zip: JSZip;
+      try {
+        zip = await JSZip.loadAsync(buf);
+      } catch {
+        res.status(400).json({ error: 'Unable to parse ZIP archive.' });
+        return;
+      }
+
+      const catalog = readCatalog();
+      const reportItems: Array<{ name: string; category: string; size: number; status: 'imported' | 'skipped' | 'rejected'; reason?: string }> = [];
+      let importedCount = 0;
+      let skippedCount = 0;
+      let rejectedCount = 0;
+      const sourceZipName = sanitizeString(req.query.fileName, 'package.zip', 64);
+
+      for (const sel of selections) {
+        if (!isZipPathSafe(sel.path) || sel.category === 'skip') {
+          skippedCount++;
+          reportItems.push({ name: path.posix.basename(sel.path), category: sel.category, size: 0, status: 'skipped', reason: 'Skipped or unsafe path.' });
+          continue;
+        }
+        const entry = zip.files[sel.path];
+        if (!entry || entry.dir) {
+          skippedCount++;
+          continue;
+        }
+        const baseName = path.posix.basename(sel.path);
+        const ext = path.posix.extname(baseName).toLowerCase();
+        const stem = sanitizeString(baseName.replace(/\.[^.]+$/, ''), 'Imported Asset', 64);
+        const data = await entry.async('nodebuffer');
+        if (data.byteLength > MAX_UPLOAD_BYTES) {
+          rejectedCount++;
+          reportItems.push({ name: stem, category: sel.category, size: data.byteLength, status: 'rejected', reason: 'Exceeds 45 MB limit.' });
+          continue;
+        }
+
+        if (sel.category === 'banner' || sel.category === 'shop') {
+          const magic = validateImageMagic(data);
+          if (!magic) {
+            rejectedCount++;
+            reportItems.push({ name: stem, category: sel.category, size: data.byteLength, status: 'rejected', reason: 'Invalid image signature (PNG/JPG/WEBP only).' });
+            continue;
+          }
+          const imgName = `${crypto.randomUUID()}.${magic}`;
+          const targetDir = sel.category === 'banner' ? UPLOADS_BANNERS_DIR : UPLOADS_SHOP_DIR;
+          const dest = resolveConfinedImageFile(targetDir, imgName);
+          if (!dest) {
+            rejectedCount++;
+            continue;
+          }
+          fs.writeFileSync(dest, data);
+          if (sel.category === 'banner') {
+            catalog.banners.unshift({
+              id: `bnr-${crypto.randomUUID().slice(0, 10)}`,
+              placement: 'main_menu',
+              title: stem,
+              description: `Imported from ${sourceZipName}`,
+              imageFileName: imgName,
+              imageUrl: `/api/files/banners/${imgName}`,
+              active: true,
+              published: false,
+              order: catalog.banners.length + 1,
+              createdAt: Date.now(),
+            });
+          } else {
+            catalog.shopItems.unshift({
+              id: `shp-${crypto.randomUUID().slice(0, 10)}`,
+              name: stem,
+              description: `Imported from ${sourceZipName}`,
+              category: 'seasonal',
+              thumbnailFileName: imgName,
+              thumbnailUrl: `/api/files/shop/${imgName}`,
+              coinPrice: 2500,
+              diamondPrice: 50,
+              diamondEnabled: false,
+              availability: 'available',
+              stock: null,
+              purchaseLimit: null,
+              published: false,
+              createdAt: Date.now(),
+            });
+          }
+          importedCount++;
+          reportItems.push({ name: stem, category: sel.category, size: data.byteLength, status: 'imported' });
+          continue;
+        }
+
+        const fmt = ext.replace(/^\./, '') as ModelFormat;
+        if (!ALLOWED_FORMATS.has(fmt) || !validateModelMagic(data, fmt)) {
+          rejectedCount++;
+          reportItems.push({ name: stem, category: sel.category, size: data.byteLength, status: 'rejected', reason: 'Invalid 3D model format/signature.' });
+          continue;
+        }
+
+        const modelFileName = `${crypto.randomUUID()}.${fmt}`;
+        if (sel.category === 'car') {
+          const dest = resolveConfinedFile(UPLOADS_CARS_DIR, modelFileName);
+          if (!dest) {
+            rejectedCount++;
+            continue;
+          }
+          fs.writeFileSync(dest, data);
+          const uploadPos = getNextCarUploadPosition(catalog.cars);
+          catalog.cars.unshift({
+            id: `car-${crypto.randomUUID().slice(0, 12)}`,
+            name: stem,
+            category: 'Supercars',
+            format: fmt,
+            fileName: modelFileName,
+            fileSize: data.byteLength,
+            defaultColor: '#e11d2a',
+            yawOffsetDeg: 0,
+            scale: 1,
+            topSpeed: 7,
+            acceleration: 7,
+            handling: 7,
+            braking: 7,
+            powerHp: 620,
+            weightKg: 1420,
+            price: 250000,
+            rarity: 'RARE',
+            stars: 4,
+            ownershipMode: 'purchasable',
+            published: false,
+            sourceLabel: `ZIP · ${sourceZipName}`,
+            createdAt: Date.now(),
+            upgradeConfig: buildDefaultCarUpgradeConfig(uploadPos, 7, catalog.upgradePolicy, 'RARE'),
+          });
+        } else {
+          const kind: EnvPropKind = ALLOWED_PROP_KINDS.has(sel.category as EnvPropKind)
+            ? (sel.category as EnvPropKind)
+            : 'environment';
+          const dest = resolveConfinedFile(UPLOADS_PROPS_DIR, modelFileName);
+          if (!dest) {
+            rejectedCount++;
+            continue;
+          }
+          fs.writeFileSync(dest, data);
+          catalog.props.unshift({
+            id: `prop-${crypto.randomUUID().slice(0, 12)}`,
+            kind,
+            name: stem,
+            format: fmt,
+            fileName: modelFileName,
+            fileSize: data.byteLength,
+            scale: 1,
+            yawOffsetDeg: 0,
+            collision: false,
+            lodLevel: 'auto',
+            density: 1,
+            assignedBiomes: [],
+            published: false,
+            sourceLabel: `ZIP · ${sourceZipName}`,
+            createdAt: Date.now(),
+          });
+        }
+        importedCount++;
+        reportItems.push({ name: stem, category: sel.category, size: data.byteLength, status: 'imported' });
+      }
+
+      writeCatalog(catalog);
+      const record = {
+        id: `zip-${crypto.randomUUID().slice(0, 10)}`,
+        fileName: sourceZipName,
+        totalFiles: selections.length,
+        importedCount,
+        skippedCount,
+        rejectedCount,
+        importedAt: Date.now(),
+        actor: actor.username,
+        items: reportItems,
+      };
+      appendZipImport(record);
+      appendAuditLog({
+        actor: actor.username,
+        role: actor.role,
+        action: 'zip.import',
+        target: sourceZipName,
+        details: `Imported ${importedCount}, skipped ${skippedCount}, rejected ${rejectedCount}.`,
+      });
+      res.status(201).json({ ok: true, report: record });
+    }
+  );
+
+  // =========================================================
+  // Banner Manager (10 Placements + Image Upload + Expiry)
+  // =========================================================
+  app.post(
+    '/api/admin/banners/image',
+    requirePerm('banners'),
+    express.raw({ type: '*/*', limit: MAX_IMAGE_BYTES }),
+    (req, res) => {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const ext = validateImageMagic(buf);
+      if (!ext) {
+        res.status(400).json({ error: 'Only valid PNG, JPG, or WEBP banner images are allowed.' });
+        return;
+      }
+      const fileName = `${crypto.randomUUID()}.${ext}`;
+      const dest = resolveConfinedImageFile(UPLOADS_BANNERS_DIR, fileName);
+      if (!dest) {
+        res.status(400).json({ error: 'Invalid file path.' });
+        return;
+      }
+      fs.writeFileSync(dest, buf);
+      res.status(201).json({ ok: true, fileName, imageUrl: `/api/files/banners/${fileName}` });
+    }
+  );
+
+  app.post('/api/admin/banners', requirePerm('banners'), (req, res) => {
+    const placement = String(req.body?.placement || 'main_menu');
+    if (!ALLOWED_BANNER_PLACEMENTS.has(placement)) {
+      res.status(400).json({ error: 'Invalid banner placement.' });
+      return;
+    }
+    const catalog = readCatalog();
+    const banner: StoredBannerItem = {
+      id: `bnr-${crypto.randomUUID().slice(0, 10)}`,
+      placement,
+      title: sanitizeString(req.body?.title, 'Featured Event', 80),
+      description: sanitizeString(req.body?.description, '', 240),
+      imageFileName: typeof req.body?.imageFileName === 'string' ? req.body.imageFileName : undefined,
+      imageUrl: typeof req.body?.imageUrl === 'string' && /^(\/api\/files\/banners\/|https:\/\/)/.test(req.body.imageUrl)
+        ? req.body.imageUrl.slice(0, 300)
+        : undefined,
+      startDate: typeof req.body?.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.startDate) ? req.body.startDate : undefined,
+      endDate: typeof req.body?.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.endDate) ? req.body.endDate : undefined,
+      active: req.body?.active !== false,
+      published: Boolean(req.body?.published),
+      order: Math.round(clampNum(req.body?.order, 1, 999, catalog.banners.length + 1)),
+      createdAt: Date.now(),
+    };
+    catalog.banners.push(banner);
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'banner.create', target: banner.id, details: `Created banner "${banner.title}" (${placement}).` });
+    res.status(201).json({ ok: true, banner });
+  });
+
+  app.patch('/api/admin/banners/:id', requirePerm('banners'), (req, res) => {
+    const catalog = readCatalog();
+    const b = catalog.banners.find((x) => x.id === req.params.id);
+    if (!b) {
+      res.status(404).json({ error: 'Banner not found.' });
+      return;
+    }
+    if (req.body?.placement && ALLOWED_BANNER_PLACEMENTS.has(req.body.placement)) b.placement = req.body.placement;
+    if (req.body?.title !== undefined) b.title = sanitizeString(req.body.title, b.title, 80);
+    if (req.body?.description !== undefined) b.description = sanitizeString(req.body.description, '', 240);
+    if (req.body?.startDate !== undefined) {
+      b.startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.startDate)) ? String(req.body.startDate) : undefined;
+    }
+    if (req.body?.endDate !== undefined) {
+      b.endDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.endDate)) ? String(req.body.endDate) : undefined;
+    }
+    if (req.body?.active !== undefined) b.active = Boolean(req.body.active);
+    if (req.body?.published !== undefined) b.published = Boolean(req.body.published);
+    if (req.body?.order !== undefined) b.order = Math.round(clampNum(req.body.order, 1, 999, b.order));
+    if (typeof req.body?.imageUrl === 'string' && /^(\/api\/files\/banners\/|https:\/\/)/.test(req.body.imageUrl)) {
+      b.imageUrl = req.body.imageUrl.slice(0, 300);
+    }
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'banner.update', target: b.id, details: `Updated banner "${b.title}" (published: ${b.published}).` });
+    res.json({ ok: true, banner: b });
+  });
+
+  app.delete('/api/admin/banners/:id', requirePerm('banners'), (req, res) => {
+    const catalog = readCatalog();
+    const idx = catalog.banners.findIndex((x) => x.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Banner not found.' });
+      return;
+    }
+    const [removed] = catalog.banners.splice(idx, 1);
+    writeCatalog(catalog);
+    if (removed.imageFileName) {
+      const target = resolveConfinedImageFile(UPLOADS_BANNERS_DIR, removed.imageFileName);
+      if (target && fs.existsSync(target)) fs.unlinkSync(target);
+    }
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'banner.delete', target: removed.id, details: `Deleted banner "${removed.title}".` });
+    res.json({ ok: true });
+  });
+
+  // =========================================================
+  // Shop Manager (CRUD + Thumbnail Upload)
+  // =========================================================
+  app.post(
+    '/api/admin/shop/image',
+    requirePerm('shop'),
+    express.raw({ type: '*/*', limit: MAX_IMAGE_BYTES }),
+    (req, res) => {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const ext = validateImageMagic(buf);
+      if (!ext) {
+        res.status(400).json({ error: 'Only valid PNG, JPG, or WEBP thumbnails are allowed.' });
+        return;
+      }
+      const fileName = `${crypto.randomUUID()}.${ext}`;
+      const dest = resolveConfinedImageFile(UPLOADS_SHOP_DIR, fileName);
+      if (!dest) {
+        res.status(400).json({ error: 'Invalid path.' });
+        return;
+      }
+      fs.writeFileSync(dest, buf);
+      res.status(201).json({ ok: true, fileName, thumbnailUrl: `/api/files/shop/${fileName}` });
+    }
+  );
+
+  app.post('/api/admin/shop', requirePerm('shop'), (req, res) => {
+    const category = String(req.body?.category || 'seasonal');
+    if (!ALLOWED_SHOP_CATEGORIES.has(category)) {
+      res.status(400).json({ error: 'Invalid shop category.' });
+      return;
+    }
+    const item: StoredShopItem = {
+      id: `shp-${crypto.randomUUID().slice(0, 10)}`,
+      name: sanitizeString(req.body?.name, 'New Shop Item', 64),
+      description: sanitizeString(req.body?.description, '', 240),
+      category,
+      thumbnailFileName: typeof req.body?.thumbnailFileName === 'string' ? req.body.thumbnailFileName : undefined,
+      thumbnailUrl: typeof req.body?.thumbnailUrl === 'string' && /^(\/api\/files\/shop\/|https:\/\/)/.test(req.body.thumbnailUrl)
+        ? req.body.thumbnailUrl.slice(0, 300)
+        : undefined,
+      linkedCarId: typeof req.body?.linkedCarId === 'string' ? sanitizeString(req.body.linkedCarId, '', 64) || undefined : undefined,
+      coinPrice: Math.round(clampNum(req.body?.coinPrice, 0, 50_000_000, 1500)),
+      diamondPrice: Math.round(clampNum(req.body?.diamondPrice, 0, 1_000_000, 0)),
+      diamondEnabled: Boolean(req.body?.diamondEnabled),
+      availability: ['available', 'limited', 'sold_out'].includes(req.body?.availability) ? req.body.availability : 'available',
+      stock: req.body?.stock === null || req.body?.stock === '' || req.body?.stock === undefined ? null : Math.max(0, Math.round(Number(req.body.stock) || 0)),
+      startDate: /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.startDate || '')) ? String(req.body.startDate) : undefined,
+      expiryDate: /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.expiryDate || '')) ? String(req.body.expiryDate) : undefined,
+      purchaseLimit: req.body?.purchaseLimit ? Math.max(1, Math.round(Number(req.body.purchaseLimit) || 1)) : null,
+      published: Boolean(req.body?.published),
+      createdAt: Date.now(),
+    };
+    const catalog = readCatalog();
+    catalog.shopItems.unshift(item);
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'shop.create', target: item.id, details: `Created shop item "${item.name}" (${item.coinPrice} coins).` });
+    res.status(201).json({ ok: true, item });
+  });
+
+  app.patch('/api/admin/shop/:id', requirePerm('shop'), (req, res) => {
+    const catalog = readCatalog();
+    const item = catalog.shopItems.find((s) => s.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Shop item not found.' });
+      return;
+    }
+    if (req.body?.name !== undefined) item.name = sanitizeString(req.body.name, item.name, 64);
+    if (req.body?.description !== undefined) item.description = sanitizeString(req.body.description, '', 240);
+    if (req.body?.category && ALLOWED_SHOP_CATEGORIES.has(req.body.category)) item.category = req.body.category;
+    if (req.body?.coinPrice !== undefined) item.coinPrice = Math.round(clampNum(req.body.coinPrice, 0, 50_000_000, item.coinPrice));
+    if (req.body?.diamondPrice !== undefined) item.diamondPrice = Math.round(clampNum(req.body.diamondPrice, 0, 1_000_000, item.diamondPrice));
+    if (req.body?.diamondEnabled !== undefined) item.diamondEnabled = Boolean(req.body.diamondEnabled);
+    if (['available', 'limited', 'sold_out'].includes(req.body?.availability)) item.availability = req.body.availability;
+    if ('stock' in (req.body || {})) {
+      item.stock = req.body.stock === null || req.body.stock === '' ? null : Math.max(0, Math.round(Number(req.body.stock) || 0));
+    }
+    if ('purchaseLimit' in (req.body || {})) {
+      item.purchaseLimit = req.body.purchaseLimit === null || req.body.purchaseLimit === '' ? null : Math.max(1, Math.round(Number(req.body.purchaseLimit) || 1));
+    }
+    if (req.body?.published !== undefined) item.published = Boolean(req.body.published);
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'shop.update', target: item.id, details: `Updated shop item "${item.name}".` });
+    res.json({ ok: true, item });
+  });
+
+  app.delete('/api/admin/shop/:id', requirePerm('shop'), (req, res) => {
+    const catalog = readCatalog();
+    const idx = catalog.shopItems.findIndex((s) => s.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Shop item not found.' });
+      return;
+    }
+    const [removed] = catalog.shopItems.splice(idx, 1);
+    writeCatalog(catalog);
+    if (removed.thumbnailFileName) {
+      const target = resolveConfinedImageFile(UPLOADS_SHOP_DIR, removed.thumbnailFileName);
+      if (target && fs.existsSync(target)) fs.unlinkSync(target);
+    }
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'shop.delete', target: removed.id, details: `Deleted shop item "${removed.name}".` });
+    res.json({ ok: true });
+  });
+
+  // =========================================================
+  // Career Level Overrides (1..100), Weather & Economy Config
+  // =========================================================
+  app.put('/api/admin/career/:level', requirePerm('career'), (req, res) => {
+    const level = Math.round(Number(req.params.level));
+    if (!Number.isFinite(level) || level < 1 || level > 100) {
+      res.status(400).json({ error: 'Career level must be between 1 and 100.' });
+      return;
+    }
+    const catalog = readCatalog();
+    const publishing = req.body?.published !== false;
+    const trackId = typeof req.body?.trackId === 'string' && req.body.trackId.trim()
+      ? sanitizeString(req.body.trackId, `career-track-${String(level).padStart(3, '0')}`, 64)
+      : `career-track-${String(level).padStart(3, '0')}`;
+    if (publishing && !trackId) {
+      res.status(400).json({ error: 'A career level cannot be published without an assigned track.' });
+      return;
+    }
+    const ov: StoredCareerOverride = {
+      level,
+      title: req.body?.title ? sanitizeString(req.body.title, `Level ${level}`, 64) : undefined,
+      trackId,
+      aiCount: req.body?.aiCount !== undefined ? Math.round(clampNum(req.body.aiCount, 0, 12, 5)) : undefined,
+      difficulty: ['easy', 'medium', 'hard'].includes(req.body?.difficulty) ? req.body.difficulty : undefined,
+      weatherPreset: req.body?.weatherPreset ? sanitizeString(req.body.weatherPreset, 'clear', 24) : undefined,
+      timeOfDay: req.body?.timeOfDay !== undefined ? clampNum(req.body.timeOfDay, 0, 24, 12) : undefined,
+      rain: req.body?.rain !== undefined ? clampNum(req.body.rain, 0, 1, 0) : undefined,
+      fog: req.body?.fog !== undefined ? clampNum(req.body.fog, 0, 1, 0.1) : undefined,
+      windSpeed: req.body?.windSpeed !== undefined ? clampNum(req.body.windSpeed, 0, 100, 10) : undefined,
+      baseCoins: req.body?.baseCoins !== undefined ? Math.round(clampNum(req.body.baseCoins, 100, 100000, 1000)) : undefined,
+      rewardDiamonds: req.body?.rewardDiamonds !== undefined ? Math.round(clampNum(req.body.rewardDiamonds, 0, 5000, 0)) : undefined,
+      objectiveText: req.body?.objectiveText ? sanitizeString(req.body.objectiveText, '', 120) : undefined,
+      disabled: Boolean(req.body?.disabled),
+      published: publishing,
+    };
+    catalog.careerOverrides[String(level)] = ov;
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'career.override', target: `level-${level}`, details: `Configured Career Level ${level} (${ov.weatherPreset || 'default'}).` });
+    res.json({ ok: true, override: ov });
+  });
+
+  app.delete('/api/admin/career/:level', requirePerm('career'), (req, res) => {
+    const level = String(Math.round(Number(req.params.level)));
+    const catalog = readCatalog();
+    delete catalog.careerOverrides[level];
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'career.reset', target: `level-${level}`, details: `Reset Career Level ${level} override to default.` });
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/admin/weather', requirePerm('weather'), (req, res) => {
+    const catalog = readCatalog();
+    const w = catalog.weatherOverrides;
+    if (req.body?.dynamicWeatherEnabled !== undefined) w.dynamicWeatherEnabled = Boolean(req.body.dynamicWeatherEnabled);
+    if (req.body?.transitionSpeed !== undefined) w.transitionSpeed = clampNum(req.body.transitionSpeed, 0.2, 3.0, w.transitionSpeed);
+    if (req.body?.rainIntensityScale !== undefined) w.rainIntensityScale = clampNum(req.body.rainIntensityScale, 0, 2.0, w.rainIntensityScale);
+    if (req.body?.fogDensityScale !== undefined) w.fogDensityScale = clampNum(req.body.fogDensityScale, 0, 2.0, w.fogDensityScale);
+    if (req.body?.windStrengthScale !== undefined) w.windStrengthScale = clampNum(req.body.windStrengthScale, 0, 2.0, w.windStrengthScale);
+    if (req.body?.visibilityScale !== undefined) w.visibilityScale = clampNum(req.body.visibilityScale, 0.4, 1.5, w.visibilityScale);
+    if (req.body?.roadGripScale !== undefined) w.roadGripScale = clampNum(req.body.roadGripScale, 0.5, 1.3, w.roadGripScale);
+    if (req.body?.wetEffectsScale !== undefined) w.wetEffectsScale = clampNum(req.body.wetEffectsScale, 0, 2.0, w.wetEffectsScale);
+    if (req.body?.lightingIntensityScale !== undefined) w.lightingIntensityScale = clampNum(req.body.lightingIntensityScale, 0.5, 1.6, w.lightingIntensityScale);
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'weather.update', target: 'global', details: `Updated global weather physics & visuals.` });
+    res.json({ ok: true, weatherOverrides: w });
+  });
+
+  app.patch('/api/admin/economy', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'economy') && !roleHasPermission(actor.role, 'pricing')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const catalog = readCatalog();
+    const { history, ...prevSnapshot } = catalog.economyConfig;
+    const ec = catalog.economyConfig;
+    if (Array.isArray(req.body?.dailyRewards7Day) && req.body.dailyRewards7Day.length === 7) {
+      ec.dailyRewards7Day = req.body.dailyRewards7Day.map((v: unknown) => Math.round(clampNum(v, 100, 100000, 1000)));
+    }
+    if (req.body?.mpPositionRewards && typeof req.body.mpPositionRewards === 'object') {
+      for (const k of ['1', '2', '3', '4', '5', '6', '7', '8']) {
+        if (k in req.body.mpPositionRewards) {
+          ec.mpPositionRewards[Number(k)] = Math.round(clampNum(req.body.mpPositionRewards[k], 0, 250000, ec.mpPositionRewards[Number(k)] || 1500));
+        }
+      }
+    }
+    if (req.body?.careerCleanRaceBonus !== undefined) ec.careerCleanRaceBonus = Math.round(clampNum(req.body.careerCleanRaceBonus, 0, 50000, ec.careerCleanRaceBonus));
+    if (req.body?.careerAllObjectivesBonus !== undefined) ec.careerAllObjectivesBonus = Math.round(clampNum(req.body.careerAllObjectivesBonus, 0, 50000, ec.careerAllObjectivesBonus));
+    if (req.body?.careerFirstCompletionBonus !== undefined) ec.careerFirstCompletionBonus = Math.round(clampNum(req.body.careerFirstCompletionBonus, 0, 100000, ec.careerFirstCompletionBonus));
+    if (req.body?.careerChampionshipBonus !== undefined) ec.careerChampionshipBonus = Math.round(clampNum(req.body.careerChampionshipBonus, 0, 250000, ec.careerChampionshipBonus));
+    if (req.body?.openWorldDiscoverCoins !== undefined) ec.openWorldDiscoverCoins = Math.round(clampNum(req.body.openWorldDiscoverCoins, 0, 50000, ec.openWorldDiscoverCoins));
+    if (req.body?.openWorldLandmarkCoins !== undefined) ec.openWorldLandmarkCoins = Math.round(clampNum(req.body.openWorldLandmarkCoins, 0, 50000, ec.openWorldLandmarkCoins));
+    if (req.body?.openWorldDistanceCoins !== undefined) ec.openWorldDistanceCoins = Math.round(clampNum(req.body.openWorldDistanceCoins, 0, 50000, ec.openWorldDistanceCoins));
+    if (req.body?.openWorldCleanBonus !== undefined) ec.openWorldCleanBonus = Math.round(clampNum(req.body.openWorldCleanBonus, 0, 50000, ec.openWorldCleanBonus));
+    if (req.body?.upgradePrices && typeof req.body.upgradePrices === 'object') {
+      for (const k of Object.keys(ec.upgradePrices)) {
+        if (k in req.body.upgradePrices) ec.upgradePrices[k] = Math.round(clampNum(req.body.upgradePrices[k], 0, 500000, ec.upgradePrices[k]));
+      }
+    }
+    if (req.body?.customizationPrices && typeof req.body.customizationPrices === 'object') {
+      for (const k of Object.keys(ec.customizationPrices)) {
+        if (k in req.body.customizationPrices) ec.customizationPrices[k] = Math.round(clampNum(req.body.customizationPrices[k], 0, 500000, ec.customizationPrices[k]));
+      }
+    }
+    ec.history = [
+      {
+        id: `ec-${crypto.randomUUID().slice(0, 8)}`,
+        timestamp: Date.now(),
+        actor: actor.username,
+        summary: sanitizeString(req.body?.summary, 'Updated economy & reward rates', 80),
+        snapshot: JSON.parse(JSON.stringify(prevSnapshot)),
+      },
+      ...(history || []),
+    ].slice(0, 20);
+    writeCatalog(catalog);
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'economy.update', target: 'economyConfig', details: 'Updated pricing/reward rates (player balances untouched).' });
+    res.json({ ok: true, economyConfig: ec });
+  });
+
+  app.post('/api/admin/economy/restore/:historyId', requirePerm('economy'), (req, res) => {
+    const catalog = readCatalog();
+    const found = catalog.economyConfig.history.find((h) => h.id === req.params.historyId);
+    if (!found) {
+      res.status(404).json({ error: 'History snapshot not found.' });
+      return;
+    }
+    catalog.economyConfig = {
+      ...JSON.parse(JSON.stringify(found.snapshot)),
+      history: catalog.economyConfig.history,
+    };
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'economy.restore', target: found.id, details: 'Restored previous pricing & reward configuration.' });
+    res.json({ ok: true, economyConfig: catalog.economyConfig });
+  });
+
+  // =========================================================
+  // Automatic Upgrade Progression Manager (100 GLB Cars)
+  // =========================================================
+  app.get('/api/admin/upgrade-progression', requireAdmin, (_req, res) => {
+    const catalog = readCatalog();
+    const orderedIds = [...catalog.cars].sort((a, b) => a.createdAt - b.createdAt).map((c) => c.id);
+    const posMap = new Map<string, number>();
+    orderedIds.forEach((id, i) => posMap.set(id, i + 1));
+    res.json({
+      upgradePolicy: catalog.upgradePolicy,
+      cars: catalog.cars.map((c) => serializePublicCar(c, posMap.get(c.id) || 1, catalog.upgradePolicy)),
+    });
+  });
+
+  app.patch('/api/admin/upgrade-progression', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'economy') && !roleHasPermission(actor.role, 'cars')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const catalog = readCatalog();
+    catalog.upgradePolicy = sanitizeUpgradePolicy({
+      ...catalog.upgradePolicy,
+      ...(req.body && typeof req.body === 'object' ? req.body : {}),
+    });
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'upgrade_policy.update',
+      target: 'upgradePolicy',
+      details: `Updated upgrade progression (${catalog.upgradePolicy.formulaMode}, base ${catalog.upgradePolicy.basePrice}, step ${catalog.upgradePolicy.priceStep}).`,
+    });
+    res.json({ ok: true, upgradePolicy: catalog.upgradePolicy });
+  });
+
+  app.post('/api/admin/upgrade-progression/recalculate', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'economy') && !roleHasPermission(actor.role, 'cars')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const respectManual = req.body?.respectManual !== false;
+    const catalog = readCatalog();
+    const ordered = [...catalog.cars].sort((a, b) => a.createdAt - b.createdAt);
+    let updatedCount = 0;
+    ordered.forEach((car, idx) => {
+      const pos = idx + 1;
+      if (respectManual && (car.manualOverride || car.upgradeConfig?.manualOverride)) return;
+      const nextCfg = buildDefaultCarUpgradeConfig(pos, car.topSpeed ?? 7, catalog.upgradePolicy, car.rarity);
+      car.upgradeConfig = {
+        ...nextCfg,
+        ...(car.upgradeConfig?.customPrices ? { customPrices: car.upgradeConfig.customPrices } : {}),
+        ...(car.upgradeConfig?.maxLevelByPart ? { maxLevelByPart: car.upgradeConfig.maxLevelByPart } : {}),
+      };
+      updatedCount++;
+    });
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'upgrade_policy.recalculate',
+      target: 'cars',
+      details: `Recalculated upgrade limits for ${updatedCount} cars (existing player upgrades preserved).`,
+    });
+    res.json({
+      ok: true,
+      updatedCount,
+      cars: catalog.cars.map((c, i) => serializePublicCar(c, i + 1, catalog.upgradePolicy)),
+    });
+  });
+
+  app.patch('/api/admin/cars/:id/upgrade-config', requireAdmin, (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    if (!roleHasPermission(actor.role, 'economy') && !roleHasPermission(actor.role, 'cars')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const catalog = readCatalog();
+    const car = catalog.cars.find((c) => c.id === req.params.id);
+    if (!car) {
+      res.status(404).json({ error: 'Car not found.' });
+      return;
+    }
+    const orderedIds = [...catalog.cars].sort((a, b) => a.createdAt - b.createdAt).map((c) => c.id);
+    const pos = orderedIds.indexOf(car.id) + 1;
+    const prev = ensureCarUpgradeConfig(car, Math.max(1, pos), catalog.upgradePolicy);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const nextPos = body.uploadPosition !== undefined ? Math.round(clampNum(body.uploadPosition, 1, 500, prev.uploadPosition)) : prev.uploadPosition;
+    const nextMax = body.maxLevel !== undefined
+      ? Math.round(clampNum(body.maxLevel, 1, 60, prev.maxLevel))
+      : computeMaxUpgradeLevelForPosition(nextPos, catalog.upgradePolicy);
+    const nextSpeed = body.maxSpeedAfterUpgradesKmh !== undefined
+      ? Math.round(clampNum(body.maxSpeedAfterUpgradesKmh, 150, 500, prev.maxSpeedAfterUpgradesKmh ?? computeDefaultMaxSpeedAfterUpgradesKmh(car.topSpeed, nextMax)))
+      : prev.maxSpeedAfterUpgradesKmh ?? computeDefaultMaxSpeedAfterUpgradesKmh(car.topSpeed, nextMax);
+    const nextPriceMult = body.priceMultiplier !== undefined
+      ? Number(clampNum(body.priceMultiplier, 0.25, 10, prev.priceMultiplier ?? 1).toFixed(2))
+      : prev.priceMultiplier ?? 1;
+    const nextGainMult = body.gainMultiplier !== undefined
+      ? Number(clampNum(body.gainMultiplier, 0.3, 3.0, prev.gainMultiplier ?? 1).toFixed(2))
+      : prev.gainMultiplier ?? 1;
+
+    const customPrices: Partial<Record<UpgradePartKey, number>> = { ...(prev.customPrices || {}) };
+    if (body.customPrices && typeof body.customPrices === 'object') {
+      for (const k of UPGRADE_PART_KEYS) {
+        if (k in body.customPrices) {
+          const val = Number(body.customPrices[k]);
+          if (Number.isFinite(val) && val > 0) {
+            customPrices[k] = Math.round(clampNum(val, 50, 500000, 500));
+          } else {
+            delete customPrices[k];
+          }
+        }
+      }
+    }
+
+    const maxLevelByPart: Partial<Record<UpgradePartKey, number>> = { ...(prev.maxLevelByPart || {}) };
+    if (body.maxLevelByPart && typeof body.maxLevelByPart === 'object') {
+      for (const k of UPGRADE_PART_KEYS) {
+        if (k in body.maxLevelByPart) {
+          const val = Number(body.maxLevelByPart[k]);
+          if (Number.isFinite(val) && val >= 1) {
+            maxLevelByPart[k] = Math.round(clampNum(val, 1, 60, nextMax));
+          } else {
+            delete maxLevelByPart[k];
+          }
+        }
+      }
+    }
+
+    car.upgradeConfig = {
+      uploadPosition: nextPos,
+      maxLevel: nextMax,
+      maxSpeedAfterUpgradesKmh: nextSpeed,
+      priceMultiplier: nextPriceMult,
+      gainMultiplier: nextGainMult,
+      manualOverride: body.manualOverride !== undefined ? Boolean(body.manualOverride) : true,
+      ...(Object.keys(customPrices).length > 0 ? { customPrices } : {}),
+      ...(Object.keys(maxLevelByPart).length > 0 ? { maxLevelByPart } : {}),
+    };
+    writeCatalog(catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'car.upgrade_config',
+      target: car.id,
+      details: `Updated upgrade config for "${car.name}" (#${nextPos}, Max Lv ${nextMax}, Max ${nextSpeed} km/h).`,
+    });
+    res.json({ ok: true, car: serializePublicCar(car, nextPos, catalog.upgradePolicy) });
+  });
+
+  // News & Announcements Manager
+  app.post('/api/admin/news', requirePerm('settings'), (req, res) => {
+    const catalog = readCatalog();
+    const cat = ['news', 'event', 'update', 'maintenance'].includes(req.body?.category) ? req.body.category : 'news';
+    const item: StoredNewsItem = {
+      id: `nws-${crypto.randomUUID().slice(0, 10)}`,
+      title: sanitizeString(req.body?.title, 'Announcement', 96),
+      body: sanitizeString(req.body?.body, '', 600),
+      category: cat,
+      published: req.body?.published !== false,
+      createdAt: Date.now(),
+    };
+    catalog.news.unshift(item);
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'news.create', target: item.id, details: `Published announcement "${item.title}".` });
+    res.status(201).json({ ok: true, item });
+  });
+
+  app.delete('/api/admin/news/:id', requirePerm('settings'), (req, res) => {
+    const catalog = readCatalog();
+    catalog.news = catalog.news.filter((n) => n.id !== req.params.id);
+    writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'news.delete', target: req.params.id, details: 'Deleted announcement.' });
+    res.json({ ok: true });
+  });
+
+  // Player Management & Support Tickets
+  app.get('/api/admin/players', requirePerm('players'), (req, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const all = Object.values(readPlayers()).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+    const filtered = q
+      ? all.filter((p) => p.playerName.toLowerCase().includes(q) || p.playerKey.toLowerCase().includes(q))
+      : all;
+    res.json({ players: filtered.slice(0, 200) });
+  });
+
+  app.patch('/api/admin/players/:playerKey', requirePerm('players'), (req, res) => {
+    const key = sanitizePlayerKey(req.params.playerKey);
+    const players = readPlayers();
+    const p = players[key];
+    if (!p) {
+      res.status(404).json({ error: 'Player record not found.' });
+      return;
+    }
+    if (['active', 'restricted', 'banned'].includes(req.body?.status)) {
+      p.status = req.body.status;
+    }
+    if (req.body?.restrictionReason !== undefined) {
+      p.restrictionReason = sanitizeString(req.body.restrictionReason, '', 160) || undefined;
+    }
+    if (req.body?.suspiciousFlag !== undefined) p.suspiciousFlag = Boolean(req.body.suspiciousFlag);
+    writePlayers(players);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'player.moderate', target: p.playerKey, details: `Set status=${p.status} for ${p.playerName}.` });
+    res.json({ ok: true, player: p });
+  });
+
+  app.get('/api/admin/support', requirePerm('support'), (_req, res) => {
+    res.json({ tickets: readSupportTickets() });
+  });
+
+  app.patch('/api/admin/support/:id', requirePerm('support'), (req, res) => {
+    const tickets = readSupportTickets();
+    const t = tickets.find((x) => x.id === req.params.id);
+    if (!t) {
+      res.status(404).json({ error: 'Ticket not found.' });
+      return;
+    }
+    if (['open', 'in_review', 'resolved'].includes(req.body?.status)) t.status = req.body.status;
+    if (req.body?.adminNote !== undefined) t.adminNote = sanitizeString(req.body.adminNote, '', 300);
+    t.updatedAt = Date.now();
+    writeSupportTickets(tickets);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'support.update', target: t.id, details: `Updated ticket status to ${t.status}.` });
+    res.json({ ok: true, ticket: t });
+  });
+
+  // Backup & Restore (Configuration & Asset Metadata ONLY — preserves player saves/wallets)
+  app.get('/api/admin/backups', requirePerm('settings'), (_req, res) => {
+    res.json({ backups: readBackupIndex() });
+  });
+
+  app.post('/api/admin/backups', requirePerm('settings'), (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const catalog = readCatalog();
+    const id = `bkp-${crypto.randomUUID().slice(0, 8)}`;
+    const fileName = `backup-${Date.now()}-${id}.json`;
+    const dest = resolveConfinedBackupFile(fileName);
+    if (!dest) {
+      res.status(500).json({ error: 'Unable to create backup file path.' });
+      return;
+    }
+    const payload = {
+      version: '3.0.0',
+      createdAt: Date.now(),
+      actor: actor.username,
+      catalog,
+      zipImports: readZipImports(),
+    };
+    const raw = JSON.stringify(payload, null, 2);
+    fs.writeFileSync(dest, raw, 'utf8');
+    const rec: BackupRecord = {
+      id,
+      fileName,
+      label: sanitizeString(req.body?.label, 'Manual Config Backup', 64),
+      sizeBytes: Buffer.byteLength(raw, 'utf8'),
+      createdAt: Date.now(),
+      actor: actor.username,
+      includes: ['cars', 'maps', 'props', 'banners', 'shopItems', 'careerOverrides', 'weatherOverrides', 'economyConfig', 'news', 'settings'],
+    };
+    const idx = readBackupIndex();
+    idx.unshift(rec);
+    writeBackupIndex(idx);
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'backup.create', target: fileName, details: `Created backup "${rec.label}" (${rec.sizeBytes} B).` });
+    res.status(201).json({ ok: true, backup: rec });
+  });
+
+  app.get('/api/admin/backups/:fileName/download', requirePerm('settings'), (req, res) => {
+    const dest = resolveConfinedBackupFile(req.params.fileName);
+    if (!dest || !fs.existsSync(dest)) {
+      res.status(404).json({ error: 'Backup not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(dest)}"`);
+    res.sendFile(dest);
+  });
+
+  app.post('/api/admin/backups/:fileName/restore', requirePerm('settings'), (req, res) => {
+    const dest = resolveConfinedBackupFile(req.params.fileName);
+    if (!dest || !fs.existsSync(dest)) {
+      res.status(404).json({ error: 'Backup not found.' });
+      return;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(dest, 'utf8')) as { catalog?: Partial<ServerCatalog> };
+      if (!parsed.catalog || typeof parsed.catalog !== 'object') {
+        res.status(400).json({ error: 'Backup archive is missing catalog configuration.' });
+        return;
+      }
+      const current = readCatalog();
+      const restored: ServerCatalog = {
+        ...current,
+        ...parsed.catalog,
+        settings: { ...DEFAULT_SETTINGS, ...(parsed.catalog.settings || {}) },
+        weatherOverrides: { ...DEFAULT_WEATHER_OVERRIDE, ...(parsed.catalog.weatherOverrides || {}) },
+        economyConfig: {
+          ...DEFAULT_ECONOMY_CONFIG,
+          ...(parsed.catalog.economyConfig || {}),
+          history: current.economyConfig.history,
+        },
+      };
+      writeCatalog(restored);
+      const actor = getRequestAdmin(req)!;
+      appendAuditLog({ actor: actor.username, role: actor.role, action: 'backup.restore', target: req.params.fileName, details: 'Restored configuration backup (player saves & wallets preserved).' });
+      res.json({ ok: true });
+    } catch {
+      res.status(400).json({ error: 'Backup file could not be parsed.' });
+    }
+  });
+
+  // Activity / Audit Logs
+  app.get('/api/admin/audit', requirePerm('logs'), (_req, res) => {
+    res.json({ logs: readAuditLogs().slice(0, 200) });
+  });
+
+  // Admin RBAC Accounts (Super Admin ONLY)
+  app.get('/api/admin/users', requireAdmin, (req, res) => {
+    const session = getRequestAdmin(req)!;
+    if (session.role !== 'super_admin') {
+      res.status(403).json({ error: 'Only Super Admin can manage administrator accounts.' });
+      return;
+    }
+    const list = readAdminAccounts().map(toPublicAdminAccount);
+    res.json({
+      roles: ALL_ADMIN_ROLES,
+      rolePermissions: ROLE_PERMISSIONS,
+      users: [
+        { id: 'primary-super', username: 'SuperAdmin', role: 'super_admin' as AdminRole, active: true, createdAt: 0, isEnvSuperAdmin: Boolean(getEnvAdminPassword()) },
+        ...list,
+      ],
+    });
+  });
+
+  app.post('/api/admin/users', requireAdmin, (req, res) => {
+    const session = getRequestAdmin(req)!;
+    if (session.role !== 'super_admin') {
+      res.status(403).json({ error: 'Only Super Admin can create administrator accounts.' });
+      return;
+    }
+    const username = sanitizeString(req.body?.username, '', 32).replace(/[^a-zA-Z0-9_.-]/g, '');
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const role = String(req.body?.role || 'support_admin') as AdminRole;
+    if (username.length < 3) {
+      res.status(400).json({ error: 'Username must be at least 3 characters (letters, numbers, _, ., -).' });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be 8–128 characters.' });
+      return;
+    }
+    if (!ALL_ADMIN_ROLES.includes(role)) {
+      res.status(400).json({ error: 'Invalid admin role.' });
+      return;
+    }
+    const accounts = readAdminAccounts();
+    if (accounts.some((a) => a.username.toLowerCase() === username.toLowerCase()) || username.toLowerCase() === 'superadmin') {
+      res.status(409).json({ error: 'An admin account with this username already exists.' });
+      return;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = hashPasswordScrypt(password, salt).toString('hex');
+    const acc: AdminAccountRecord = {
+      id: `adm-${crypto.randomUUID().slice(0, 10)}`,
+      username,
+      role,
+      salt,
+      hash,
+      active: true,
+      createdAt: Date.now(),
+    };
+    accounts.push(acc);
+    writeAdminAccounts(accounts);
+    appendAuditLog({ actor: session.username, role: session.role, action: 'admin.user_create', target: acc.username, details: `Created admin account with role ${acc.role}.` });
+    res.status(201).json({ ok: true, user: toPublicAdminAccount(acc) });
+  });
+
+  app.delete('/api/admin/users/:id', requireAdmin, (req, res) => {
+    const session = getRequestAdmin(req)!;
+    if (session.role !== 'super_admin') {
+      res.status(403).json({ error: 'Only Super Admin can remove administrator accounts.' });
+      return;
+    }
+    if (req.params.id === 'primary-super' || req.params.id === session.adminId) {
+      res.status(400).json({ error: 'Cannot delete the primary or currently active Super Admin account.' });
+      return;
+    }
+    const accounts = readAdminAccounts();
+    const target = accounts.find((a) => a.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Admin account not found.' });
+      return;
+    }
+    writeAdminAccounts(accounts.filter((a) => a.id !== req.params.id));
+    appendAuditLog({ actor: session.username, role: session.role, action: 'admin.user_delete', target: target.username, details: `Removed admin account (${target.role}).` });
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/admin/settings', requirePerm('settings'), (req, res) => {
     const catalog = readCatalog();
     const s = catalog.settings;
     if (req.body?.title !== undefined) s.title = sanitizeString(req.body.title, s.title, 40);
@@ -1144,7 +3808,7 @@ async function startServer() {
     }
     if (req.body?.defaultLaps !== undefined) s.defaultLaps = Math.round(clampNum(req.body.defaultLaps, 1, 10, s.defaultLaps));
     if (req.body?.defaultAiOpponents !== undefined) {
-      s.defaultAiOpponents = Math.round(clampNum(req.body.defaultAiOpponents, 0, 5, s.defaultAiOpponents));
+      s.defaultAiOpponents = Math.round(clampNum(req.body.defaultAiOpponents, 0, 12, s.defaultAiOpponents));
     }
     if (req.body?.allowWeatherChange !== undefined) s.allowWeatherChange = Boolean(req.body.allowWeatherChange);
     if (req.body?.allowMultiplayer !== undefined) s.allowMultiplayer = Boolean(req.body.allowMultiplayer);
@@ -1165,13 +3829,154 @@ async function startServer() {
         ? req.body.announcement.replace(/[<>]/g, '').trim().slice(0, 140)
         : '';
     }
+    if (req.body?.gameVersion !== undefined) s.gameVersion = sanitizeString(req.body.gameVersion, '3.0.0', 20);
+    if (req.body?.maintenanceMode !== undefined) s.maintenanceMode = Boolean(req.body.maintenanceMode);
+    if (req.body?.maintenanceMessage !== undefined) s.maintenanceMessage = sanitizeString(req.body.maintenanceMessage, '', 180);
+    if (req.body?.featuredCarId !== undefined) s.featuredCarId = sanitizeString(req.body.featuredCarId, 'builtin-gt3', 64);
+    if (req.body?.defaultStarterCarId !== undefined) s.defaultStarterCarId = sanitizeString(req.body.defaultStarterCarId, 'builtin-gt3', 64);
+    if (req.body?.defaultNewPlayerCoins !== undefined) s.defaultNewPlayerCoins = Math.round(clampNum(req.body.defaultNewPlayerCoins, 0, 1_000_000, 5000));
+    if (req.body?.garageEnvironment !== undefined) s.garageEnvironment = sanitizeString(req.body.garageEnvironment, 'luxury_showroom', 32);
+    if (req.body?.introEnabled !== undefined) s.introEnabled = Boolean(req.body.introEnabled);
+    if (req.body?.notificationsEnabled !== undefined) s.notificationsEnabled = Boolean(req.body.notificationsEnabled);
+    if (['low', 'medium', 'high', 'ultra'].includes(req.body?.defaultGraphicsQuality)) s.defaultGraphicsQuality = req.body.defaultGraphicsQuality;
+    if (req.body?.mobileControlsEnabled !== undefined) s.mobileControlsEnabled = Boolean(req.body.mobileControlsEnabled);
+    if (['buttons', 'wheel', 'tilt'].includes(req.body?.defaultSteeringMode)) s.defaultSteeringMode = req.body.defaultSteeringMode;
+    if (req.body?.defaultMasterVolume !== undefined) s.defaultMasterVolume = clampNum(req.body.defaultMasterVolume, 0, 1, 0.35);
+    if (req.body?.treeDensity !== undefined) s.treeDensity = clampNum(req.body.treeDensity, 0.2, 2.0, 1.0);
+    if (typeof req.body?.logoUrl === 'string' && (req.body.logoUrl === '' || /^(\/|https:\/\/)/.test(req.body.logoUrl))) {
+      s.logoUrl = req.body.logoUrl.slice(0, 300);
+    }
+    if (typeof req.body?.menuBackgroundUrl === 'string' && (req.body.menuBackgroundUrl === '' || /^(\/|https:\/\/)/.test(req.body.menuBackgroundUrl))) {
+      s.menuBackgroundUrl = req.body.menuBackgroundUrl.slice(0, 300);
+    }
     writeCatalog(catalog);
+    const actor = getRequestAdmin(req)!;
+    appendAuditLog({ actor: actor.username, role: actor.role, action: 'settings.update', target: 'gameSettings', details: `Updated settings (v${s.gameVersion}, maintenance: ${s.maintenanceMode}).` });
     res.json({ ok: true, settings: s });
   });
 
   // Health & active public room list endpoint
   app.get('/api/rooms', (_req, res) => {
     res.json({ rooms: serializePublicRooms() });
+  });
+
+  // =========================================================
+  // Shared IST Daily Rewards & Real Multiplayer Leaderboard
+  // =========================================================
+  app.get('/api/daily-reward/status', (req, res) => {
+    const playerKey = sanitizePlayerKey(req.query.playerKey);
+    const todayKey = getIstDateKey();
+    const nextResetMs = getMsUntilNextIstReset();
+    if (!playerKey) {
+      res.status(400).json({ error: 'Valid playerKey is required.' });
+      return;
+    }
+    const store = readEconomy();
+    const state = store.daily[playerKey] ?? { lastClaimDate: null, streak: 0, history: [] };
+    const claimedToday = state.lastClaimDate === todayKey;
+    const prevKey = getPreviousIstDateKey();
+    const currentStreak =
+      state.lastClaimDate === todayKey || state.lastClaimDate === prevKey ? state.streak : 0;
+    const nextDay = claimedToday
+      ? ((currentStreak % 7) + 1)
+      : ((currentStreak % 7) + 1);
+    res.json({
+      todayKey,
+      claimedToday,
+      streak: currentStreak,
+      nextDay,
+      nextRewardCoins: DAILY_REWARDS_7DAY[Math.max(0, Math.min(6, nextDay - 1))],
+      nextResetMs,
+      history: state.history.slice(0, 14),
+    });
+  });
+
+  app.post('/api/daily-reward/claim', (req, res) => {
+    const playerKey = sanitizePlayerKey(req.body?.playerKey);
+    if (!playerKey) {
+      res.status(400).json({ error: 'Valid playerKey is required.' });
+      return;
+    }
+    const todayKey = getIstDateKey();
+    const prevKey = getPreviousIstDateKey();
+    const store = readEconomy();
+    const existing = store.daily[playerKey] ?? { lastClaimDate: null, streak: 0, history: [] };
+    if (existing.lastClaimDate === todayKey) {
+      res.status(409).json({
+        error: 'Daily reward already claimed today (IST reset at 00:00 IST).',
+        claimedToday: true,
+        nextResetMs: getMsUntilNextIstReset(),
+        streak: existing.streak,
+        history: existing.history.slice(0, 14),
+      });
+      return;
+    }
+    const newStreak = existing.lastClaimDate === prevKey ? existing.streak + 1 : 1;
+    const day = ((newStreak - 1) % 7) + 1;
+    const coins = DAILY_REWARDS_7DAY[day - 1];
+    const item: DailyClaimHistoryItem = {
+      dateKey: todayKey,
+      day,
+      coins,
+      claimedAt: Date.now(),
+    };
+    const nextState: PlayerDailyState = {
+      lastClaimDate: todayKey,
+      streak: newStreak,
+      history: [item, ...(existing.history || [])].slice(0, 30),
+    };
+    store.daily[playerKey] = nextState;
+    writeEconomy(store);
+    res.json({
+      ok: true,
+      todayKey,
+      day,
+      streak: newStreak,
+      coins,
+      nextResetMs: getMsUntilNextIstReset(),
+      history: nextState.history.slice(0, 14),
+    });
+  });
+
+  app.get('/api/leaderboard', (_req, res) => {
+    res.json({ entries: readLeaderboard().slice(0, 50) });
+  });
+
+  app.post('/api/multiplayer/claim-reward', (req, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const playerKey = sanitizePlayerKey(req.body?.playerKey);
+    if (!token || !playerKey) {
+      res.status(400).json({ error: 'Invalid reward claim request.' });
+      return;
+    }
+    const now = Date.now();
+    for (const [k, v] of issuedRewardTokens.entries()) {
+      if (v.expiresAt <= now) issuedRewardTokens.delete(k);
+    }
+    const record = issuedRewardTokens.get(token);
+    if (!record) {
+      res.status(404).json({ error: 'Reward token not found or expired.' });
+      return;
+    }
+    if (record.playerKey !== playerKey) {
+      res.status(403).json({ error: 'Reward token does not belong to this player.' });
+      return;
+    }
+    if (record.consumed) {
+      res.status(409).json({ error: 'Reward already claimed.' });
+      return;
+    }
+    record.consumed = true;
+    res.json({
+      ok: true,
+      position: record.position,
+      baseCoins: record.baseCoins,
+      cleanBonus: record.cleanBonus,
+      championshipBonus: record.championshipBonus,
+      totalCoins: record.totalCoins,
+      roomId: record.roomId,
+      mode: record.mode,
+    });
   });
 
   // Admin-only external URL proxy for importing road data or 3D models
@@ -1216,7 +4021,11 @@ async function startServer() {
     const createPublicRoom = (msg: Record<string, unknown>): Room => {
       const roomId = generateRoomCode();
       const name = sanitizeString(msg.name, 'Driver', 20);
+      const playerKey = sanitizePlayerKey(msg.playerKey) || `guest-${clientId}`;
       const color = sanitizeColor(msg.color);
+      const modeRaw = String(msg.mode || 'quick_race') as MultiplayerMode;
+      const mode: MultiplayerMode = ALLOWED_MP_MODES.has(modeRaw) ? modeRaw : 'quick_race';
+      const isPrivate = Boolean(msg.isPrivate) || mode === 'private_room';
       const trackId = sanitizeString(msg.trackId, 'grandprix-01', 64);
       const customTrack = sanitizeCustomTrack(msg.customTrack);
       const trackName = sanitizeString(
@@ -1230,19 +4039,24 @@ async function startServer() {
 
       const member: Member = {
         id: clientId,
+        playerKey,
         name,
         color,
         isHost: true,
         ready: true,
         finished: false,
         finishTimeMs: null,
+        cleanRace: true,
         lap: 1,
         progress: 0,
+        rewardIssued: false,
         ws,
       };
       const room: Room = {
         roomId,
         roomName,
+        mode,
+        isPrivate,
         hostId: clientId,
         trackId,
         trackName,
@@ -1299,6 +4113,11 @@ async function startServer() {
 
       const type = String(msg.type || '');
 
+      if (type === 'ping') {
+        send({ type: 'pong', t: Number(msg.t) || Date.now() });
+        return;
+      }
+
       if (type === 'rooms:request') {
         send({ type: 'rooms:list', rooms: serializePublicRooms() });
         return;
@@ -1313,20 +4132,30 @@ async function startServer() {
       if (type === 'room:quickplay') {
         leaveCurrentRoom();
         const maxPlayers = Math.max(2, Math.min(8, readCatalog().settings.maxPlayersPerRoom || 8));
+        const requestedMode = ALLOWED_MP_MODES.has(String(msg.mode || '') as MultiplayerMode)
+          ? (String(msg.mode) as MultiplayerMode)
+          : null;
         const openLobby = Array.from(rooms.values()).find(
-          (r) => r.status === 'lobby' && r.members.size < maxPlayers
+          (r) =>
+            !r.isPrivate &&
+            r.status === 'lobby' &&
+            r.members.size < maxPlayers &&
+            (!requestedMode || requestedMode === 'quick_race' || r.mode === requestedMode)
         );
         if (openLobby) {
           const member: Member = {
             id: clientId,
+            playerKey: sanitizePlayerKey(msg.playerKey) || `guest-${clientId}`,
             name: sanitizeString(msg.name, 'Driver', 20),
             color: sanitizeColor(msg.color),
             isHost: false,
             ready: true,
             finished: false,
             finishTimeMs: null,
+            cleanRace: true,
             lap: 1,
             progress: 0,
+            rewardIssued: false,
             ws,
           };
           openLobby.members.set(clientId, member);
@@ -1354,14 +4183,17 @@ async function startServer() {
         }
         const member: Member = {
           id: clientId,
+          playerKey: sanitizePlayerKey(msg.playerKey) || `guest-${clientId}`,
           name: sanitizeString(msg.name, 'Driver', 20),
           color: sanitizeColor(msg.color),
           isHost: false,
           ready: true,
           finished: false,
           finishTimeMs: null,
+          cleanRace: true,
           lap: 1,
           progress: 0,
+          rewardIssued: false,
           ws,
         };
         room.members.set(clientId, member);
@@ -1415,8 +4247,10 @@ async function startServer() {
         for (const m of room.members.values()) {
           m.finished = false;
           m.finishTimeMs = null;
+          m.cleanRace = true;
           m.lap = 1;
           m.progress = 0;
+          m.rewardIssued = false;
         }
         broadcast(room, { type: 'room:state', room: serializeRoom(room) });
         broadcast(room, { type: 'race:countdown', value: 3 });
@@ -1463,7 +4297,7 @@ async function startServer() {
           yaw: Number(s.yaw) || 0,
           pitch: Number(s.pitch) || 0,
           roll: Number(s.roll) || 0,
-          speedKmh: Math.max(0, Math.min(400, Number(s.speedKmh) || 0)),
+          speedKmh: Math.max(0, Math.min(480, Number(s.speedKmh) || 0)),
           steerAngle: Math.max(-1, Math.min(1, Number(s.steerAngle) || 0)),
           braking: Boolean(s.braking),
           lap: Math.max(1, Math.min(20, Number(s.lap) || 1)),
@@ -1473,12 +4307,70 @@ async function startServer() {
           bestLapMs: s.bestLapMs !== null ? Number(s.bestLapMs) : null,
           lastUpdate: Date.now(),
         };
-        member.lap = safeState.lap;
-        member.progress = safeState.progress;
-        if (safeState.finished && !member.finished) {
-          member.finished = true;
-          member.finishTimeMs = safeState.finishTimeMs;
-          broadcast(room, { type: 'room:state', room: serializeRoom(room) });
+        if (typeof s.collisions === 'number' && s.collisions > 0) {
+          member.cleanRace = false;
+        }
+        member.lap = Math.max(member.lap, safeState.lap);
+        member.progress = Math.max(member.progress, safeState.progress);
+
+        if (safeState.finished && !member.finished && room.status === 'racing') {
+          const now = Date.now();
+          const serverElapsedMs = room.raceStartTime ? now - room.raceStartTime : 0;
+          // Anti-cheat validation: must have elapsed at least 8s since server GO and made progress
+          if (serverElapsedMs >= 8000 && member.progress >= 0.4) {
+            member.finished = true;
+            member.finishTimeMs = Math.max(serverElapsedMs, safeState.finishTimeMs ?? serverElapsedMs);
+
+            if (!member.rewardIssued) {
+              member.rewardIssued = true;
+              const finishedCount = Array.from(room.members.values()).filter((m) => m.finished).length;
+              const position = Math.max(1, Math.min(8, finishedCount));
+              const baseCoins = MP_POSITION_REWARDS[position] ?? 1500;
+              const cleanBonus = member.cleanRace ? 500 : 0;
+              const championshipBonus = room.mode === 'championship' && position === 1 ? 5000 : 0;
+              const totalCoins = baseCoins + cleanBonus + championshipBonus;
+              const token = crypto.randomBytes(18).toString('hex');
+              issuedRewardTokens.set(token, {
+                token,
+                playerKey: member.playerKey,
+                position,
+                baseCoins,
+                cleanBonus,
+                championshipBonus,
+                totalCoins,
+                finishTimeMs: member.finishTimeMs,
+                roomId: room.roomId,
+                mode: room.mode,
+                expiresAt: now + 10 * 60 * 1000,
+                consumed: false,
+              });
+              recordMultiplayerLeaderboard({
+                playerKey: member.playerKey,
+                name: member.name,
+                won: position === 1,
+                finishTimeMs: member.finishTimeMs,
+                coinsEarned: totalCoins,
+              });
+              send({
+                type: 'race:reward',
+                reward: {
+                  token,
+                  position,
+                  baseCoins,
+                  cleanBonus,
+                  championshipBonus,
+                  totalCoins,
+                  finishTimeMs: member.finishTimeMs,
+                  mode: room.mode,
+                },
+              });
+            }
+
+            if (Array.from(room.members.values()).every((m) => m.finished)) {
+              room.status = 'finished';
+            }
+            broadcast(room, { type: 'room:state', room: serializeRoom(room) });
+          }
         }
         broadcast(room, { type: 'player:state', state: safeState }, clientId);
         return;

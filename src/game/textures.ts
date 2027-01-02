@@ -944,3 +944,135 @@ export function createProceduralTextures(
     },
   };
 }
+
+export interface GarageFloorTextureSet {
+  floorMap: THREE.CanvasTexture;
+  floorNormalMap: THREE.CanvasTexture;
+  floorRoughnessMap: THREE.CanvasTexture;
+  floorAoMap: THREE.CanvasTexture;
+  turntableAoMap: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+export function createGarageFloorTextures(
+  maxAnisotropy: number,
+  highRes = true
+): GarageFloorTextureSet {
+  const size = highRes ? 512 : 256;
+  const rand = makeRand(448811);
+
+  const albedo = document.createElement('canvas');
+  albedo.width = size;
+  albedo.height = size;
+  const aCtx = albedo.getContext('2d')!;
+  const aImg = aCtx.createImageData(size, size);
+
+  const rough = document.createElement('canvas');
+  rough.width = size;
+  rough.height = size;
+  const rCtx = rough.getContext('2d')!;
+  const rImg = rCtx.createImageData(size, size);
+
+  const ao = document.createElement('canvas');
+  ao.width = size;
+  ao.height = size;
+  const aoCtx = ao.getContext('2d')!;
+  const aoImg = aoCtx.createImageData(size, size);
+
+  const height = new Float32Array(size * size);
+  const tiles = 2; // 2x2 architectural concrete slabs per repeat
+  const tilePx = size / tiles;
+  const jointHalf = Math.max(1.5, size / 220);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = y * size + x;
+      const px = idx * 4;
+
+      const tx = Math.floor(x / tilePx);
+      const ty = Math.floor(y / tilePx);
+      const lx = x - tx * tilePx;
+      const ly = y - ty * tilePx;
+      const edgeDist = Math.min(lx, tilePx - lx, ly, tilePx - ly);
+      const inJoint = edgeDist < jointHalf;
+      const nearBevel = edgeDist < jointHalf * 3.0;
+
+      // Multi-scale procedural mineral aggregate & brushed epoxy variation (strictly neutral monochrome)
+      const n1 = Math.sin(x * 0.045 + y * 0.031) * 0.5 + Math.cos(x * 0.023 - y * 0.052) * 0.5;
+      const n2 = (rand() - 0.5) * 2.0;
+      const slabTint = ((tx + ty) & 1) === 0 ? 1.0 : 0.94;
+
+      const hVal = inJoint
+        ? 0.14
+        : nearBevel
+          ? 0.42 + (edgeDist / (jointHalf * 3.0)) * 0.16
+          : 0.56 + n1 * 0.035 + n2 * 0.025;
+      height[idx] = Math.max(0, Math.min(1, hVal));
+
+      const baseLum = inJoint
+        ? 14
+        : Math.max(18, Math.min(44, Math.round((27 + n1 * 3.2 + n2 * 2.2) * slabTint)));
+      aImg.data[px] = baseLum;
+      aImg.data[px + 1] = Math.min(48, baseLum + 2);
+      aImg.data[px + 2] = Math.min(54, baseLum + 6);
+      aImg.data[px + 3] = 255;
+
+      const rVal = inJoint
+        ? 185
+        : nearBevel
+          ? 135
+          : Math.max(68, Math.min(126, Math.round(92 + n1 * 12 + n2 * 9)));
+      rImg.data[px] = rVal;
+      rImg.data[px + 1] = rVal;
+      rImg.data[px + 2] = rVal;
+      rImg.data[px + 3] = 255;
+
+      const aoVal = inJoint
+        ? 148
+        : nearBevel
+          ? Math.round(188 + (edgeDist / (jointHalf * 3.0)) * 60)
+          : Math.round(244 + n1 * 6);
+      aoImg.data[px] = aoVal;
+      aoImg.data[px + 1] = aoVal;
+      aoImg.data[px + 2] = aoVal;
+      aoImg.data[px + 3] = 255;
+    }
+  }
+
+  aCtx.putImageData(aImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  aoCtx.putImageData(aoImg, 0, 0);
+  const normalCanvas = heightToNormalCanvas(height, size, 1.45);
+
+  // Soft studio contact AO under & around the central turntable
+  const aoDisc = document.createElement('canvas');
+  aoDisc.width = 256;
+  aoDisc.height = 256;
+  const dCtx = aoDisc.getContext('2d')!;
+  const grad = dCtx.createRadialGradient(128, 128, 42, 128, 128, 126);
+  grad.addColorStop(0, 'rgba(0,0,0,0.82)');
+  grad.addColorStop(0.58, 'rgba(0,0,0,0.48)');
+  grad.addColorStop(0.84, 'rgba(0,0,0,0.16)');
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  dCtx.fillStyle = grad;
+  dCtx.fillRect(0, 0, 256, 256);
+
+  const floorMap = finalizeTex(albedo, maxAnisotropy, { srgb: true, repeat: [10, 10] });
+  const floorNormalMap = finalizeTex(normalCanvas, maxAnisotropy, { repeat: [10, 10] });
+  const floorRoughnessMap = finalizeTex(rough, maxAnisotropy, { repeat: [10, 10] });
+  const floorAoMap = finalizeTex(ao, maxAnisotropy, { repeat: [10, 10] });
+  const turntableAoMap = finalizeTex(aoDisc, 1, { clamp: true });
+
+  const all = [floorMap, floorNormalMap, floorRoughnessMap, floorAoMap, turntableAoMap];
+  return {
+    floorMap,
+    floorNormalMap,
+    floorRoughnessMap,
+    floorAoMap,
+    turntableAoMap,
+    dispose: () => {
+      for (const t of all) t.dispose();
+    },
+  };
+}
+

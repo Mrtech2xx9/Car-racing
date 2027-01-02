@@ -133,16 +133,16 @@ export function StartupScreen({
             showLogo ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-6 scale-95 opacity-0'
           }`}
         >
-          <div className="font-display text-4xl font-black italic tracking-[0.06em] text-transparent bg-clip-text bg-gradient-to-b from-white via-zinc-200 to-zinc-500 drop-shadow-[0_10px_28px_rgba(0,0,0,0.95)] sm:text-7xl">
+          <div className="font-display text-4xl font-black italic tracking-[0.06em] text-zinc-100 sm:text-7xl">
             DRAVYRON
           </div>
-          <div className="-mt-1 font-display text-2xl font-black italic tracking-[0.26em] text-transparent bg-clip-text bg-gradient-to-b from-red-400 via-red-600 to-red-800 drop-shadow-[0_6px_22px_rgba(220,38,38,0.45)] sm:-mt-2 sm:text-5xl">
+          <div className="-mt-1 font-display text-2xl font-black italic tracking-[0.26em] text-red-500 sm:-mt-2 sm:text-5xl">
             RACING
           </div>
         </div>
 
         <div
-          className={`mt-3 font-display text-[11px] font-semibold italic tracking-[0.38em] text-zinc-200 drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] transition-all duration-700 sm:mt-4 sm:text-sm ${
+          className={`mt-3 font-display text-[11px] font-semibold italic tracking-[0.38em] text-zinc-200 transition-all duration-700 sm:mt-4 sm:text-sm ${
             showTagline ? 'translate-y-0 opacity-100' : 'translate-y-3 opacity-0'
           }`}
         >
@@ -185,7 +185,7 @@ export function StartupScreen({
                 onPlayStartupAudio();
                 onEnter();
               }}
-              className="flex items-center gap-2 rounded-lg border border-amber-300/80 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 px-7 py-2.5 font-display text-xs font-black tracking-[0.2em] text-zinc-950 shadow-[0_0_26px_rgba(250,204,21,0.4)] hover:brightness-110 active:scale-95 sm:px-9 sm:text-sm"
+              className="flex items-center gap-2 rounded-lg border border-amber-300/80 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 px-7 py-2.5 font-display text-xs font-black tracking-[0.2em] text-zinc-950 shadow-[0_0_26px_rgba(250,204,21,0.4)] hover:border-white active:scale-95 sm:px-9 sm:text-sm"
             >
               PLAY NOW
               <ChevronRight className="h-4 w-4" />

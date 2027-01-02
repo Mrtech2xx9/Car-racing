@@ -34,12 +34,20 @@ import { LeaderboardEntry, RacingHud } from './components/RacingHud';
 import { SettingsPanel } from './components/SettingsPanel';
 import { StartupScreen } from './components/StartupScreen';
 import { WeatherPanel } from './components/WeatherPanel';
+import { computeCareerRewardBreakdown } from './game/careerData';
+import { isCarOwned, resolveStarterCar } from './game/carOwnership';
 import {
   fetchPublicCatalog,
+  purchaseCarUpgrade,
   serverCarToSpec,
   serverMapToTrack,
 } from './game/catalogClient';
-import { MultiplayerClient } from './game/multiplayerClient';
+import {
+  appendWalletTx,
+  getIstDateKey,
+  OPEN_WORLD_LANDMARKS,
+} from './game/economy';
+import { MultiplayerClient, MultiplayerRewardPayload } from './game/multiplayerClient';
 import {
   addXp,
   loadPlayerProfile,
@@ -49,11 +57,12 @@ import {
 } from './game/playerProfile';
 import { RacingSceneEngine } from './game/sceneEngine';
 import { loadImportedTracks, saveImportedTracks } from './game/trackImporter';
-import { BUILTIN_TRACKS, getTrackById } from './game/tracks';
+import { BUILTIN_TRACKS, CAREER_CHAMPIONSHIP_100, getTrackById } from './game/tracks';
 import {
   ActiveTab,
   AudioSettings,
   BIOME_META,
+  BannerItem,
   CameraMode,
   CarControls,
   CarCustomization,
@@ -61,22 +70,33 @@ import {
   CarTelemetry,
   CarUpgrades,
   CareerEvent,
+  CareerLevelOverride,
+  DEFAULT_CAR_UPGRADES,
   DEFAULT_GAME_SETTINGS,
   FULL_PERFORMANCE_PACKAGE_COST,
   GAME_MODES,
   GameMode,
   GameSettings,
   GraphicsSettings,
+  MultiplayerMode,
   MultiplayerRoomState,
+  NewsItem,
   PhysicsAssists,
   PublicRoomSummary,
   RaceResultSummary,
   RemoteRacerState,
   TrackDefinition,
   WEATHER_PRESETS,
+  WeatherOverrideConfig,
+  WeatherPresetId,
   WeatherSettings,
   WheelMapping,
 } from './game/types';
+import {
+  UPGRADE_PART_KEYS,
+  UpgradeProgressionPolicy,
+  resolveCarMaxLevel,
+} from './game/upgradeProgression';
 
 const CAMERA_MODES: CameraMode[] = [
   'chase',
@@ -170,6 +190,11 @@ export default function App() {
   const [settings, setSettings] = useState<GameSettings>(DEFAULT_GAME_SETTINGS);
   const [publishedMaps, setPublishedMaps] = useState<TrackDefinition[]>([]);
   const [publishedCars, setPublishedCars] = useState<CarModelSpec[]>([]);
+  const [catalogBanners, setCatalogBanners] = useState<BannerItem[]>([]);
+  const [catalogCareerOverrides, setCatalogCareerOverrides] = useState<Record<string, CareerLevelOverride>>({});
+  const [catalogWeatherOverrides, setCatalogWeatherOverrides] = useState<WeatherOverrideConfig | null>(null);
+  const [catalogUpgradePolicy, setCatalogUpgradePolicy] = useState<UpgradeProgressionPolicy | null>(null);
+  const [catalogNews, setCatalogNews] = useState<NewsItem[]>([]);
   const [playerCustomTracks, setPlayerCustomTracks] = useState<TrackDefinition[]>(() =>
     loadImportedTracks()
   );
@@ -220,10 +245,18 @@ export default function App() {
   const [wheelMapping, setWheelMapping] = useState<WheelMapping>({ fl: '', fr: '', rl: '', rr: '' });
 
   const [wsConnected, setWsConnected] = useState(false);
+  const [mpLatencyMs, setMpLatencyMs] = useState<number | null>(null);
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [room, setRoom] = useState<MultiplayerRoomState | null>(null);
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [roomError, setRoomError] = useState<string | null>(null);
+
+  const [dailyHistory, setDailyHistory] = useState<
+    Array<{ dateKey: string; day: number; coins: number; claimedAt: number }>
+  >([]);
+  const [dailyClaiming, setDailyClaiming] = useState(false);
+  const [dailyError, setDailyError] = useState<string | null>(null);
+  const [eventBanner, setEventBanner] = useState<string | null>(null);
 
   const [telemetry, setTelemetry] = useState<CarTelemetry>(INITIAL_TELEMETRY);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
@@ -236,6 +269,7 @@ export default function App() {
 
   const countdownTimerRef = useRef<number | null>(null);
   const goBannerTimerRef = useRef<number | null>(null);
+  const eventBannerTimerRef = useRef<number | null>(null);
   const activeCarRef = useRef<CarModelSpec | null>(activeCar);
   activeCarRef.current = activeCar;
   const selectedMapRef = useRef<TrackDefinition>(selectedMap);
@@ -244,18 +278,37 @@ export default function App() {
   publishedMapsRef.current = publishedMaps;
   const publishedCarsRef = useRef<CarModelSpec[]>(publishedCars);
   publishedCarsRef.current = publishedCars;
+  const weatherOverridesRef = useRef<WeatherOverrideConfig | null>(catalogWeatherOverrides);
+  weatherOverridesRef.current = catalogWeatherOverrides;
+  const upgradePolicyRef = useRef<UpgradeProgressionPolicy | null>(catalogUpgradePolicy);
+  upgradePolicyRef.current = catalogUpgradePolicy;
+  const careerOverridesRef = useRef<Record<string, CareerLevelOverride>>(catalogCareerOverrides);
+  careerOverridesRef.current = catalogCareerOverrides;
   const initialSettingsAppliedRef = useRef(false);
   const activeCareerEventRef = useRef<CareerEvent | null>(activeCareerEvent);
   activeCareerEventRef.current = activeCareerEvent;
   const profileRef = useRef<PlayerProfile>(profile);
   profileRef.current = profile;
+  const carColorRef = useRef<string>(carColor);
+  carColorRef.current = carColor;
   const activeModeRef = useRef<GameMode>(activeMode);
   activeModeRef.current = activeMode;
   const telemetryRef = useRef<CarTelemetry>(telemetry);
   telemetryRef.current = telemetry;
   const isRacingRef = useRef<boolean>(isRacing);
   isRacingRef.current = isRacing;
+  const inOpenWorldRef = useRef<boolean>(inOpenWorld);
+  inOpenWorldRef.current = inOpenWorld;
   const mapSyncMsRef = useRef<number>(0);
+  const owPoseSaveMsRef = useRef<number>(0);
+  const owDistAwardedKmRef = useRef<number>(0);
+  const pendingJoinCodeRef = useRef<string | null>(null);
+
+  const showEventBanner = useCallback((text: string) => {
+    setEventBanner(text);
+    if (eventBannerTimerRef.current) window.clearTimeout(eventBannerTimerRef.current);
+    eventBannerTimerRef.current = window.setTimeout(() => setEventBanner(null), 3200);
+  }, []);
 
   const isHost = Boolean(room && playerId && room.hostId === playerId);
   const isRoomGuest = Boolean(room && playerId && room.hostId !== playerId);
@@ -314,7 +367,7 @@ export default function App() {
   }, []);
 
   const syncMergedCarCatalog = useCallback(
-    async (mergedCars: CarModelSpec[], preferredId?: string | null) => {
+    async (mergedCars: CarModelSpec[], preferredId?: string | null, defaultStarterId?: string | null) => {
       const engine = engineRef.current;
       if (engine) {
         void engine.setImportedCarCatalog(mergedCars);
@@ -331,14 +384,44 @@ export default function App() {
         return;
       }
 
-      const currentCar = activeCarRef.current;
-      const targetId = preferredId || currentCar?.id || profileRef.current.selectedCarId;
-      const matchingCar = targetId ? mergedCars.find((c) => c.id === targetId) : undefined;
-      const nextCar = matchingCar || mergedCars[0];
+      // Enforce EXACTLY ONE free starter car per new player without altering existing player purchases
+      const starterCar = resolveStarterCar(mergedCars, defaultStarterId ?? settings.defaultStarterCarId);
+      const curProf = profileRef.current;
+      const catalogIds = new Set(mergedCars.map((c) => c.id));
+      const existingStarterValid = curProf.starterCarId && catalogIds.has(curProf.starterCarId)
+        ? curProf.starterCarId
+        : null;
+      const effectiveStarterId = existingStarterValid || starterCar?.id || null;
+      const hasAnyValidOwnedCar = curProf.ownedCarIds.some((id) => catalogIds.has(id));
 
-      // Avoid reloading the exact same car instance unnecessarily
+      if (effectiveStarterId && (!existingStarterValid || (!hasAnyValidOwnedCar && !curProf.ownedCarIds.includes(effectiveStarterId)))) {
+        updateProfile((p) => {
+          const nextOwned = p.ownedCarIds.includes(effectiveStarterId)
+            ? p.ownedCarIds
+            : [effectiveStarterId, ...p.ownedCarIds];
+          return {
+            ...p,
+            starterCarId: effectiveStarterId,
+            ownedCarIds: nextOwned,
+          };
+        });
+      }
+
+      const currentCar = activeCarRef.current;
+      const targetId = preferredId || currentCar?.id || profileRef.current.selectedCarId || effectiveStarterId;
+      const matchingCar = targetId ? mergedCars.find((c) => c.id === targetId) : undefined;
+      const starterFallback = effectiveStarterId ? mergedCars.find((c) => c.id === effectiveStarterId) : undefined;
+      const nextCar = matchingCar || starterFallback || mergedCars[0];
+
+      // Avoid reloading the exact same car instance unnecessarily (still refresh metadata/upgradeConfig)
       if (currentCar && currentCar.id === nextCar.id && currentCar.url === nextCar.url) {
         setActiveCar(nextCar);
+        if (engine) {
+          const carUpgrades = profileRef.current.perCarUpgrades?.[nextCar.id] || {
+            ...DEFAULT_CAR_UPGRADES,
+          };
+          engine.setCarUpgrades(carUpgrades);
+        }
         return;
       }
 
@@ -354,8 +437,16 @@ export default function App() {
             engine.setCarColor(specToLoad.defaultColor);
           }
           await engine.setPlayerCarModel(specToLoad);
+          const carUpgrades = profileRef.current.perCarUpgrades?.[specToLoad.id] || {
+            ...DEFAULT_CAR_UPGRADES,
+          };
+          engine.setCarUpgrades(carUpgrades);
           setActiveCar(specToLoad);
-          updateProfile((p) => ({ ...p, selectedCarId: specToLoad.id }));
+          updateProfile((p) => ({
+            ...p,
+            selectedCarId: specToLoad.id,
+            upgrades: carUpgrades,
+          }));
         } catch (err) {
           setCarError(err instanceof Error ? err.message : 'Unable to load imported car model.');
           engine.clearPlayerCar();
@@ -367,8 +458,45 @@ export default function App() {
         setActiveCar(specToLoad);
       }
     },
-    [updateProfile]
+    [updateProfile, settings.defaultStarterCarId]
   );
+
+  const applyWeatherScales = useCallback((w: WeatherSettings): WeatherSettings => {
+    const ov = weatherOverridesRef.current;
+    if (!ov) return w;
+    return {
+      ...w,
+      rain: Math.max(0, Math.min(1, w.rain * ov.rainIntensityScale)),
+      fog: Math.max(0, Math.min(1, w.fog * ov.fogDensityScale)),
+      windSpeed: Math.max(0, Math.min(100, w.windSpeed * ov.windStrengthScale)),
+    };
+  }, []);
+
+  const syncPlayerSnapshot = useCallback((p: PlayerProfile, recentRaceSummary?: string) => {
+    if (!p.playerKey) return;
+    void fetch('/api/player/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        playerKey: p.playerKey,
+        playerName: p.playerName,
+        level: p.level,
+        xp: p.xp,
+        credits: p.credits,
+        diamonds: p.diamonds,
+        totalRaces: p.totalRaces,
+        wins: p.wins,
+        careerCompleted: p.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length,
+        ownedCarIds: p.ownedCarIds,
+        perCarUpgrades: p.perCarUpgrades,
+        achievementsCount: p.achievementsUnlocked.length,
+        cleanRacesCount: p.cleanRacesCount ?? 0,
+        totalCoinsEarned: p.totalCoinsEarned ?? 0,
+        totalCoinsSpent: p.totalCoinsSpent ?? 0,
+        recentRaceSummary,
+      }),
+    }).catch(() => {});
+  }, []);
 
   const refreshCatalog = useCallback(async () => {
     const data = await fetchPublicCatalog();
@@ -380,12 +508,22 @@ export default function App() {
     setPublishedMaps(nextMaps);
     setPublishedCars(nextServerCars);
     publishedCarsRef.current = nextServerCars;
+    setCatalogBanners(data.banners || []);
+    setCatalogCareerOverrides(data.careerOverrides || {});
+    careerOverridesRef.current = data.careerOverrides || {};
+    setCatalogWeatherOverrides(data.weatherOverrides || null);
+    weatherOverridesRef.current = data.weatherOverrides || null;
+    const nextUpgradePolicy = data.upgradePolicy || null;
+    setCatalogUpgradePolicy(nextUpgradePolicy);
+    upgradePolicyRef.current = nextUpgradePolicy;
+    setCatalogNews(data.news || []);
 
     if (nextSettings.title) {
       document.title = nextSettings.title;
     }
 
     const engine = engineRef.current;
+    engine?.setUpgradePolicy(nextUpgradePolicy);
 
     if (!initialSettingsAppliedRef.current) {
       initialSettingsAppliedRef.current = true;
@@ -426,7 +564,7 @@ export default function App() {
     });
     engine?.setPublishedProps(data.props || []);
 
-    await syncMergedCarCatalog(nextServerCars);
+    await syncMergedCarCatalog(nextServerCars, null, nextSettings.defaultStarterCarId);
   }, [syncMergedCarCatalog]);
 
   const recordRaceResult = useCallback(
@@ -441,6 +579,9 @@ export default function App() {
       xpEarned: number;
       driftScoreOverride?: number;
       careerEventId?: string;
+      cleanRace?: boolean;
+      isMpServerVerified?: boolean;
+      mpBreakdown?: { baseCoins: number; cleanBonus: number; championshipBonus: number };
     }) => {
       const stats = engineRef.current?.getSessionStats() || {
         maxSpeedKmh: Math.round(telemetryRef.current.speedKmh),
@@ -450,8 +591,59 @@ export default function App() {
       const finalDrift = params.driftScoreOverride ?? stats.driftScore;
       const modeTitle = GAME_MODES.find((m) => m.id === params.mode)?.title || 'Race';
       const mapName = selectedMapRef.current.name;
+      const careerEv = activeCareerEventRef.current;
+      const cleanRace = params.cleanRace ?? (telemetryRef.current.collisions ?? 0) === 0;
+      const resultId = `res-${careerEv?.id || selectedMapRef.current.id}-${Math.round(params.completionTimeMs)}-${params.position}`;
+
+      const prevSnap = profileRef.current;
+      const alreadyClaimed = (prevSnap.claimedResultIds ?? []).includes(resultId);
+
+      let totalCoins = params.rewardCredits;
+      let totalDiamonds = 0;
+      let baseCoins = params.rewardCredits;
+      let positionBonus = 0;
+      let cleanRaceBonus = 0;
+      let objectivesBonus = 0;
+      let firstCompletionBonus = 0;
+      let championshipBonus = 0;
+      let starsEarned = params.won ? 3 : params.position <= 3 ? 2 : 1;
+      let hasNextLevel = false;
+
+      if (careerEv && careerEv.level && !params.isMpServerVerified) {
+        const firstTime = !prevSnap.completedCareerIds.includes(careerEv.id);
+        const allObjectives = params.position === 1 || (careerEv.mode === 'drift_challenge' && finalDrift >= careerEv.targetValue);
+        const breakdown = computeCareerRewardBreakdown({
+          level: careerEv.level,
+          position: params.position,
+          cleanRace,
+          allObjectives,
+          firstTimeCompletion: firstTime,
+          isChampionshipVictory: Boolean(careerEv.isChampionship && params.won),
+        });
+        baseCoins = breakdown.baseCoins;
+        positionBonus = breakdown.positionBonus;
+        cleanRaceBonus = breakdown.cleanRaceBonus;
+        objectivesBonus = breakdown.objectivesBonus;
+        firstCompletionBonus = breakdown.firstCompletionBonus;
+        championshipBonus = breakdown.championshipBonus;
+        totalCoins = breakdown.totalCoins;
+        totalDiamonds = breakdown.diamonds;
+        starsEarned = breakdown.stars;
+        hasNextLevel = careerEv.level < 100;
+      } else if (params.mpBreakdown) {
+        baseCoins = params.mpBreakdown.baseCoins;
+        cleanRaceBonus = params.mpBreakdown.cleanBonus;
+        championshipBonus = params.mpBreakdown.championshipBonus;
+        totalCoins = params.rewardCredits;
+      }
+
+      if (alreadyClaimed) {
+        totalCoins = 0;
+        totalDiamonds = 0;
+      }
 
       updateProfile((prev) => {
+        if ((prev.claimedResultIds ?? []).includes(resultId)) return prev;
         const nextXp = addXp(prev, params.xpEarned);
         const completed = new Set(prev.completedCareerIds);
         if (params.careerEventId) completed.add(params.careerEventId);
@@ -474,22 +666,62 @@ export default function App() {
           params.position >= 1 && (prev.bestPosition === null || params.position < prev.bestPosition)
             ? params.position
             : prev.bestPosition;
-        const careerEv = activeCareerEventRef.current;
-        const diamondBonus =
-          careerEv && careerEv.rewardDiamonds && !prev.completedCareerIds.includes(careerEv.id) && params.won
-            ? careerEv.rewardDiamonds
-            : 0;
         const isMp = Boolean(roomRef.current);
+
+        const nextCareerRecords = { ...(prev.careerRecords || {}) };
+        if (careerEv?.id) {
+          const oldRec = nextCareerRecords[careerEv.id];
+          nextCareerRecords[careerEv.id] = {
+            completed: true,
+            bestTimeMs:
+              oldRec?.bestTimeMs && oldRec.bestTimeMs < params.completionTimeMs
+                ? oldRec.bestTimeMs
+                : params.completionTimeMs,
+            bestPosition:
+              oldRec?.bestPosition && oldRec.bestPosition < params.position
+                ? oldRec.bestPosition
+                : params.position,
+            stars: Math.max(oldRec?.stars ?? 0, starsEarned),
+            wins: (oldRec?.wins ?? 0) + (params.won ? 1 : 0),
+            attempts: (oldRec?.attempts ?? 0) + 1,
+          };
+        }
+
+        let walletTransactions = prev.walletTransactions;
+        if (totalCoins > 0) {
+          walletTransactions = appendWalletTx(walletTransactions, {
+            id: `${resultId}-coins`,
+            source: isMp ? 'multiplayer' : careerEv?.isChampionship && params.won ? 'championship' : 'career',
+            label: careerEv ? `LV ${careerEv.level}: ${careerEv.trackName || careerEv.title}` : `${modeTitle} · ${mapName}`,
+            amount: totalCoins,
+            currency: 'coins',
+            timestamp: Date.now(),
+          });
+        }
+        if (totalDiamonds > 0) {
+          walletTransactions = appendWalletTx(walletTransactions, {
+            id: `${resultId}-diamonds`,
+            source: careerEv?.isChampionship ? 'championship' : 'career',
+            label: `Bonus Diamonds · ${careerEv?.trackName || mapName}`,
+            amount: totalDiamonds,
+            currency: 'diamonds',
+            timestamp: Date.now(),
+          });
+        }
 
         return {
           ...prev,
           xp: nextXp.xp,
           level: nextXp.level,
-          credits: prev.credits + params.rewardCredits,
-          diamonds: prev.diamonds + diamondBonus,
+          credits: prev.credits + totalCoins,
+          diamonds: prev.diamonds + totalDiamonds,
+          totalCoinsEarned: (prev.totalCoinsEarned ?? 0) + totalCoins,
+          walletTransactions,
+          claimedResultIds: [resultId, ...(prev.claimedResultIds ?? [])].slice(0, 300),
           totalRaces: prev.totalRaces + 1,
           wins: prev.wins + (params.won ? 1 : 0),
           losses: prev.losses + (params.won ? 0 : 1),
+          cleanRacesCount: (prev.cleanRacesCount ?? 0) + (cleanRace ? 1 : 0),
           bestPosition: nextBestPos,
           multiplayerRaces: prev.multiplayerRaces + (isMp ? 1 : 0),
           multiplayerWins: prev.multiplayerWins + (isMp && params.won ? 1 : 0),
@@ -498,11 +730,13 @@ export default function App() {
           bestLapTimesByTrack: nextBestLapTimes,
           bestDriftScore: Math.max(prev.bestDriftScore, finalDrift),
           completedCareerIds: Array.from(completed),
+          careerRecords: nextCareerRecords,
         };
       });
 
       setRaceResult({
-        modeTitle,
+        resultId,
+        modeTitle: careerEv ? `Career Level ${careerEv.level}` : modeTitle,
         mapName,
         position: params.position,
         totalRacers: params.totalRacers,
@@ -511,12 +745,27 @@ export default function App() {
         distanceM: stats.distanceM,
         maxSpeedKmh: stats.maxSpeedKmh,
         driftScore: finalDrift,
-        rewardCredits: params.rewardCredits,
+        rewardCredits: totalCoins,
+        rewardDiamonds: totalDiamonds,
         xpEarned: params.xpEarned,
         won: params.won,
+        careerLevel: careerEv?.level,
+        starsEarned,
+        cleanRace,
+        baseCoins,
+        positionBonus,
+        cleanRaceBonus,
+        objectivesBonus,
+        firstCompletionBonus,
+        championshipBonus,
+        hasNextLevel,
       });
+      syncPlayerSnapshot(
+        profileRef.current,
+        `${careerEv ? `LV ${careerEv.level}` : modeTitle} · P${params.position}/${params.totalRacers}`
+      );
     },
-    [updateProfile]
+    [updateProfile, syncPlayerSnapshot]
   );
 
   // Mount Three.js scene engine and run real startup loading sequence
@@ -534,6 +783,67 @@ export default function App() {
           setLeaderboard(lb);
           if (engineRef.current) {
             setMiniMapDots(engineRef.current.getCarNormalizedPositions());
+            // Open World landmark discovery, pose saving & distance rewards
+            if (inOpenWorldRef.current && now - owPoseSaveMsRef.current >= 1500) {
+              owPoseSaveMsRef.current = now;
+              const pose = engineRef.current.getPlayerPose();
+              const stats = engineRef.current.getSessionStats();
+              const distKm = stats.distanceM / 1000;
+              updateProfile((prev) => {
+                let next = { ...prev, openWorldLastPose: pose };
+                const disc = new Set(prev.discoveredLandmarkIds ?? []);
+                let walletTransactions = prev.walletTransactions;
+                let bonusCoins = 0;
+
+                for (const lm of OPEN_WORLD_LANDMARKS) {
+                  if (disc.has(lm.id)) continue;
+                  if (Math.hypot(pose.x - lm.x, pose.z - lm.z) <= lm.radius) {
+                    disc.add(lm.id);
+                    bonusCoins += lm.rewardCoins;
+                    walletTransactions = appendWalletTx(walletTransactions, {
+                      id: `ow-${lm.id}`,
+                      source: 'open_world',
+                      label: `${lm.kind === 'hidden' ? 'Hidden Landmark' : 'Discovered'}: ${lm.name}`,
+                      amount: lm.rewardCoins,
+                      currency: 'coins',
+                      timestamp: Date.now(),
+                    });
+                    showEventBanner(
+                      `${lm.kind === 'hidden' ? 'HIDDEN LANDMARK' : 'DISCOVERED'}: ${lm.name} (+${lm.rewardCoins.toLocaleString()} Coins)`
+                    );
+                  }
+                }
+
+                // Long-distance Open World driving reward every 5 km
+                const milestoneKm = Math.floor(distKm / 5) * 5;
+                if (milestoneKm >= 5 && milestoneKm > owDistAwardedKmRef.current) {
+                  owDistAwardedKmRef.current = milestoneKm;
+                  const clean = (t.collisions ?? 0) === 0;
+                  const distReward = 2000 + (clean ? 1000 : 0);
+                  bonusCoins += distReward;
+                  walletTransactions = appendWalletTx(walletTransactions, {
+                    id: `ow-dist-${Date.now()}`,
+                    source: 'open_world',
+                    label: clean ? `Long Distance (${milestoneKm}km) + Clean Drive` : `Long Distance (${milestoneKm}km)`,
+                    amount: distReward,
+                    currency: 'coins',
+                    timestamp: Date.now(),
+                  });
+                  showEventBanner(`OPEN WORLD ${milestoneKm}KM BONUS (+${distReward.toLocaleString()} Coins)`);
+                }
+
+                if (bonusCoins > 0) {
+                  next = {
+                    ...next,
+                    credits: prev.credits + bonusCoins,
+                    totalCoinsEarned: (prev.totalCoinsEarned ?? 0) + bonusCoins,
+                    discoveredLandmarkIds: Array.from(disc),
+                    walletTransactions,
+                  };
+                }
+                return next;
+              });
+            }
           }
         }
       },
@@ -550,16 +860,7 @@ export default function App() {
       onModeComplete: (mode, score) => {
         const ev = activeCareerEventRef.current;
         const tel = telemetryRef.current;
-        const alreadyDone = ev ? profileRef.current.completedCareerIds.includes(ev.id) : false;
-        const reward = ev
-          ? alreadyDone
-            ? Math.round(ev.rewardCredits * 0.35)
-            : ev.rewardCredits
-          : mode === 'parking_challenge'
-            ? 750
-            : mode === 'highway_racing'
-              ? 1000
-              : 1400;
+        const reward = mode === 'parking_challenge' ? 1500 : mode === 'highway_racing' ? 2000 : 1500;
         const xpEarned = 380 + Math.min(200, Math.floor(score / 20));
         recordRaceResult({
           mode,
@@ -575,18 +876,12 @@ export default function App() {
         });
       },
       onAutoFinish: (finishTimeMs, bestLapMs) => {
+        // In multiplayer, wait for server-authoritative race:reward token
+        if (roomRef.current) return;
         const ev = activeCareerEventRef.current;
         const tel = telemetryRef.current;
         const won = tel.position === 1;
-        const baseReward = ev
-          ? profileRef.current.completedCareerIds.includes(ev.id)
-            ? Math.round(ev.rewardCredits * 0.35)
-            : ev.rewardCredits
-          : won
-            ? 1500
-            : tel.position === 2
-              ? 1000
-              : 650;
+        const baseReward = won ? 1500 : tel.position === 2 ? 1000 : 650;
         const xpEarned = won ? 450 : 240;
         recordRaceResult({
           mode: activeModeRef.current,
@@ -654,11 +949,50 @@ export default function App() {
     engineRef.current?.setPaused(paused);
   }, [paused]);
 
+  // Fetch IST daily reward status & read ?join=CODE invite link on mount
+  useEffect(() => {
+    const pk = profileRef.current.playerKey;
+    if (pk) {
+      fetch(`/api/daily-reward/status?playerKey=${encodeURIComponent(pk)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!data) return;
+          if (Array.isArray(data.history)) setDailyHistory(data.history);
+          updateProfile((p) => ({
+            ...p,
+            lastDailyClaimDay: data.claimedToday ? data.todayKey : p.lastDailyClaimDay === data.todayKey ? null : p.lastDailyClaimDay,
+            dailyStreak: typeof data.streak === 'number' ? data.streak : p.dailyStreak,
+          }));
+        })
+        .catch(() => {});
+    }
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const join = params.get('join');
+      if (join && join.trim().length >= 2) {
+        pendingJoinCodeRef.current = join.trim().toUpperCase();
+        setShowStartup(false);
+        setActiveTab('multiplayer');
+      }
+    } catch {
+      // ignore
+    }
+    syncPlayerSnapshot(profileRef.current);
+  }, [updateProfile, syncPlayerSnapshot]);
+
   // Mount WebSocket multiplayer client once
   useEffect(() => {
     const client = new MultiplayerClient({
-      onWelcome: (id) => setPlayerId(id),
+      onWelcome: (id) => {
+        setPlayerId(id);
+        if (pendingJoinCodeRef.current) {
+          const code = pendingJoinCodeRef.current;
+          pendingJoinCodeRef.current = null;
+          client.joinRoom(code, profileRef.current.playerName, carColorRef.current, profileRef.current.playerKey);
+        }
+      },
       onConnectionChange: (conn) => setWsConnected(conn),
+      onPing: (ms) => setMpLatencyMs(ms),
       onRoomList: (list) => setPublicRooms(list),
       onRoomState: (nextRoom) => {
         setRoom(nextRoom);
@@ -722,6 +1056,38 @@ export default function App() {
         });
         triggerGoBanner();
       },
+      onRewardGranted: (reward: MultiplayerRewardPayload) => {
+        const pk = profileRef.current.playerKey;
+        void fetch('/api/multiplayer/claim-reward', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: reward.token, playerKey: pk }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((verified) => {
+            if (!verified?.ok) return;
+            const tel = telemetryRef.current;
+            const myRoom = roomRef.current;
+            recordRaceResult({
+              mode: activeModeRef.current,
+              won: verified.position === 1,
+              completionTimeMs: reward.finishTimeMs,
+              bestLapMs: tel.bestLapMs,
+              position: verified.position,
+              totalRacers: myRoom?.members.length ?? 1,
+              rewardCredits: verified.totalCoins,
+              xpEarned: verified.position === 1 ? 550 : 300,
+              cleanRace: verified.cleanBonus > 0,
+              isMpServerVerified: true,
+              mpBreakdown: {
+                baseCoins: verified.baseCoins,
+                cleanBonus: verified.cleanBonus,
+                championshipBonus: verified.championshipBonus,
+              },
+            });
+          })
+          .catch(() => {});
+      },
       onRemotePlayerState: (state) => {
         remoteMapRef.current.set(state.id, state);
         engineRef.current?.updateRemoteRacers(Array.from(remoteMapRef.current.values()));
@@ -738,7 +1104,7 @@ export default function App() {
       client.disconnect();
       mpRef.current = null;
     };
-  }, [triggerGoBanner]);
+  }, [triggerGoBanner, recordRaceResult]);
 
   // Camera & Pause hotkeys during race
   useEffect(() => {
@@ -919,13 +1285,14 @@ export default function App() {
   const handleChangeWeather = useCallback(
     (nextWeather: WeatherSettings) => {
       if (!settings.allowWeatherChange) return;
+      const scaled = applyWeatherScales(nextWeather);
       setWeather(nextWeather);
-      engineRef.current?.setWeather(nextWeather);
+      engineRef.current?.setWeather(scaled);
       if (room && isHost) {
         mpRef.current?.updateRoomConfig({ weather: nextWeather });
       }
     },
-    [room, isHost, settings.allowWeatherChange]
+    [room, isHost, settings.allowWeatherChange, applyWeatherScales]
   );
 
   const handleChangeAssists = useCallback(
@@ -980,6 +1347,18 @@ export default function App() {
         return {
           ...p,
           credits: Math.max(0, p.credits - cost),
+          totalCoinsSpent: (p.totalCoinsSpent ?? 0) + cost,
+          walletTransactions:
+            cost > 0
+              ? appendWalletTx(p.walletTransactions, {
+                  id: `tx-cust-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  source: 'customization',
+                  label: label || 'Vehicle Customization',
+                  amount: -cost,
+                  currency: 'coins',
+                  timestamp: Date.now(),
+                })
+              : p.walletTransactions,
           customization: next,
           perCarCustomization: carId ? { ...p.perCarCustomization, [carId]: next } : p.perCarCustomization,
           purchaseHistory: nextHistory,
@@ -995,17 +1374,41 @@ export default function App() {
 
   const handlePurchaseCar = useCallback(
     (spec: CarModelSpec): boolean => {
-      const price = Math.max(0, spec.price ?? 0);
+      if (spec.ownershipMode === 'restricted') {
+        showEventBanner('This vehicle is currently restricted by the administrator.');
+        return false;
+      }
       const cur = profileRef.current;
-      if (cur.ownedCarIds.includes(spec.id) || spec.isStarter) return true;
-      if (cur.credits < price) return false;
+      const starterId =
+        cur.starterCarId ||
+        resolveStarterCar(publishedCarsRef.current, settings.defaultStarterCarId)?.id ||
+        null;
+      // Prevent duplicate purchases or charging for the assigned single starter car
+      if (isCarOwned(spec, cur.ownedCarIds, starterId)) return true;
+
+      const price = Math.max(0, Math.round(spec.price ?? 0));
+      if (cur.credits < price || price < 0) return false;
       let succeeded = false;
+      let nextSnap: PlayerProfile | null = null;
       updateProfile((p) => {
-        if (p.ownedCarIds.includes(spec.id) || p.credits < price) return p;
+        const pStarterId =
+          p.starterCarId ||
+          resolveStarterCar(publishedCarsRef.current, settings.defaultStarterCarId)?.id ||
+          null;
+        if (isCarOwned(spec, p.ownedCarIds, pStarterId) || p.credits < price) return p;
         succeeded = true;
-        return {
+        nextSnap = {
           ...p,
-          credits: p.credits - price,
+          credits: Math.max(0, p.credits - price),
+          totalCoinsSpent: (p.totalCoinsSpent ?? 0) + price,
+          walletTransactions: appendWalletTx(p.walletTransactions, {
+            id: `tx-car-${spec.id}-${Date.now()}`,
+            source: 'dealership',
+            label: `Purchased ${spec.name}`,
+            amount: -price,
+            currency: 'coins',
+            timestamp: Date.now(),
+          }),
           ownedCarIds: [...p.ownedCarIds, spec.id],
           purchaseHistory: [
             {
@@ -1020,75 +1423,158 @@ export default function App() {
             ...p.purchaseHistory,
           ].slice(0, 120),
         };
+        return nextSnap;
       });
+      if (nextSnap) {
+        syncPlayerSnapshot(nextSnap, `Bought ${spec.name}`);
+      }
       return succeeded || profileRef.current.ownedCarIds.includes(spec.id);
     },
-    [updateProfile]
+    [updateProfile, showEventBanner, syncPlayerSnapshot, settings.defaultStarterCarId]
   );
 
   const handleUpgradePart = useCallback(
-    (part: keyof CarUpgrades, cost: number): boolean => {
+    async (part: keyof CarUpgrades, cost: number): Promise<boolean> => {
+      const car = activeCarRef.current;
       const cur = profileRef.current;
-      if (cur.credits < cost || (cur.upgrades[part] ?? 1) >= 5) return false;
-      updateProfile((p) => {
-        const curLv = p.upgrades[part] ?? 1;
-        if (p.credits < cost || curLv >= 5) return p;
-        const upgrades = { ...p.upgrades, [part]: curLv + 1 };
-        engineRef.current?.setCarUpgrades(upgrades);
-        const carId = activeCarRef.current?.id;
-        return {
-          ...p,
-          credits: p.credits - cost,
-          upgrades,
-          perCarUpgrades: carId ? { ...p.perCarUpgrades, [carId]: upgrades } : p.perCarUpgrades,
-          purchaseHistory: [
-            {
-              id: `upg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              kind: 'upgrade' as const,
-              label: `${part.toUpperCase()} Lv ${curLv + 1}`,
-              cost,
-              currency: 'coins' as const,
-              carId,
-              timestamp: Date.now(),
-            },
-            ...p.purchaseHistory,
-          ].slice(0, 120),
+      if (!car) {
+        showEventBanner('Select a vehicle before upgrading.');
+        return false;
+      }
+      const carUpgrades: CarUpgrades = {
+        ...DEFAULT_CAR_UPGRADES,
+        ...(cur.perCarUpgrades?.[car.id] || cur.upgrades),
+      };
+      const maxLv = resolveCarMaxLevel(car, part, upgradePolicyRef.current);
+      const curLv = Math.max(1, carUpgrades[part] ?? 1);
+      if (curLv >= maxLv) {
+        showEventBanner(`${part.toUpperCase()} is already at MAX LEVEL (${maxLv}).`);
+        return false;
+      }
+      if (cur.credits < cost) {
+        showEventBanner('Insufficient coins for this upgrade.');
+        return false;
+      }
+
+      const txId = `upg-${cur.playerKey || 'local'}-${car.id}-${part}-${curLv}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      try {
+        // Sync latest player snapshot before server-side atomic coin deduction
+        syncPlayerSnapshot(cur);
+        const result = await purchaseCarUpgrade({
+          playerKey: cur.playerKey || 'local-player',
+          playerName: cur.playerName || 'Driver',
+          carId: car.id,
+          part,
+          txId,
+          clientCredits: cur.credits,
+          currentLevel: curLv,
+        });
+
+        const nextUpgrades: CarUpgrades = {
+          ...carUpgrades,
+          ...result.upgrades,
         };
-      });
-      return true;
+        engineRef.current?.setCarUpgrades(nextUpgrades);
+        updateProfile((p) => {
+          const charged = Math.max(0, result.costCharged ?? cost);
+          const nextCredits =
+            typeof result.creditsRemaining === 'number' && Number.isFinite(result.creditsRemaining)
+              ? Math.max(0, result.creditsRemaining)
+              : Math.max(0, p.credits - charged);
+          return {
+            ...p,
+            credits: nextCredits,
+            totalCoinsSpent: (p.totalCoinsSpent ?? 0) + charged,
+            walletTransactions:
+              charged > 0
+                ? appendWalletTx(p.walletTransactions, {
+                    id: txId,
+                    source: 'upgrade',
+                    label: `${car.name} · ${part.toUpperCase()} Lv ${result.newLevel}/${result.maxLevel}`,
+                    amount: -charged,
+                    currency: 'coins',
+                    timestamp: Date.now(),
+                  })
+                : p.walletTransactions,
+            upgrades: nextUpgrades,
+            perCarUpgrades: { ...p.perCarUpgrades, [car.id]: nextUpgrades },
+            purchaseHistory:
+              charged > 0
+                ? [
+                    {
+                      id: txId,
+                      kind: 'upgrade' as const,
+                      label: `${car.name} · ${part.toUpperCase()} Lv ${result.newLevel}/${result.maxLevel}`,
+                      cost: charged,
+                      currency: 'coins' as const,
+                      carId: car.id,
+                      timestamp: Date.now(),
+                    },
+                    ...p.purchaseHistory,
+                  ].slice(0, 120)
+                : p.purchaseHistory,
+          };
+        });
+        return true;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Upgrade failed.';
+        showEventBanner(message);
+        return false;
+      }
     },
-    [updateProfile]
+    [updateProfile, syncPlayerSnapshot, showEventBanner]
   );
 
   const handleBuyFullPackage = useCallback((): boolean => {
-    if (profileRef.current.credits < FULL_PERFORMANCE_PACKAGE_COST) return false;
+    const car = activeCarRef.current;
+    const cur = profileRef.current;
+    if (!car) return false;
+    const baseUpgrades: CarUpgrades = {
+      ...DEFAULT_CAR_UPGRADES,
+      ...(cur.perCarUpgrades?.[car.id] || cur.upgrades),
+    };
+    const canUpgradeAny = UPGRADE_PART_KEYS.some(
+      (k) => (baseUpgrades[k] ?? 1) < resolveCarMaxLevel(car, k, upgradePolicyRef.current)
+    );
+    if (!canUpgradeAny) {
+      showEventBanner('All upgrades on this car are already at MAX LEVEL.');
+      return false;
+    }
+    if (cur.credits < FULL_PERFORMANCE_PACKAGE_COST) return false;
     updateProfile((p) => {
       if (p.credits < FULL_PERFORMANCE_PACKAGE_COST) return p;
-      const bump = (v: number | undefined) => Math.min(5, (v ?? 1) + 1);
-      const upgrades: CarUpgrades = {
-        engine: bump(p.upgrades.engine),
-        turbo: bump(p.upgrades.turbo),
-        brakes: bump(p.upgrades.brakes),
-        tires: bump(p.upgrades.tires),
-        suspension: bump(p.upgrades.suspension),
-        gearbox: bump(p.upgrades.gearbox),
-        ecu: bump(p.upgrades.ecu),
+      const curCarUpg: CarUpgrades = {
+        ...DEFAULT_CAR_UPGRADES,
+        ...(p.perCarUpgrades?.[car.id] || p.upgrades),
       };
-      engineRef.current?.setCarUpgrades(upgrades);
-      const carId = activeCarRef.current?.id;
+      const nextUpg: CarUpgrades = { ...curCarUpg };
+      for (const k of UPGRADE_PART_KEYS) {
+        const maxLv = resolveCarMaxLevel(car, k, upgradePolicyRef.current);
+        nextUpg[k] = Math.min(maxLv, (curCarUpg[k] ?? 1) + 1);
+      }
+      engineRef.current?.setCarUpgrades(nextUpg);
       return {
         ...p,
         credits: p.credits - FULL_PERFORMANCE_PACKAGE_COST,
-        upgrades,
-        perCarUpgrades: carId ? { ...p.perCarUpgrades, [carId]: upgrades } : p.perCarUpgrades,
+        totalCoinsSpent: (p.totalCoinsSpent ?? 0) + FULL_PERFORMANCE_PACKAGE_COST,
+        walletTransactions: appendWalletTx(p.walletTransactions, {
+          id: `tx-pkg-${Date.now()}`,
+          source: 'upgrade',
+          label: `${car.name} · Full Performance Package (+1 All)`,
+          amount: -FULL_PERFORMANCE_PACKAGE_COST,
+          currency: 'coins',
+          timestamp: Date.now(),
+        }),
+        upgrades: nextUpg,
+        perCarUpgrades: { ...p.perCarUpgrades, [car.id]: nextUpg },
         purchaseHistory: [
           {
             id: `pkg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             kind: 'package' as const,
-            label: 'Full Performance Package (+1 All)',
+            label: `${car.name} · Full Performance Package (+1 All)`,
             cost: FULL_PERFORMANCE_PACKAGE_COST,
             currency: 'coins' as const,
-            carId,
+            carId: car.id,
             timestamp: Date.now(),
           },
           ...p.purchaseHistory,
@@ -1096,7 +1582,7 @@ export default function App() {
       };
     });
     return true;
-  }, [updateProfile]);
+  }, [updateProfile, showEventBanner]);
 
   const handleRepairCar = useCallback(() => {
     engineRef.current?.repairPlayerCar();
@@ -1131,8 +1617,17 @@ export default function App() {
         setCarColor(nextColor);
         engine.setCarColor(nextColor);
         await engine.setPlayerCarModel(specToLoad);
+        const carUpgrades: CarUpgrades = {
+          ...DEFAULT_CAR_UPGRADES,
+          ...(profileRef.current.perCarUpgrades?.[specToLoad.id] || {}),
+        };
+        engine.setCarUpgrades(carUpgrades);
         setActiveCar(specToLoad);
-        updateProfile((p) => ({ ...p, selectedCarId: specToLoad.id }));
+        updateProfile((p) => ({
+          ...p,
+          selectedCarId: specToLoad.id,
+          upgrades: carUpgrades,
+        }));
         if (room) mpRef.current?.updateProfile(profileRef.current.playerName, nextColor);
       } catch (err) {
         setCarError(err instanceof Error ? err.message : 'Unable to load car model.');
@@ -1163,12 +1658,15 @@ export default function App() {
         return;
       }
       const curCar = activeCarRef.current;
-      const isCurOwned = profileRef.current.ownedCarIds.includes(curCar.id) || Boolean(curCar.isStarter);
+      const starterId =
+        profileRef.current.starterCarId ||
+        resolveStarterCar(publishedCarsRef.current, settings.defaultStarterCarId)?.id ||
+        null;
+      const isCurOwned = isCarOwned(curCar, profileRef.current.ownedCarIds, starterId);
       if (!isCurOwned) {
         const ownedFallback =
-          publishedCarsRef.current.find(
-            (c) => profileRef.current.ownedCarIds.includes(c.id) || c.isStarter
-          ) || publishedCarsRef.current[0];
+          publishedCarsRef.current.find((c) => isCarOwned(c, profileRef.current.ownedCarIds, starterId)) ||
+          publishedCarsRef.current[0];
         if (ownedFallback) {
           void handleSelectCar(ownedFallback);
         }
@@ -1177,19 +1675,30 @@ export default function App() {
       if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
       setRaceResult(null);
       setActiveMode(mode);
-      setInOpenWorld(false);
+      const useOpenWorld = Boolean(options?.openWorld);
+      setInOpenWorld(useOpenWorld);
+      inOpenWorldRef.current = useOpenWorld;
+      owDistAwardedKmRef.current = 0;
       setPaused(false);
       setActiveTab('drive');
       setWeatherDrawerOpen(false);
       setSettingsDrawerOpen(false);
 
-      const trackToPlay =
-        options?.track ||
-        (selectedMap.id === 'open-world' ? BUILTIN_TRACKS[0] : selectedMap) ||
-        BUILTIN_TRACKS[0];
-      setSelectedMap(trackToPlay);
-      engine.loadTrack(trackToPlay);
-      engine.setGameMode(mode, options?.targetValue || 0);
+      if (useOpenWorld) {
+        engine.loadOpenWorld(
+          mode,
+          options?.targetValue || 0,
+          profileRef.current.openWorldLastPose || null
+        );
+      } else {
+        const trackToPlay =
+          options?.track ||
+          (selectedMap.id === 'open-world' ? BUILTIN_TRACKS[0] : selectedMap) ||
+          BUILTIN_TRACKS[0];
+        setSelectedMap(trackToPlay);
+        engine.loadTrack(trackToPlay);
+        engine.setGameMode(mode, options?.targetValue || 0);
+      }
 
       const nextAssists = {
         ...assists,
@@ -1207,7 +1716,13 @@ export default function App() {
       engine.setCarColor(carColor);
       engine.setGraphicsSettings(profileRef.current.graphics);
       engine.setAudioSettings(profileRef.current.audio);
-      engine.setCarUpgrades(profileRef.current.upgrades);
+      const sessionCar = activeCarRef.current;
+      const sessionUpgrades: CarUpgrades = {
+        ...DEFAULT_CAR_UPGRADES,
+        ...(sessionCar ? profileRef.current.perCarUpgrades?.[sessionCar.id] || {} : profileRef.current.upgrades),
+      };
+      engine.setUpgradePolicy(upgradePolicyRef.current);
+      engine.setCarUpgrades(sessionUpgrades);
       engine.setHeadlightOverride(headlightOverride);
 
       tryLockLandscape();
@@ -1284,33 +1799,130 @@ export default function App() {
     }
   };
 
-  const handleLaunchCareerEvent = (ev: CareerEvent) => {
-    setActiveCareerEvent(ev);
-    const track = getTrackById(ev.trackId, [...playerCustomTracks, ...publishedMaps]);
-    startSession(ev.mode, {
-      openWorld: false,
-      targetValue: ev.targetValue,
-      aiCount: ev.aiCount,
-      laps: ev.laps,
-      track,
-    });
-  };
+  const handleLaunchCareerEvent = useCallback(
+    (ev: CareerEvent) => {
+      const lv = ev.level ?? 1;
+      const ov = careerOverridesRef.current[String(lv)];
+      if (ov?.disabled) {
+        showEventBanner(`Career Level ${lv} is temporarily paused by admin.`);
+        return;
+      }
+      const unlocked =
+        lv === 1 || profileRef.current.completedCareerIds.includes(`career-lv-${lv - 1}`);
+      if (!unlocked) {
+        showEventBanner(`Complete Career Level ${lv - 1} first to unlock Level ${lv}.`);
+        return;
+      }
+      const mergedEv: CareerEvent = ov
+        ? {
+            ...ev,
+            title: ov.title || ev.title,
+            trackName: ov.title || ev.trackName,
+            trackId: ov.trackId || ev.trackId,
+            aiCount: ov.aiCount ?? ev.aiCount,
+            rewardCredits: ov.baseCoins ?? ev.rewardCredits,
+          }
+        : ev;
+      setActiveCareerEvent(mergedEv);
+      const targetPreset = (ov?.weatherPreset as WeatherPresetId) || mergedEv.weatherSettings?.preset;
+      const nextWeather =
+        targetPreset && WEATHER_PRESETS[targetPreset]
+          ? { ...WEATHER_PRESETS[targetPreset].settings }
+          : mergedEv.weatherSettings;
+      if (nextWeather) {
+        setWeather({ ...nextWeather });
+        engineRef.current?.setWeather(applyWeatherScales(nextWeather));
+      }
+      engineRef.current?.setDynamicWeatherEnabled(
+        Boolean(mergedEv.dynamicWeather && (weatherOverridesRef.current?.dynamicWeatherEnabled ?? true)),
+        nextWeather?.preset === 'storm'
+      );
+      const track = getTrackById(mergedEv.trackId, [...playerCustomTracks, ...publishedMaps]);
+      startSession(mergedEv.mode, {
+        openWorld: false,
+        targetValue: mergedEv.targetValue,
+        aiCount: mergedEv.aiCount,
+        laps: mergedEv.laps,
+        track,
+      });
+    },
+    [playerCustomTracks, publishedMaps, startSession, showEventBanner, applyWeatherScales]
+  );
 
-  const handleClaimDailyReward = useCallback(
-    (amount: number) => {
-      const today = new Date().toISOString().slice(0, 10);
+  const handleClaimAchievement = useCallback(
+    (id: string, coins: number, diamonds: number) => {
       updateProfile((p) => {
-        if (p.lastDailyClaimDay === today) return p;
+        if (p.achievementsUnlocked.includes(id)) return p;
+        let tx = appendWalletTx(p.walletTransactions, {
+          id: `ach-${id}-coins`,
+          source: 'achievement',
+          label: `Achievement Reward (${id})`,
+          amount: coins,
+          currency: 'coins',
+          timestamp: Date.now(),
+        });
+        if (diamonds > 0) {
+          tx = appendWalletTx(tx, {
+            id: `ach-${id}-diamonds`,
+            source: 'achievement',
+            label: `Achievement Diamonds (${id})`,
+            amount: diamonds,
+            currency: 'diamonds',
+            timestamp: Date.now(),
+          });
+        }
         return {
           ...p,
-          credits: p.credits + amount,
-          lastDailyClaimDay: today,
-          dailyStreak: p.dailyStreak + 1,
+          credits: p.credits + coins,
+          diamonds: p.diamonds + diamonds,
+          totalCoinsEarned: (p.totalCoinsEarned ?? 0) + coins,
+          achievementsUnlocked: [...p.achievementsUnlocked, id],
+          walletTransactions: tx,
         };
       });
     },
     [updateProfile]
   );
+
+  const handleClaimDailyReward = useCallback(async () => {
+    setDailyError(null);
+    setDailyClaiming(true);
+    try {
+      const res = await fetch('/api/daily-reward/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerKey: profileRef.current.playerKey }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDailyError(data?.error || 'Could not claim daily reward.');
+        if (data?.claimedToday) {
+          updateProfile((p) => ({ ...p, lastDailyClaimDay: getIstDateKey() }));
+        }
+        return;
+      }
+      if (Array.isArray(data.history)) setDailyHistory(data.history);
+      updateProfile((p) => ({
+        ...p,
+        credits: p.credits + Number(data.coins || 0),
+        totalCoinsEarned: (p.totalCoinsEarned ?? 0) + Number(data.coins || 0),
+        lastDailyClaimDay: data.todayKey || getIstDateKey(),
+        dailyStreak: Number(data.streak || p.dailyStreak + 1),
+        walletTransactions: appendWalletTx(p.walletTransactions, {
+          id: `daily-${data.todayKey}`,
+          source: 'daily',
+          label: `Daily Login Reward (Day ${data.day})`,
+          amount: Number(data.coins || 0),
+          currency: 'coins',
+          timestamp: Date.now(),
+        }),
+      }));
+    } catch {
+      setDailyError('Network error while claiming daily reward.');
+    } finally {
+      setDailyClaiming(false);
+    }
+  }, [updateProfile]);
 
   const handlePrimaryRaceClick = () => {
     if (room) {
@@ -1548,23 +2160,42 @@ export default function App() {
       {/* DRAVYRON RACING Main Menu (Reference 2) */}
       {!showStartup && !isRacing && activeTab === 'drive' && (
         <>
+          {(settings.maintenanceMode || catalogBanners.some((b) => b.placement === 'main_menu')) && (
+            <div className="pointer-events-none fixed inset-x-0 top-2 z-30 flex justify-center px-3">
+              <div className="pointer-events-auto flex max-w-xl items-center gap-3 rounded-lg border border-amber-400/50 bg-zinc-950/90 px-3.5 py-1.5 text-[11px] text-amber-200 shadow-lg">
+                <span className="truncate font-semibold">
+                  {settings.maintenanceMode
+                    ? settings.maintenanceMessage || 'Scheduled maintenance is active.'
+                    : catalogBanners.find((b) => b.placement === 'main_menu')?.title}
+                </span>
+              </div>
+            </div>
+          )}
           <MainMenu
             profile={profile}
             carCount={allImportedCars.length}
-            ownedCount={allImportedCars.filter((c) => profile.ownedCarIds.includes(c.id) || c.isStarter).length}
+            ownedCount={
+              allImportedCars.filter((c) =>
+                isCarOwned(
+                  c,
+                  profile.ownedCarIds,
+                  profile.starterCarId || resolveStarterCar(allImportedCars, settings.defaultStarterCarId)?.id || null
+                )
+              ).length
+            }
             liveRoomsCount={liveLobbyCount}
-            hasDailyReward={profile.lastDailyClaimDay !== new Date().toISOString().slice(0, 10)}
+            hasDailyReward={profile.lastDailyClaimDay !== getIstDateKey()}
             unreadNotifications={NOTIFICATIONS_LIST.filter((n) => !profile.readNotificationIds.includes(n.id)).length}
             announcement={settings.announcement}
             onStartRace={handlePrimaryRaceClick}
-            onOpenWorld={() =>
+            onOpenWorld={() => {
+              setActiveCareerEvent(null);
               startSession('free_drive', {
-                openWorld: false,
+                openWorld: true,
                 skipCountdown: true,
                 aiCount: 0,
-                track: activeMapForUi,
-              })
-            }
+              });
+            }}
             onOpenCareer={() => setInfoModal('career100')}
             onOpenMultiplayer={() => setActiveTab('multiplayer')}
             onOpenGarage={() => {
@@ -1596,8 +2227,12 @@ export default function App() {
           <DravyronModals
             modal={infoModal}
             profile={profile}
+            allCars={allImportedCars}
+            newsItems={catalogNews}
+            careerOverrides={catalogCareerOverrides}
             onClose={() => setInfoModal(null)}
             onLaunchCareerEvent={handleLaunchCareerEvent}
+            onClaimAchievement={handleClaimAchievement}
             onClaimDaily={() => setActiveTab('daily')}
             onMarkNotificationsRead={() =>
               updateProfile((p) => ({
@@ -1616,13 +2251,23 @@ export default function App() {
             initialSection={garageInitialSection}
             cars={allImportedCars}
             ownedCarIds={profile.ownedCarIds}
+            starterCarId={
+              profile.starterCarId || resolveStarterCar(allImportedCars, settings.defaultStarterCarId)?.id || null
+            }
             activeCar={activeCar}
             customization={profile.customization}
-            upgrades={profile.upgrades}
+            upgrades={
+              activeCar
+                ? { ...DEFAULT_CAR_UPGRADES, ...(profile.perCarUpgrades?.[activeCar.id] || {}) }
+                : profile.upgrades
+            }
+            upgradePolicy={catalogUpgradePolicy}
             credits={profile.credits}
             diamonds={profile.diamonds}
             playerName={profile.playerName}
             playerLevel={profile.level}
+            xp={profile.xp}
+            nextXp={xpForNextLevel(profile.level)}
             xpPct={Math.min(100, Math.round((profile.xp / Math.max(1, xpForNextLevel(profile.level))) * 100))}
             damagePct={telemetry.damage}
             availableNodes={availableNodes}
@@ -1644,12 +2289,17 @@ export default function App() {
             onHome={() => setActiveTab('drive')}
             onOpenSettings={() => setActiveTab('settings')}
             onOpenLeaderboard={() => setInfoModal('leaderboard')}
+            onOpenCurrency={() => setInfoModal('currency')}
           />
           <DravyronModals
             modal={infoModal}
             profile={profile}
+            allCars={allImportedCars}
+            newsItems={catalogNews}
+            careerOverrides={catalogCareerOverrides}
             onClose={() => setInfoModal(null)}
             onLaunchCareerEvent={handleLaunchCareerEvent}
+            onClaimAchievement={handleClaimAchievement}
             onClaimDaily={() => setActiveTab('daily')}
             onMarkNotificationsRead={() =>
               updateProfile((p) => ({
@@ -1824,7 +2474,10 @@ export default function App() {
                   lastClaimDay={profile.lastDailyClaimDay}
                   streak={profile.dailyStreak}
                   credits={profile.credits}
-                  onClaim={handleClaimDailyReward}
+                  history={dailyHistory}
+                  claiming={dailyClaiming}
+                  errorMsg={dailyError}
+                  onClaim={() => void handleClaimDailyReward()}
                 />
               </div>
             )}
@@ -1855,6 +2508,7 @@ export default function App() {
               <div className="pointer-events-auto my-auto max-h-[calc(100dvh-4.75rem)] w-full">
                 <MultiplayerPanel
                   connected={wsConnected}
+                  latencyMs={mpLatencyMs}
                   playerId={playerId}
                   playerName={profile.playerName}
                   carColor={carColor}
@@ -1864,10 +2518,12 @@ export default function App() {
                   selectedTrack={activeMapForUi}
                   onChangeName={handleChangeName}
                   onChangeColor={handleChangeColor}
-                  onQuickPlay={() => {
+                  onQuickPlay={(mode: MultiplayerMode) => {
                     mpRef.current?.quickPlay({
                       name: profile.playerName,
                       color: carColor,
+                      playerKey: profile.playerKey,
+                      mode,
                       trackId: activeMapForUi.id,
                       trackName: activeMapForUi.name,
                       customTrack: activeMapForUi.source === 'imported' ? activeMapForUi : null,
@@ -1875,10 +2531,13 @@ export default function App() {
                       laps: assists.laps,
                     });
                   }}
-                  onCreateRoom={() => {
+                  onCreateRoom={(mode: MultiplayerMode, isPrivate: boolean) => {
                     mpRef.current?.createRoom({
                       name: profile.playerName,
                       color: carColor,
+                      playerKey: profile.playerKey,
+                      mode,
+                      isPrivate,
                       trackId: activeMapForUi.id,
                       trackName: activeMapForUi.name,
                       customTrack: activeMapForUi.source === 'imported' ? activeMapForUi : null,
@@ -1886,7 +2545,9 @@ export default function App() {
                       laps: assists.laps,
                     });
                   }}
-                  onJoinRoom={(code) => mpRef.current?.joinRoom(code, profile.playerName, carColor)}
+                  onJoinRoom={(code) =>
+                    mpRef.current?.joinRoom(code, profile.playerName, carColor, profile.playerKey)
+                  }
                   onRefreshRooms={() => mpRef.current?.requestRooms()}
                   onLeaveRoom={() => mpRef.current?.leaveRoom()}
                   onStartRace={() => mpRef.current?.startRace()}
@@ -1958,6 +2619,8 @@ export default function App() {
             goBanner={goBanner}
             allowWeatherChange={settings.allowWeatherChange}
             inOpenWorld={inOpenWorld}
+            eventBanner={eventBanner}
+            multiplayerPingMs={room ? mpLatencyMs : null}
             onCycleCamera={handleCycleCamera}
             onCycleHeadlights={handleCycleHeadlights}
             onToggleAutoGear={handleHudToggleAutoGear}
@@ -1977,7 +2640,19 @@ export default function App() {
             <RaceResultsModal
               result={raceResult}
               speedUnit={profile.graphics.speedUnit}
+              careerCompletedCount={profile.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length}
               onContinue={handleExitRace}
+              onNextLevel={
+                raceResult.careerLevel && raceResult.careerLevel < 100
+                  ? () => {
+                      const nextEv = CAREER_CHAMPIONSHIP_100[raceResult.careerLevel!];
+                      if (nextEv) {
+                        setRaceResult(null);
+                        handleLaunchCareerEvent(nextEv);
+                      }
+                    }
+                  : undefined
+              }
               onRetry={handleRestartRace}
               onOpenGarage={() => {
                 handleExitRace();
