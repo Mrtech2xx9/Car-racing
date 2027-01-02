@@ -1010,8 +1010,9 @@ export class VehiclePhysics {
         Math.sign(this.smoothedSteerInput) *
         Math.pow(Math.abs(this.smoothedSteerInput), 1.03);
       const targetSteer = curved * maxSteer;
+      // Crisp front-wheel rack speed so front tires visibly pivot FIRST before the chassis follows
       this.steerAngle +=
-        (targetSteer - this.steerAngle) * (1 - Math.exp(-dt * (22 * Math.min(1.45, this.upgradeSuspMult))));
+        (targetSteer - this.steerAngle) * (1 - Math.exp(-dt * (28 * Math.min(1.45, this.upgradeSuspMult))));
     }
 
     // Gear shifting (Auto vs Manual + explicit Reverse pedal)
@@ -1243,23 +1244,28 @@ export class VehiclePhysics {
     vLat += (aLat + vLong * this.yawRate) * dt;
     this.yawRate += (yawTorque / inertiaY) * dt;
 
-    // Smooth low/mid-speed kinematic Ackerman alignment assist so cars always complete tight corners decisively
+    // Physically achievable cornering yaw envelope (scales with tire grip + aero downforce)
+    const gripLatAccel = (totalNormalLoad / MASS_KG) * this.gripFactor * 1.38;
+    const maxTireYaw = gripLatAccel / Math.max(4.2, speed);
+
+    // Smooth low/mid-speed kinematic Ackermann alignment assist so corners remain decisive
+    // while keeping yawRate within real tire grip (prevents sideways spinouts & lets rear follow front!)
     if (!controls.handbrake && !this.isAiDriver && Math.abs(this.steerAngle) > 0.01 && Math.abs(vLong) > 1.2) {
-      const ackermannRate = (vLong * Math.sin(this.steerAngle)) / WHEELBASE;
-      const assistWeight = Math.max(0.25, 1 - speed / 68);
-      this.yawRate += (ackermannRate - this.yawRate) * Math.min(1, dt * 6.5 * assistWeight);
+      const rawAckermann = (vLong * Math.sin(this.steerAngle)) / WHEELBASE;
+      const clampedAckermann = Math.max(-maxTireYaw, Math.min(maxTireYaw, rawAckermann));
+      const assistWeight = Math.max(0.28, 1 - speed / 72);
+      this.yawRate += (clampedAckermann - this.yawRate) * Math.min(1, dt * 5.2 * assistWeight);
     }
 
-    // Anti-spin stability guard when not handbraking (allows wide smooth cornering while staying planted)
+    // Anti-spin stability guard when not handbraking (front leads, rear tracks smoothly behind!)
     if (!controls.handbrake && !this.isAiDriver) {
-      const maxStableYaw = (this.gripFactor * 22.0) / Math.max(7.0, speed) + 0.72;
-      if (Math.abs(this.yawRate) > maxStableYaw) {
-        this.yawRate += (Math.sign(this.yawRate) * maxStableYaw - this.yawRate) * Math.min(1, dt * 11);
+      if (Math.abs(this.yawRate) > maxTireYaw) {
+        this.yawRate += (Math.sign(this.yawRate) * maxTireYaw - this.yawRate) * Math.min(1, dt * 16);
       }
-      // Subtle lateral scrub damping when steering is centered so car tracks straight out of corners
-      if (Math.abs(steerIn) < 0.05 && Math.abs(vLong) > 6) {
-        vLat *= Math.exp(-dt * 5.2);
-      }
+      // Subtle lateral scrub damping so the rear axle naturally settles behind the front wheels
+      // (higher when steering is centered so car exits corners razor-straight)
+      const rearFollowDamp = Math.abs(steerIn) < 0.05 && Math.abs(vLong) > 6 ? 5.6 : 1.85;
+      vLat *= Math.exp(-dt * rearFollowDamp);
     }
 
     // Strict maximum speed ceiling enforced per vehicle configuration (never exceeded)
@@ -1273,12 +1279,29 @@ export class VehiclePhysics {
 
     this.vx = forwardX * vLong + rightX * vLat;
     this.vz = forwardZ * vLong + rightZ * vLat;
-    if (!isStopped) {
-      this.yaw += this.yawRate * dt;
-    }
 
-    this.x += this.vx * dt;
-    this.z += this.vz * dt;
+    // Front-tire-first, rear-axle-anchored kinematics during forward non-drift steering:
+    // The nose (front axle) swings into the corner FIRST while the rear axle tracks
+    // smoothly forward and follows behind along the curved arc (no rigid center-spin).
+    const fwdPivotBlend =
+      !isStopped && vLong > 0.5 && !controls.handbrake
+        ? Math.min(1, (vLong - 0.5) / 3.0)
+        : 0;
+    const pivotDist = WHEELBASE * 0.48 * fwdPivotBlend;
+
+    if (pivotDist > 0.001) {
+      const rearX = this.x - forwardX * pivotDist + this.vx * dt;
+      const rearZ = this.z - forwardZ * pivotDist + this.vz * dt;
+      this.yaw += this.yawRate * dt;
+      this.x = rearX + Math.sin(this.yaw) * pivotDist;
+      this.z = rearZ + Math.cos(this.yaw) * pivotDist;
+    } else {
+      if (!isStopped) {
+        this.yaw += this.yawRate * dt;
+      }
+      this.x += this.vx * dt;
+      this.z += this.vz * dt;
+    }
     this.wheelSpin += (vLong / WHEEL_RADIUS) * dt;
 
     // Guardrail elastic barrier slide (disabled in free-roam / open-world mode)

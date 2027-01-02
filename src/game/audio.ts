@@ -20,7 +20,9 @@ export class RacingAudioEngine {
   private rainGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private nosGain: GainNode | null = null;
+  private nosFilter: BiquadFilterNode | null = null;
   private nosOsc: OscillatorNode | null = null;
+  private nosOscFilter: BiquadFilterNode | null = null;
   private nosOscGain: GainNode | null = null;
   private prevNosActive = false;
   private hornOsc1: OscillatorNode | null = null;
@@ -219,6 +221,7 @@ export class RacingAudioEngine {
       nosFilter.connect(nosGain);
       nosGain.connect(master);
       nosSource.start();
+      this.nosFilter = nosFilter;
       this.nosGain = nosGain;
 
       const nosOsc = ctx.createOscillator();
@@ -235,6 +238,7 @@ export class RacingAudioEngine {
       nosOscGain.connect(master);
       nosOsc.start();
       this.nosOsc = nosOsc;
+      this.nosOscFilter = nosOscFilter;
       this.nosOscGain = nosOscGain;
 
       // Dual-tone automotive horn
@@ -428,6 +432,7 @@ export class RacingAudioEngine {
     }
 
     const nosOn = Boolean(params.racing && params.nosActive);
+    const nosChanged = nosOn !== this.prevNosActive;
     if (nosOn && !this.prevNosActive) {
       this.playNosActivate();
     } else if (!nosOn && this.prevNosActive) {
@@ -435,12 +440,16 @@ export class RacingAudioEngine {
     }
     this.prevNosActive = nosOn;
 
-    if (this.nosGain) {
-      this.nosGain.gain.setTargetAtTime(nosOn ? 0.24 * this.sfxVolume : 0, now, 0.04);
-    }
-    if (this.nosOsc && this.nosOscGain) {
+    if (!nosChanged) {
+      if (this.nosGain) {
+        this.nosGain.gain.setTargetAtTime(nosOn ? 0.24 * this.sfxVolume : 0, now, 0.05);
+      }
+      if (this.nosOsc && this.nosOscGain) {
+        this.nosOsc.frequency.setTargetAtTime(160 + ratio * 155, now, 0.06);
+        this.nosOscGain.gain.setTargetAtTime(nosOn ? 0.075 * this.sfxVolume : 0, now, 0.05);
+      }
+    } else if (this.nosOsc) {
       this.nosOsc.frequency.setTargetAtTime(160 + ratio * 155, now, 0.06);
-      this.nosOscGain.gain.setTargetAtTime(nosOn ? 0.075 * this.sfxVolume : 0, now, 0.05);
     }
 
     if (this.hornGain && this.hornOsc1 && this.hornOsc2) {
@@ -800,64 +809,58 @@ export class RacingAudioEngine {
   }
 
   public playNosActivate(): void {
-    if (!this.ctx || !this.master || !this.enabled || !this.noiseBuf) return;
-    if (!this.canPlayCue('nos-on', 220)) return;
+    if (!this.ctx || !this.enabled) return;
+    if (!this.canPlayCue('nos-on', 180)) return;
     try {
       const now = this.ctx.currentTime;
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuf;
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(520, now);
-      filter.frequency.exponentialRampToValueAtTime(2400, now + 0.16);
-      filter.Q.value = 1.6;
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.28 * this.sfxVolume, now + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
-      src.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.master);
-      src.start(now);
-      src.stop(now + 0.28);
-
-      const punch = this.ctx.createOscillator();
-      const pg = this.ctx.createGain();
-      punch.type = 'sine';
-      punch.frequency.setValueAtTime(125, now);
-      punch.frequency.exponentialRampToValueAtTime(290, now + 0.14);
-      pg.gain.setValueAtTime(0.001, now);
-      pg.gain.linearRampToValueAtTime(0.14 * this.sfxVolume, now + 0.02);
-      pg.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
-      punch.connect(pg);
-      pg.connect(this.master);
-      punch.start(now);
-      punch.stop(now + 0.21);
+      // Zero-allocation instant jet whoosh sweep on pre-warmed continuous NOS nodes
+      if (this.nosFilter) {
+        this.nosFilter.frequency.cancelScheduledValues(now);
+        this.nosFilter.frequency.setValueAtTime(560, now);
+        this.nosFilter.frequency.exponentialRampToValueAtTime(2250, now + 0.16);
+      }
+      if (this.nosOscFilter) {
+        this.nosOscFilter.frequency.cancelScheduledValues(now);
+        this.nosOscFilter.frequency.setValueAtTime(420, now);
+        this.nosOscFilter.frequency.exponentialRampToValueAtTime(980, now + 0.15);
+      }
+      if (this.nosGain) {
+        this.nosGain.gain.cancelScheduledValues(now);
+        this.nosGain.gain.setTargetAtTime(0.32 * this.sfxVolume, now, 0.018);
+      }
+      if (this.nosOscGain) {
+        this.nosOscGain.gain.cancelScheduledValues(now);
+        this.nosOscGain.gain.setTargetAtTime(0.11 * this.sfxVolume, now, 0.02);
+      }
     } catch {
       // ignore
     }
   }
 
   public playNosDeactivate(): void {
-    if (!this.ctx || !this.master || !this.enabled || !this.noiseBuf) return;
-    if (!this.canPlayCue('nos-off', 200)) return;
+    if (!this.ctx || !this.enabled) return;
+    if (!this.canPlayCue('nos-off', 160)) return;
     try {
       const now = this.ctx.currentTime;
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuf;
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'highpass';
-      filter.frequency.setValueAtTime(1900, now);
-      filter.frequency.exponentialRampToValueAtTime(680, now + 0.22);
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.18 * this.sfxVolume, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-      src.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.master);
-      src.start(now);
-      src.stop(now + 0.26);
+      // Zero-allocation smooth pressure release sweep on pre-warmed continuous NOS nodes
+      if (this.nosFilter) {
+        this.nosFilter.frequency.cancelScheduledValues(now);
+        this.nosFilter.frequency.setValueAtTime(1900, now);
+        this.nosFilter.frequency.exponentialRampToValueAtTime(640, now + 0.22);
+      }
+      if (this.nosOscFilter) {
+        this.nosOscFilter.frequency.cancelScheduledValues(now);
+        this.nosOscFilter.frequency.setValueAtTime(840, now);
+        this.nosOscFilter.frequency.exponentialRampToValueAtTime(420, now + 0.2);
+      }
+      if (this.nosGain) {
+        this.nosGain.gain.cancelScheduledValues(now);
+        this.nosGain.gain.setTargetAtTime(0, now, 0.055);
+      }
+      if (this.nosOscGain) {
+        this.nosOscGain.gain.cancelScheduledValues(now);
+        this.nosOscGain.gain.setTargetAtTime(0, now, 0.045);
+      }
     } catch {
       // ignore
     }

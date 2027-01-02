@@ -543,7 +543,10 @@ export class RacingSceneEngine {
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color(0x79a8db);
 
-    // Universal dual exhaust Nitro flame cones + subtle cyan rear light (works for every car model)
+    // Universal dual exhaust Nitro flame cones + permanently mounted cyan rear light
+    // NOTE: nosLight MUST stay directly on this.scene (never inside a hidden group)
+    // so toggling Nitro animates only intensity and NEVER changes NUM_POINT_LIGHTS
+    // or forces Three.js WebGL shader recompilation (eliminates Nitro touch freeze).
     this.nosFxGroup = new THREE.Group();
     this.nosFxGroup.visible = false;
     this.nosConeGeo = new THREE.ConeGeometry(0.16, 1.35, 10, 1, true);
@@ -571,12 +574,19 @@ export class RacingSceneEngine {
     this.nosConeR = new THREE.Mesh(this.nosConeGeo, this.nosGlowMat);
     this.nosCoreL = new THREE.Mesh(this.nosConeGeo, this.nosCoreMat);
     this.nosCoreR = new THREE.Mesh(this.nosConeGeo, this.nosCoreMat);
+    this.nosConeL.frustumCulled = false;
+    this.nosConeR.frustumCulled = false;
+    this.nosCoreL.frustumCulled = false;
+    this.nosCoreR.frustumCulled = false;
     this.nosCoreL.scale.set(0.48, 0.48, 0.72);
     this.nosCoreR.scale.set(0.48, 0.48, 0.72);
-    this.nosLight = new THREE.PointLight(0x38bdf8, 0, 7.5, 2);
-    this.nosLight.position.set(0, 0.42, -2.6);
-    this.nosFxGroup.add(this.nosConeL, this.nosConeR, this.nosCoreL, this.nosCoreR, this.nosLight);
+    this.nosFxGroup.add(this.nosConeL, this.nosConeR, this.nosCoreL, this.nosCoreR);
     this.scene.add(this.nosFxGroup);
+
+    // Keep nosLight permanently active on scene with intensity=0 when off (zero recompile)
+    this.nosLight = new THREE.PointLight(0x38bdf8, 0, 7.5, 2);
+    this.nosLight.position.set(0, -50, 0);
+    this.scene.add(this.nosLight);
 
     // Studio RoomEnvironment PMREM fallback (replaced immediately by dynamic sky-matched PMREM in applyWeatherVisuals)
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -656,7 +666,11 @@ export class RacingSceneEngine {
     this.applyWeatherVisuals();
 
     if (!this.isSoftwareGl) {
+      // Pre-warm flame cone shaders with opacity=0 while nosLight is already in scene
+      const wasVisible = this.nosFxGroup.visible;
+      this.nosFxGroup.visible = true;
       this.renderer.compile(this.scene, this.camera);
+      this.nosFxGroup.visible = wasVisible;
     }
 
     window.addEventListener('resize', this.handleResize);
@@ -4786,14 +4800,16 @@ export class RacingSceneEngine {
       }
       this.prevGear = p.gear;
 
-      // Smooth dual exhaust Nitro energy cones + subtle cyan rear light (works for every car!)
+      // Smooth dual exhaust Nitro energy cones + intensity-only cyan rear light (zero shader recompile!)
       const nosTarget = p.nosActive && this.isRacing ? 1 : 0;
       this.nosGlowLevel += (nosTarget - this.nosGlowLevel) * (1 - Math.exp(-dt * (nosTarget > 0 ? 18 : 11)));
-      if (this.nosGlowLevel > 0.02) {
+      if (this.nosGlowLevel > 0.015) {
         this.nosFxGroup.visible = true;
-        this.nosFxGroup.position.set(p.x, p.y, p.z);
-        this.nosFxGroup.rotation.y = p.yaw;
-        const flicker = 0.88 + Math.sin(this.elapsed * 58) * 0.14 + Math.random() * 0.1;
+        this.nosFxGroup.position.set(this.renderPlayerX, this.renderPlayerY, this.renderPlayerZ);
+        this.nosFxGroup.rotation.y = this.renderPlayerYaw;
+        const rFx = Math.sin(this.renderPlayerYaw);
+        const rFz = Math.cos(this.renderPlayerYaw);
+        const flicker = 0.88 + Math.sin(this.elapsed * 58) * 0.14 + Math.random() * 0.08;
         const lenScale = this.nosGlowLevel * (0.95 + Math.min(0.65, speedKmh / 240)) * flicker;
         this.nosConeL.position.set(0.54, 0.34, -2.18);
         this.nosConeR.position.set(-0.54, 0.34, -2.18);
@@ -4805,20 +4821,31 @@ export class RacingSceneEngine {
         this.nosCoreR.scale.set(0.45 * this.nosGlowLevel, 0.45 * this.nosGlowLevel, lenScale * 0.68);
         this.nosGlowMat.opacity = Math.min(0.78, this.nosGlowLevel * 0.72 * flicker);
         this.nosCoreMat.opacity = Math.min(0.95, this.nosGlowLevel * 0.92 * flicker);
+        this.nosLight.position.set(
+          this.renderPlayerX - rFx * 2.6,
+          this.renderPlayerY + 0.42,
+          this.renderPlayerZ - rFz * 2.6
+        );
         this.nosLight.intensity = this.nosGlowLevel * 7.5 * flicker;
-      } else if (this.nosFxGroup.visible) {
-        this.nosFxGroup.visible = false;
-        this.nosLight.intensity = 0;
+      } else {
+        if (this.nosFxGroup.visible) {
+          this.nosFxGroup.visible = false;
+        }
+        if (this.nosLight.intensity !== 0) {
+          this.nosLight.intensity = 0;
+        }
       }
 
       if (p.nosActive) {
-        this.exhaustAcc += 42 * emitScale * dt;
-        const nNos = Math.floor(this.exhaustAcc);
+        // Smoothly ramp NOS cryogenic vapor (prevents mobile fillrate spikes on press)
+        const nosEmitRate = (14 + 12 * this.nosGlowLevel) * emitScale;
+        this.exhaustAcc += nosEmitRate * dt;
+        const nNos = Math.min(2, Math.floor(this.exhaustAcc));
         if (nNos > 0) {
-          this.exhaustAcc -= nNos;
+          this.exhaustAcc = Math.min(this.exhaustAcc - nNos, 0.5);
           for (let k = 0; k < nNos; k++) {
-            this.smoke.spawn('nos', exX1, exY, exZ1, p.vx * 0.25 - fx * 9.0, 0.18, p.vz * 0.25 - fz * 9.0, 1.25);
-            this.smoke.spawn('nos', exX2, exY, exZ2, p.vx * 0.25 - fx * 9.0, 0.18, p.vz * 0.25 - fz * 9.0, 1.25);
+            this.smoke.spawn('nos', exX1, exY, exZ1, p.vx * 0.25 - fx * 9.0, 0.18, p.vz * 0.25 - fz * 9.0, 1.15);
+            this.smoke.spawn('nos', exX2, exY, exZ2, p.vx * 0.25 - fx * 9.0, 0.18, p.vz * 0.25 - fz * 9.0, 1.15);
           }
         }
       } else {
@@ -5709,9 +5736,9 @@ export class RacingSceneEngine {
       const crx = -cfz;
       const crz = cfx;
 
-      // Subtle lateral steering lead keeps upcoming apex in view
-      const targetSteerLook = p.steerAngle * (1.8 + speedNorm * 1.4) * camSens;
-      this.camSteerLook += (targetSteerLook - this.camSteerLook) * (1 - Math.exp(-dt * 8.0));
+      // Gentle lateral steering lead so player clearly sees front tires pivot and nose lead the turn
+      const targetSteerLook = p.steerAngle * (1.05 + speedNorm * 0.95) * camSens;
+      this.camSteerLook += (targetSteerLook - this.camSteerLook) * (1 - Math.exp(-dt * 6.5));
       this.camCurveLookX += (curveLookX - this.camCurveLookX) * (1 - Math.exp(-dt * 4.5));
       this.camCurveLookZ += (curveLookZ - this.camCurveLookZ) * (1 - Math.exp(-dt * 4.5));
 
@@ -5995,6 +6022,7 @@ export class RacingSceneEngine {
       this.wetReflector = null;
     }
     this.scene.remove(this.nosFxGroup);
+    this.scene.remove(this.nosLight);
     this.nosConeGeo.dispose();
     this.nosGlowMat.dispose();
     this.nosCoreMat.dispose();

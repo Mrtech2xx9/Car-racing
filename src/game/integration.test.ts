@@ -969,4 +969,95 @@ describe('DRAVYRON RACING — 100 Tools Evaluation & Integration Verification', 
     await new Promise((r) => setTimeout(r, 280));
     expect(am.isLocked('mode:drift')).toBe(false);
   });
+
+  it('steers front tires first, turns the front axle before the rear follows, and delivers smooth stutter-free Nitro boost', () => {
+    const sampler = buildTrackSampler(BUILTIN_TRACKS[0]);
+    const dryWeather: WeatherSettings = {
+      preset: 'clear',
+      timeOfDay: 13,
+      rain: 0,
+      snow: 0,
+      fog: 0,
+      windSpeed: 0,
+      windAngle: 0,
+      trackTemp: 30,
+      cloudCover: 0.1,
+    };
+    const assists: PhysicsAssists = {
+      abs: true,
+      tcs: true,
+      autoGear: true,
+      laps: 3,
+      aiOpponents: 0,
+    };
+    const neutral = {
+      throttle: 0,
+      brake: 0,
+      reverse: false,
+      steer: 0,
+      handbrake: false,
+      nos: false,
+      horn: false,
+      shiftUp: false,
+      shiftDown: false,
+      reset: false,
+    };
+
+    // 1) Stationary steering turns front tires without spinning chassis
+    const parked = new VehiclePhysics();
+    parked.x = 0;
+    parked.z = 0;
+    parked.yaw = 0;
+    for (let i = 0; i < 12; i++) {
+      parked.step(1 / 60, { ...neutral, steer: 1 }, sampler, dryWeather, assists, true);
+    }
+    expect(parked.steerAngle).toBeGreaterThan(0.2);
+    expect(parked.yaw).toBeCloseTo(0, 5);
+
+    // 2) Moving left turn-in: front tire pivots FIRST, nose swings left FIRST, rear follows behind
+    const car = new VehiclePhysics();
+    car.x = 0;
+    car.z = 0;
+    car.yaw = 0;
+    car.vx = 0;
+    car.vz = 18;
+    const HALF_WB = 1.37;
+    const startFrontX = car.x + Math.sin(car.yaw) * HALF_WB;
+    const startRearX = car.x - Math.sin(car.yaw) * HALF_WB;
+
+    // Early turn-in (first ~100ms)
+    for (let i = 0; i < 6; i++) {
+      car.step(1 / 60, { ...neutral, throttle: 0.4, steer: 1 }, sampler, dryWeather, assists, false, true);
+    }
+    const earlyFrontShift = (car.x + Math.sin(car.yaw) * HALF_WB) - startFrontX;
+    const earlyRearShift = (car.x - Math.sin(car.yaw) * HALF_WB) - startRearX;
+    expect(car.steerAngle).toBeGreaterThan(0.15);
+    expect(car.yaw).toBeGreaterThan(0);
+    // Front moves left significantly MORE than rear (no rigid center spin or tail kick outward)
+    expect(earlyFrontShift).toBeGreaterThan(earlyRearShift);
+    expect(Math.abs(earlyRearShift)).toBeLessThan(earlyFrontShift * 0.65);
+
+    // Continued turn: rear axle smoothly follows the front into the left curve
+    for (let i = 0; i < 36; i++) {
+      car.step(1 / 60, { ...neutral, throttle: 0.5, steer: 1 }, sampler, dryWeather, assists, false, true);
+    }
+    const laterFrontShift = (car.x + Math.sin(car.yaw) * HALF_WB) - startFrontX;
+    const laterRearShift = (car.x - Math.sin(car.yaw) * HALF_WB) - startRearX;
+    expect(laterRearShift).toBeGreaterThan(0.3);
+    expect(laterFrontShift).toBeGreaterThan(laterRearShift);
+
+    // 3) Repeated Nitro toggle delivers monotonic, smooth forward speed without hitches or NaN
+    const nosCar = new VehiclePhysics();
+    nosCar.resetToGrid(sampler, 0);
+    let prevSpeed = 0;
+    for (let i = 0; i < 90; i++) {
+      const nosOn = (i >= 15 && i < 45) || (i >= 60 && i < 85);
+      nosCar.step(1 / 60, { ...neutral, throttle: 1, nos: nosOn }, sampler, dryWeather, assists, false);
+      const speed = Math.hypot(nosCar.vx, nosCar.vz);
+      expect(Number.isFinite(speed)).toBe(true);
+      expect(speed).toBeGreaterThanOrEqual(prevSpeed - 0.15);
+      prevSpeed = speed;
+    }
+    expect(prevSpeed).toBeGreaterThan(10);
+  });
 });

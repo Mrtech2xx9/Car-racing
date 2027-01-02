@@ -555,8 +555,12 @@ export function createGtCarRig(
       wheelTravel?: [number, number, number, number],
       tireLoad?: [number, number, number, number]
     ) => {
-      wFL.pivot.rotation.y = steerAngle;
-      wFR.pivot.rotation.y = steerAngle;
+      // True Ackermann geometry: inner front tire turns slightly sharper than outer tire
+      // (+steerAngle = LEFT where FL is inner; -steerAngle = RIGHT where FR is inner)
+      const flSteer = steerAngle >= 0 ? steerAngle * 1.12 : steerAngle * 0.9;
+      const frSteer = steerAngle <= 0 ? steerAngle * 1.12 : steerAngle * 0.9;
+      wFL.pivot.rotation.y = flSteer;
+      wFR.pivot.rotation.y = frSteer;
       wFL.spinMesh.rotation.x = wheelSpin;
       wFR.spinMesh.rotation.x = wheelSpin;
       wRL.spinMesh.rotation.x = wheelSpin;
@@ -1327,7 +1331,9 @@ function buildRigFromObject(
       for (let i = 0; i < wheelEntries.length; i++) {
         const w = wheelEntries[i];
         if (w.isFront) {
-          w.steerPivot.rotation.y = steerAngle;
+          // True Ackermann geometry: slotIndex 0 = FL (inner on +left), 1 = FR (inner on -right)
+          const isInner = (w.slotIndex === 0 && steerAngle > 0) || (w.slotIndex === 1 && steerAngle < 0);
+          w.steerPivot.rotation.y = steerAngle * (isInner ? 1.12 : 0.9);
         }
         w.spinPivot.rotation.x = wheelSpin;
         if (wheelTravel) {
