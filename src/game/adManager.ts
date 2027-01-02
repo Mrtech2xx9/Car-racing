@@ -118,6 +118,15 @@ class DravyronAdManager {
     return this.consentGranted;
   }
 
+  public async bootstrapNativeAdsIfNeeded(): Promise<void> {
+    if (!this.isAndroidNativeBridgeAvailable()) return;
+    if (this.initialized && this.config.android.enabled) return;
+    const fallbackCfg: GlobalAdConfig = JSON.parse(JSON.stringify(DEFAULT_GLOBAL_AD_CONFIG)) as GlobalAdConfig;
+    fallbackCfg.android.enabled = true;
+    fallbackCfg.android.testMode = true;
+    await this.applyConfig(fallbackCfg);
+  }
+
   public async applyConfig(cfg: GlobalAdConfig | null | undefined): Promise<void> {
     if (!cfg) return;
     this.config = cfg;
@@ -369,6 +378,71 @@ class DravyronAdManager {
 }
 
 export const adManager = new DravyronAdManager();
+
+/**
+ * Ensures JS wrappers (window.DravyronNativeStorage & window.DravyronNativeAds)
+ * exist whenever Android WebView has attached window.DravyronAndroidNative.
+ */
+export function ensureAndroidBridgeGlobals(): void {
+  if (typeof window === 'undefined') return;
+  const win = window as unknown as Record<string, unknown>;
+  const native = win.DravyronAndroidNative as Record<string, (...args: unknown[]) => unknown> | undefined;
+  if (!native) return;
+
+  if (!win.__dravyronNativeResolve) {
+    const cbs: Record<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }> = {};
+    let seq = 1;
+    win.__dravyronNativeResolve = (id: string, payload: unknown) => {
+      const cb = cbs[id];
+      if (cb) {
+        delete cbs[id];
+        cb.resolve(payload);
+      }
+    };
+    win.__dravyronNativeReject = (id: string, msg?: string) => {
+      const cb = cbs[id];
+      if (cb) {
+        delete cbs[id];
+        cb.reject(new Error(msg || 'Native error'));
+      }
+    };
+    const callNative = (fn: string, args: unknown) =>
+      new Promise((resolve, reject) => {
+        const id = String(seq++);
+        cbs[id] = { resolve, reject };
+        native[fn](id, JSON.stringify(args || {}));
+      });
+
+    if (!win.DravyronNativeStorage) {
+      win.DravyronNativeStorage = {
+        savePlayerData: (playerKey: string, jsonPayload: string) =>
+          Promise.resolve({ ok: Boolean(native.savePlayerDataSync(playerKey, jsonPayload)) }),
+        loadPlayerData: (playerKey: string) =>
+          Promise.resolve((native.loadPlayerDataSync(playerKey) as string | null) || null),
+        setActivePlayerKey: (playerKey: string) => {
+          native.setActivePlayerKeySync(playerKey);
+          return Promise.resolve();
+        },
+        getActivePlayerKey: () =>
+          Promise.resolve((native.getActivePlayerKeySync() as string | null) || null),
+        listPlayerKeys: () =>
+          Promise.resolve(JSON.parse(String(native.listPlayerKeysSync() || '[]'))),
+      };
+    }
+
+    if (!win.DravyronNativeAds) {
+      win.DravyronNativeAds = {
+        initialize: (opts: unknown) => callNative('adsInitialize', opts),
+        loadAd: () => Promise.resolve({ ok: true }),
+        showInterstitial: (opts: unknown) => callNative('adsShowInterstitial', opts),
+        showRewarded: (opts: unknown) => callNative('adsShowRewarded', opts),
+        showAppOpen: (opts: unknown) => callNative('adsShowAppOpen', opts),
+        showBanner: (opts: unknown) => callNative('adsShowBanner', opts),
+        hideBanner: (placementId: string) => native.adsHideBanner?.(String(placementId || '')),
+      };
+    }
+  }
+}
 
 /** Ready-to-integrate Android native wrapper snippet for Android Studio / Capacitor. */
 export function generateAndroidIntegrationSnippet(appId: string): string {

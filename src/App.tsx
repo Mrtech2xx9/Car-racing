@@ -1115,11 +1115,15 @@ export default function App() {
             ? 'All systems ready — press Play Now'
             : 'Ready — Admin can upload GLB cars in the Admin Panel'
         );
-      } catch (err) {
+      } catch {
         if (cancelled) return;
-        const msg = err instanceof Error ? err.message : 'Failed to load catalog. Check connection and retry.';
-        loadingManager.failTask('catalog', msg);
         await syncMergedCarCatalog([]);
+        await adManager.bootstrapNativeAdsIfNeeded();
+        if (!appOpenAttemptedRef.current) {
+          appOpenAttemptedRef.current = true;
+          void adManager.tryShowAppOpenAd();
+        }
+        loadingManager.completeTask('catalog', 'Offline ready — press Play Now');
       }
     })();
 

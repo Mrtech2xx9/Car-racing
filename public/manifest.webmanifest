@@ -1,0 +1,11 @@
+{
+  "name": "DRAVYRON RACING",
+  "short_name": "DRAVYRON",
+  "description": "3D car racing game with realistic wheel physics, 100 championship levels, luxury garage, and multiplayer.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "categories": ["games", "racing"]
+}
