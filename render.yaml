@@ -5,14 +5,14 @@ services:
     plan: free
     region: singapore
     autoDeploy: true
-    buildCommand: npm install --no-audit --no-fund && npm run build
-    startCommand: npm run start
+    buildCommand: npm install --include=dev --no-audit --no-fund && npm run build && npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs
+    startCommand: node dist-server/server.mjs
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
-        value: 22.14.0
+        value: 22.22.0
       - key: ADMIN_PASSWORD
         sync: false
       - key: ADMOB_ENABLED
