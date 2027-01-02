@@ -109,6 +109,37 @@ export function serverMapToTrack(m: ServerMapItem): TrackDefinition {
   };
 }
 
+export class AdminUnauthorizedError extends Error {
+  readonly status = 401;
+  constructor(message = 'Admin sign-in required.') {
+    super(message);
+    this.name = 'AdminUnauthorizedError';
+  }
+}
+
+export function isAdminUnauthorizedError(err: unknown): boolean {
+  return err instanceof AdminUnauthorizedError || (err instanceof Error && err.name === 'AdminUnauthorizedError');
+}
+
+const unauthorizedListeners = new Set<(message: string) => void>();
+
+export function subscribeAdminUnauthorized(listener: (message: string) => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyAdminUnauthorized(message: string): void {
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener(message);
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
+
 function authHeaders(token: string | null, extra?: Record<string, string>): Record<string, string> {
   return {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -131,6 +162,16 @@ async function parseError(resp: Response, fallback: string): Promise<string> {
     }
   }
   return resp.status ? `${fallback} (HTTP ${resp.status})` : fallback;
+}
+
+async function adminFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const resp = await fetch(input, init);
+  if (resp.status === 401) {
+    const msg = await parseError(resp, 'Admin sign-in required.');
+    notifyAdminUnauthorized(msg);
+    throw new AdminUnauthorizedError(msg);
+  }
+  return resp;
 }
 
 export async function fetchPublicCatalog(): Promise<CatalogResponse> {
@@ -178,7 +219,7 @@ export async function logoutAdmin(token: string | null): Promise<void> {
 }
 
 export async function fetchAdminCatalog(token: string): Promise<CatalogResponse> {
-  const resp = await fetch('/api/admin/catalog', { headers: authHeaders(token) });
+  const resp = await adminFetch('/api/admin/catalog', { headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Unable to load admin catalog.'));
   return (await resp.json()) as CatalogResponse;
 }
@@ -229,7 +270,7 @@ export async function uploadCarBinary(
     published: meta.published === false ? 'false' : 'true',
     sourceLabel: meta.sourceLabel || `Admin · ${meta.format.toUpperCase()}`,
   });
-  const resp = await fetch(`/api/admin/cars?${qs.toString()}`, {
+  const resp = await adminFetch(`/api/admin/cars?${qs.toString()}`, {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
     body: blob,
@@ -245,7 +286,7 @@ export async function replaceCarBinary(
   blob: Blob,
   format: 'glb' | 'gltf' | 'obj' | 'stl'
 ): Promise<ServerCarItem> {
-  const resp = await fetch(`/api/admin/cars/${encodeURIComponent(id)}/file?format=${format}`, {
+  const resp = await adminFetch(`/api/admin/cars/${encodeURIComponent(id)}/file?format=${format}`, {
     method: 'PUT',
     headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
     body: blob,
@@ -262,7 +303,7 @@ export async function checkBulkCarHashes(
   nextPosition: number;
   existingCount: number;
 }> {
-  const resp = await fetch('/api/admin/cars/bulk-check', {
+  const resp = await adminFetch('/api/admin/cars/bulk-check', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ hashes }),
@@ -327,7 +368,7 @@ export async function uploadBulkCarItem(
       const timer = setTimeout(() => controller.abort(), 90_000);
       let resp: Response;
       try {
-        resp = await fetch('/api/admin/cars/bulk-upload', {
+        resp = await adminFetch('/api/admin/cars/bulk-upload', {
           method: 'POST',
           headers: authHeaders(token, {
             'Content-Type': 'application/octet-stream',
@@ -379,7 +420,7 @@ export async function importCarUrlToServer(
     handling?: number;
   }
 ): Promise<ServerCarItem> {
-  const resp = await fetch('/api/admin/cars/from-url', {
+  const resp = await adminFetch('/api/admin/cars/from-url', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
@@ -394,7 +435,7 @@ export async function updateAdminCar(
   id: string,
   patch: Partial<ServerCarItem>
 ): Promise<ServerCarItem> {
-  const resp = await fetch(`/api/admin/cars/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/cars/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -405,7 +446,7 @@ export async function updateAdminCar(
 }
 
 export async function deleteAdminCar(token: string, id: string): Promise<void> {
-  const resp = await fetch(`/api/admin/cars/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/cars/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(token),
   });
@@ -416,7 +457,7 @@ export async function bulkUpdateCarPrices(
   token: string,
   updates: Array<{ id: string; price: number; ownershipMode?: CarOwnershipMode }>
 ): Promise<{ updatedCount: number; cars: ServerCarItem[] }> {
-  const resp = await fetch('/api/admin/cars/pricing/bulk', {
+  const resp = await adminFetch('/api/admin/cars/pricing/bulk', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ updates }),
@@ -429,7 +470,7 @@ export async function autoAssignGlbCarPrices(
   token: string,
   options?: { starterCarId?: string; onlyNonManual?: boolean }
 ): Promise<{ updatedCount: number; starterCarId: string | null; cars: ServerCarItem[] }> {
-  const resp = await fetch('/api/admin/cars/pricing/auto-assign', {
+  const resp = await adminFetch('/api/admin/cars/pricing/auto-assign', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(options || {}),
@@ -442,7 +483,7 @@ export async function restorePreviousCarPrices(
   token: string,
   carIds?: string[]
 ): Promise<{ restoredCount: number; cars: ServerCarItem[] }> {
-  const resp = await fetch('/api/admin/cars/pricing/restore', {
+  const resp = await adminFetch('/api/admin/cars/pricing/restore', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ carIds }),
@@ -469,7 +510,7 @@ export async function uploadMapBinary(
     modelScale: String(meta.modelScale ?? 1),
     sourceLabel: meta.sourceLabel || `Admin · ${meta.format.toUpperCase()}`,
   });
-  const resp = await fetch(`/api/admin/maps?${qs.toString()}`, {
+  const resp = await adminFetch(`/api/admin/maps?${qs.toString()}`, {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
     body: blob,
@@ -483,7 +524,7 @@ export async function importMapUrlToServer(
   token: string,
   payload: { url: string; name?: string; biome: BiomeId; modelScale?: number }
 ): Promise<ServerMapItem> {
-  const resp = await fetch('/api/admin/maps/from-url', {
+  const resp = await adminFetch('/api/admin/maps/from-url', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
@@ -498,7 +539,7 @@ export async function updateAdminMap(
   id: string,
   patch: Partial<Pick<ServerMapItem, 'name' | 'biome' | 'modelScale' | 'published'>>
 ): Promise<ServerMapItem> {
-  const resp = await fetch(`/api/admin/maps/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/maps/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -509,7 +550,7 @@ export async function updateAdminMap(
 }
 
 export async function deleteAdminMap(token: string, id: string): Promise<void> {
-  const resp = await fetch(`/api/admin/maps/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/maps/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(token),
   });
@@ -546,7 +587,7 @@ export async function uploadPropBinary(
     assignedBiomes: (meta.assignedBiomes || []).join(','),
     sourceLabel: meta.sourceLabel || `Admin · ${meta.kind.toUpperCase()} · ${meta.format.toUpperCase()}`,
   });
-  const resp = await fetch(`/api/admin/props?${qs.toString()}`, {
+  const resp = await adminFetch(`/api/admin/props?${qs.toString()}`, {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
     body: blob,
@@ -561,7 +602,7 @@ export async function updateAdminProp(
   id: string,
   patch: Partial<ServerPropItem>
 ): Promise<ServerPropItem> {
-  const resp = await fetch(`/api/admin/props/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/props/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -572,7 +613,7 @@ export async function updateAdminProp(
 }
 
 export async function deleteAdminProp(token: string, id: string): Promise<void> {
-  const resp = await fetch(`/api/admin/props/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/props/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(token),
   });
@@ -583,7 +624,7 @@ export async function rebuildAdminPropCollisions(
   token: string,
   force = false
 ): Promise<{ updatedCount: number; props: ServerPropItem[] }> {
-  const resp = await fetch('/api/admin/props/rebuild-collisions', {
+  const resp = await adminFetch('/api/admin/props/rebuild-collisions', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ force }),
@@ -596,7 +637,7 @@ export async function updateAdminSettings(
   token: string,
   patch: Partial<GameSettings>
 ): Promise<GameSettings> {
-  const resp = await fetch('/api/admin/settings', {
+  const resp = await adminFetch('/api/admin/settings', {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -625,7 +666,7 @@ export async function inspectAdminZip(
   token: string,
   file: Blob
 ): Promise<{ totalUncompressed: number; entries: ZipInspectEntry[] }> {
-  const resp = await fetch('/api/admin/zip/inspect', {
+  const resp = await adminFetch('/api/admin/zip/inspect', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
     body: file,
@@ -644,7 +685,7 @@ export async function importAdminZip(
     fileName,
     selections: JSON.stringify(selections),
   });
-  const resp = await fetch(`/api/admin/zip/import?${qs.toString()}`, {
+  const resp = await adminFetch(`/api/admin/zip/import?${qs.toString()}`, {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
     body: file,
@@ -654,7 +695,7 @@ export async function importAdminZip(
 }
 
 export async function uploadBannerImage(token: string, file: Blob): Promise<{ fileName: string; imageUrl: string }> {
-  const resp = await fetch('/api/admin/banners/image', {
+  const resp = await adminFetch('/api/admin/banners/image', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
     body: file,
@@ -664,7 +705,7 @@ export async function uploadBannerImage(token: string, file: Blob): Promise<{ fi
 }
 
 export async function createAdminBanner(token: string, payload: Partial<BannerItem>): Promise<BannerItem> {
-  const resp = await fetch('/api/admin/banners', {
+  const resp = await adminFetch('/api/admin/banners', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
@@ -674,7 +715,7 @@ export async function createAdminBanner(token: string, payload: Partial<BannerIt
 }
 
 export async function updateAdminBanner(token: string, id: string, patch: Partial<BannerItem>): Promise<BannerItem> {
-  const resp = await fetch(`/api/admin/banners/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/banners/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -684,7 +725,7 @@ export async function updateAdminBanner(token: string, id: string, patch: Partia
 }
 
 export async function deleteAdminBanner(token: string, id: string): Promise<void> {
-  const resp = await fetch(`/api/admin/banners/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/banners/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(token),
   });
@@ -692,7 +733,7 @@ export async function deleteAdminBanner(token: string, id: string): Promise<void
 }
 
 export async function uploadShopImage(token: string, file: Blob): Promise<{ fileName: string; thumbnailUrl: string }> {
-  const resp = await fetch('/api/admin/shop/image', {
+  const resp = await adminFetch('/api/admin/shop/image', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
     body: file,
@@ -702,7 +743,7 @@ export async function uploadShopImage(token: string, file: Blob): Promise<{ file
 }
 
 export async function createAdminShopItem(token: string, payload: Partial<ShopItem> & { thumbnailFileName?: string }): Promise<ShopItem> {
-  const resp = await fetch('/api/admin/shop', {
+  const resp = await adminFetch('/api/admin/shop', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
@@ -712,7 +753,7 @@ export async function createAdminShopItem(token: string, payload: Partial<ShopIt
 }
 
 export async function updateAdminShopItem(token: string, id: string, patch: Partial<ShopItem>): Promise<ShopItem> {
-  const resp = await fetch(`/api/admin/shop/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/shop/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -722,7 +763,7 @@ export async function updateAdminShopItem(token: string, id: string, patch: Part
 }
 
 export async function deleteAdminShopItem(token: string, id: string): Promise<void> {
-  const resp = await fetch(`/api/admin/shop/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/shop/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(token),
   });
@@ -730,7 +771,7 @@ export async function deleteAdminShopItem(token: string, id: string): Promise<vo
 }
 
 export async function saveCareerLevelOverride(token: string, level: number, payload: Partial<CareerLevelOverride>): Promise<CareerLevelOverride> {
-  const resp = await fetch(`/api/admin/career/${level}`, {
+  const resp = await adminFetch(`/api/admin/career/${level}`, {
     method: 'PUT',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
@@ -740,12 +781,12 @@ export async function saveCareerLevelOverride(token: string, level: number, payl
 }
 
 export async function resetCareerLevelOverride(token: string, level: number): Promise<void> {
-  const resp = await fetch(`/api/admin/career/${level}`, { method: 'DELETE', headers: authHeaders(token) });
+  const resp = await adminFetch(`/api/admin/career/${level}`, { method: 'DELETE', headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to reset career level.'));
 }
 
 export async function updateWeatherOverrides(token: string, patch: Partial<WeatherOverrideConfig>): Promise<WeatherOverrideConfig> {
-  const resp = await fetch('/api/admin/weather', {
+  const resp = await adminFetch('/api/admin/weather', {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -755,7 +796,7 @@ export async function updateWeatherOverrides(token: string, patch: Partial<Weath
 }
 
 export async function updateEconomyConfig(token: string, patch: Partial<EconomyConfig> & { summary?: string }): Promise<EconomyConfig> {
-  const resp = await fetch('/api/admin/economy', {
+  const resp = await adminFetch('/api/admin/economy', {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -765,7 +806,7 @@ export async function updateEconomyConfig(token: string, patch: Partial<EconomyC
 }
 
 export async function restoreEconomyHistory(token: string, historyId: string): Promise<EconomyConfig> {
-  const resp = await fetch(`/api/admin/economy/restore/${encodeURIComponent(historyId)}`, {
+  const resp = await adminFetch(`/api/admin/economy/restore/${encodeURIComponent(historyId)}`, {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -774,7 +815,7 @@ export async function restoreEconomyHistory(token: string, historyId: string): P
 }
 
 export async function createAdminNews(token: string, payload: { title: string; body: string; category: NewsItem['category']; published: boolean }): Promise<NewsItem> {
-  const resp = await fetch('/api/admin/news', {
+  const resp = await adminFetch('/api/admin/news', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
@@ -784,18 +825,18 @@ export async function createAdminNews(token: string, payload: { title: string; b
 }
 
 export async function deleteAdminNews(token: string, id: string): Promise<void> {
-  const resp = await fetch(`/api/admin/news/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders(token) });
+  const resp = await adminFetch(`/api/admin/news/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to delete announcement.'));
 }
 
 export async function fetchAdminPlayers(token: string, query = ''): Promise<PlayerDirectoryEntry[]> {
-  const resp = await fetch(`/api/admin/players?q=${encodeURIComponent(query)}`, { headers: authHeaders(token) });
+  const resp = await adminFetch(`/api/admin/players?q=${encodeURIComponent(query)}`, { headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load players.'));
   return ((await resp.json()) as { players: PlayerDirectoryEntry[] }).players;
 }
 
 export async function moderateAdminPlayer(token: string, playerKey: string, patch: Partial<Pick<PlayerDirectoryEntry, 'status' | 'restrictionReason' | 'suspiciousFlag'>>): Promise<PlayerDirectoryEntry> {
-  const resp = await fetch(`/api/admin/players/${encodeURIComponent(playerKey)}`, {
+  const resp = await adminFetch(`/api/admin/players/${encodeURIComponent(playerKey)}`, {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -805,13 +846,13 @@ export async function moderateAdminPlayer(token: string, playerKey: string, patc
 }
 
 export async function fetchAdminSupport(token: string): Promise<SupportTicket[]> {
-  const resp = await fetch('/api/admin/support', { headers: authHeaders(token) });
+  const resp = await adminFetch('/api/admin/support', { headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load support tickets.'));
   return ((await resp.json()) as { tickets: SupportTicket[] }).tickets;
 }
 
 export async function updateAdminSupport(token: string, id: string, patch: { status?: SupportTicket['status']; adminNote?: string }): Promise<SupportTicket> {
-  const resp = await fetch(`/api/admin/support/${encodeURIComponent(id)}`, {
+  const resp = await adminFetch(`/api/admin/support/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -821,13 +862,13 @@ export async function updateAdminSupport(token: string, id: string, patch: { sta
 }
 
 export async function fetchAdminBackups(token: string): Promise<BackupRecord[]> {
-  const resp = await fetch('/api/admin/backups', { headers: authHeaders(token) });
+  const resp = await adminFetch('/api/admin/backups', { headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load backups.'));
   return ((await resp.json()) as { backups: BackupRecord[] }).backups;
 }
 
 export async function createAdminBackup(token: string, label: string): Promise<BackupRecord> {
-  const resp = await fetch('/api/admin/backups', {
+  const resp = await adminFetch('/api/admin/backups', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ label }),
@@ -837,7 +878,7 @@ export async function createAdminBackup(token: string, label: string): Promise<B
 }
 
 export async function restoreAdminBackup(token: string, fileName: string): Promise<void> {
-  const resp = await fetch(`/api/admin/backups/${encodeURIComponent(fileName)}/restore`, {
+  const resp = await adminFetch(`/api/admin/backups/${encodeURIComponent(fileName)}/restore`, {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -845,7 +886,7 @@ export async function restoreAdminBackup(token: string, fileName: string): Promi
 }
 
 export async function downloadAdminBackup(token: string, fileName: string): Promise<void> {
-  const resp = await fetch(`/api/admin/backups/${encodeURIComponent(fileName)}/download`, {
+  const resp = await adminFetch(`/api/admin/backups/${encodeURIComponent(fileName)}/download`, {
     headers: authHeaders(token),
   });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to download backup.'));
@@ -861,19 +902,19 @@ export async function downloadAdminBackup(token: string, fileName: string): Prom
 }
 
 export async function fetchAdminAudit(token: string): Promise<AdminAuditLog[]> {
-  const resp = await fetch('/api/admin/audit', { headers: authHeaders(token) });
+  const resp = await adminFetch('/api/admin/audit', { headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load audit logs.'));
   return ((await resp.json()) as { logs: AdminAuditLog[] }).logs;
 }
 
 export async function fetchAdminUsers(token: string): Promise<{ roles: AdminRole[]; rolePermissions: Record<AdminRole, string[]>; users: AdminUserPublic[] }> {
-  const resp = await fetch('/api/admin/users', { headers: authHeaders(token) });
+  const resp = await adminFetch('/api/admin/users', { headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load admin accounts.'));
   return (await resp.json()) as { roles: AdminRole[]; rolePermissions: Record<AdminRole, string[]>; users: AdminUserPublic[] };
 }
 
 export async function createAdminUser(token: string, payload: { username: string; password: string; role: AdminRole }): Promise<AdminUserPublic> {
-  const resp = await fetch('/api/admin/users', {
+  const resp = await adminFetch('/api/admin/users', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
@@ -883,12 +924,12 @@ export async function createAdminUser(token: string, payload: { username: string
 }
 
 export async function deleteAdminUser(token: string, id: string): Promise<void> {
-  const resp = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders(token) });
+  const resp = await adminFetch(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to remove admin user.'));
 }
 
 export async function fetchAdminRooms(token: string): Promise<Array<{ roomId: string; roomName: string; mode: string; isPrivate: boolean; trackName: string; status: string; players: number; laps: number; weatherPreset: string }>> {
-  const resp = await fetch('/api/admin/rooms', { headers: authHeaders(token) });
+  const resp = await adminFetch('/api/admin/rooms', { headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load active rooms.'));
   return ((await resp.json()) as { rooms: Array<{ roomId: string; roomName: string; mode: string; isPrivate: boolean; trackName: string; status: string; players: number; laps: number; weatherPreset: string }> }).rooms;
 }
@@ -932,7 +973,7 @@ export async function purchaseCarUpgrade(payload: {
 export async function fetchAdminUpgradeProgression(
   token: string
 ): Promise<{ upgradePolicy: UpgradeProgressionPolicy; cars: ServerCarItem[] }> {
-  const resp = await fetch('/api/admin/upgrade-progression', { headers: authHeaders(token) });
+  const resp = await adminFetch('/api/admin/upgrade-progression', { headers: authHeaders(token) });
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to load upgrade progression.'));
   return (await resp.json()) as { upgradePolicy: UpgradeProgressionPolicy; cars: ServerCarItem[] };
 }
@@ -941,7 +982,7 @@ export async function updateAdminUpgradePolicy(
   token: string,
   patch: Partial<UpgradeProgressionPolicy>
 ): Promise<UpgradeProgressionPolicy> {
-  const resp = await fetch('/api/admin/upgrade-progression', {
+  const resp = await adminFetch('/api/admin/upgrade-progression', {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -954,7 +995,7 @@ export async function recalculateAdminUpgradeLimits(
   token: string,
   respectManual = true
 ): Promise<{ updatedCount: number; cars: ServerCarItem[] }> {
-  const resp = await fetch('/api/admin/upgrade-progression/recalculate', {
+  const resp = await adminFetch('/api/admin/upgrade-progression/recalculate', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ respectManual }),
@@ -968,7 +1009,7 @@ export async function updateAdminCarUpgradeConfig(
   carId: string,
   patch: Partial<CarUpgradeConfig>
 ): Promise<ServerCarItem> {
-  const resp = await fetch(`/api/admin/cars/${encodeURIComponent(carId)}/upgrade-config`, {
+  const resp = await adminFetch(`/api/admin/cars/${encodeURIComponent(carId)}/upgrade-config`, {
     method: 'PATCH',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
@@ -1036,7 +1077,7 @@ export async function updateAdminOpenWorld(
     publish?: boolean;
   }
 ): Promise<{ ok: boolean; openWorldState: OpenWorldState }> {
-  const resp = await fetch('/api/admin/open-world', {
+  const resp = await adminFetch('/api/admin/open-world', {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -1062,7 +1103,7 @@ export async function saveAdminWorldPlacements(
   worldDistributionConfig: WorldDistributionConfig;
   worldLayoutBackups: WorldLayoutBackupMeta[];
 }> {
-  const resp = await fetch('/api/admin/world-placements', {
+  const resp = await adminFetch('/api/admin/world-placements', {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -1083,7 +1124,7 @@ export async function createAdminWorldBackup(
   token: string,
   label: string
 ): Promise<{ ok: boolean; backup: WorldLayoutBackupMeta }> {
-  const resp = await fetch('/api/admin/world-backups', {
+  const resp = await adminFetch('/api/admin/world-backups', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1104,7 +1145,7 @@ export async function restoreAdminWorldBackup(
   worldDistributionConfig: WorldDistributionConfig;
   openWorldState: OpenWorldState;
 }> {
-  const resp = await fetch(`/api/admin/world-backups/${encodeURIComponent(backupId)}/restore`, {
+  const resp = await adminFetch(`/api/admin/world-backups/${encodeURIComponent(backupId)}/restore`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -1121,7 +1162,7 @@ export async function updateAdminTrafficConfig(
   token: string,
   patch: Partial<TrafficConfig>
 ): Promise<{ ok: boolean; trafficConfig: TrafficConfig }> {
-  const resp = await fetch('/api/admin/traffic', {
+  const resp = await adminFetch('/api/admin/traffic', {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
@@ -1155,7 +1196,7 @@ export async function fetchAdminPublishStatus(token: string): Promise<{
   versions: PublishedVersionMeta[];
   validation: PublishValidationResult;
 }> {
-  const resp = await fetch('/api/admin/publish/status', {
+  const resp = await adminFetch('/api/admin/publish/status', {
     headers: authHeaders(token),
     cache: 'no-store',
   });
@@ -1168,7 +1209,7 @@ export async function fetchAdminPublishStatus(token: string): Promise<{
 }
 
 export async function validateAdminDraft(token: string): Promise<PublishValidationResult> {
-  const resp = await fetch('/api/admin/publish/validate', {
+  const resp = await adminFetch('/api/admin/publish/validate', {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -1183,7 +1224,7 @@ export async function fetchAdminPublishPreview(token: string): Promise<{
   currentLiveVersion: string;
   validation: PublishValidationResult;
 }> {
-  const resp = await fetch('/api/admin/publish/preview', {
+  const resp = await adminFetch('/api/admin/publish/preview', {
     headers: authHeaders(token),
     cache: 'no-store',
   });
@@ -1225,7 +1266,7 @@ export async function fetchAdminStorageStatus(
   syncStatus: RepoStorageSyncStatus;
   accessCheck?: { ok: boolean; configured: boolean; repo: string; branch: string; canPush: boolean; error?: string };
 }> {
-  const resp = await fetch(`/api/admin/storage-status${checkLive ? '?check=1' : ''}`, {
+  const resp = await adminFetch(`/api/admin/storage-status${checkLive ? '?check=1' : ''}`, {
     headers: authHeaders(token),
   });
   if (!resp.ok) throw new Error(await parseError(resp, 'Unable to read storage status.'));
@@ -1250,7 +1291,7 @@ export async function triggerAdminStorageSync(token: string): Promise<{
   error?: string;
   syncStatus: RepoStorageSyncStatus;
 }> {
-  const resp = await fetch('/api/admin/storage-sync', {
+  const resp = await adminFetch('/api/admin/storage-sync', {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -1278,7 +1319,7 @@ export async function repairMissingPublishAssets(
   validation: PublishValidationResult;
   publishStatus: PublishStatusSummary;
 }> {
-  const resp = await fetch('/api/admin/publish/repair-missing', {
+  const resp = await adminFetch('/api/admin/publish/repair-missing', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1310,7 +1351,7 @@ export async function publishAdminGlobal(
   githubSync?: { enabled: boolean; ok: boolean; synced: number; skipped: number; failed: number; commitSha?: string; pending?: boolean; error?: string };
   syncStatus?: RepoStorageSyncStatus;
 }> {
-  const resp = await fetch('/api/admin/publish', {
+  const resp = await adminFetch('/api/admin/publish', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1359,7 +1400,7 @@ export async function rollbackAdminPublish(
   publishStatus: PublishStatusSummary;
   versions: PublishedVersionMeta[];
 }> {
-  const resp = await fetch('/api/admin/publish/rollback', {
+  const resp = await adminFetch('/api/admin/publish/rollback', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1391,7 +1432,7 @@ export async function discardAdminDraft(token: string): Promise<{
   ok: boolean;
   publishStatus: PublishStatusSummary;
 }> {
-  const resp = await fetch('/api/admin/publish/discard-draft', {
+  const resp = await adminFetch('/api/admin/publish/discard-draft', {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -1403,7 +1444,7 @@ export async function updateAdminAdConfig(
   token: string,
   adConfig: GlobalAdConfig
 ): Promise<{ ok: boolean; adConfig: GlobalAdConfig; publishStatus: PublishStatusSummary }> {
-  const resp = await fetch('/api/admin/ads', {
+  const resp = await adminFetch('/api/admin/ads', {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
@@ -1416,7 +1457,7 @@ export async function updateAdminAdConfig(
 }
 
 export async function fetchAdminAdStats(token: string): Promise<AdGenuineStats> {
-  const resp = await fetch('/api/admin/ads/stats', {
+  const resp = await adminFetch('/api/admin/ads/stats', {
     headers: authHeaders(token),
     cache: 'no-store',
   });

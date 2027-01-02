@@ -25,8 +25,10 @@ import {
   appendZipImport,
   computeDirSizeBytes,
   ensurePart3Dirs,
+  findPersistedAdminSession,
   getRequestAdmin,
   guessImageMime,
+  hashAdminToken,
   hashPasswordScrypt as adminHashPassword,
   inspectZipBuffer,
   isZipPathSafe,
@@ -36,13 +38,19 @@ import {
   readPlayers,
   readSupportTickets,
   readZipImports,
+  removePersistedAdminSession,
   resolveConfinedBackupFile,
   resolveConfinedImageFile,
+  revokePersistedSessionsForAdmin,
   roleHasPermission,
+  savePersistedAdminSession,
   setRequestAdmin,
+  signStatelessAdminToken,
   toPublicAdminAccount,
+  touchPersistedAdminSession,
   validateImageMagic,
   validateModelMagic,
+  verifyStatelessAdminToken,
   writeAdminAccounts,
   writeBackupIndex,
   writePlayers,
@@ -1381,7 +1389,16 @@ const ECONOMY_FILE = path.resolve(DATA_ROOT, 'economy.json');
 const LEADERBOARD_FILE = path.resolve(DATA_ROOT, 'leaderboard.json');
 const MAX_UPLOAD_BYTES = 45 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const SESSION_SLIDING_RENEW_THRESHOLD_MS = 12 * 60 * 60 * 1000;
+const EPHEMERAL_SESSION_KEY = crypto.randomBytes(32);
+
+function getSessionSigningKey(): Buffer {
+  const envSecret = (process.env.ADMIN_SESSION_SECRET || '').trim();
+  return envSecret
+    ? crypto.createHash('sha256').update(envSecret).digest()
+    : EPHEMERAL_SESSION_KEY;
+}
 const ALLOWED_BIOMES = new Set(['grandprix', 'alpine', 'coastal', 'desert', 'metro', 'forest']);
 const ALLOWED_FORMATS = new Set<ModelFormat>(['glb', 'gltf', 'obj', 'stl']);
 const ALLOWED_PROP_KINDS = new Set<EnvPropKind>([
@@ -1849,21 +1866,45 @@ function isAdminConfigured(): boolean {
   return Boolean(getEnvAdminPassword()) || readAdminAuthRecord() !== null || readAdminAccounts().length > 0;
 }
 
+const revokedTokenHashes = new Set<string>();
+
+function isSessionIdentityStillValid(identity: { adminId: string }): boolean {
+  if (identity.adminId === 'env-super') return Boolean(getEnvAdminPassword());
+  if (identity.adminId === 'primary-super') return readAdminAuthRecord() !== null || Boolean(getEnvAdminPassword());
+  const accounts = readAdminAccounts();
+  return accounts.some((a) => a.id === identity.adminId && a.active);
+}
+
 function issueAdminSession(identity: { adminId: string; username: string; role: AdminRole }): AdminSessionInfo {
   const now = Date.now();
   for (const [k, v] of adminSessions.entries()) {
     if (v.expiresAt <= now) adminSessions.delete(k);
   }
-  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = now + SESSION_TTL_MS;
+  const token = signStatelessAdminToken(
+    {
+      adminId: identity.adminId,
+      username: identity.username,
+      role: identity.role,
+      createdAt: now,
+      expiresAt,
+    },
+    getSessionSigningKey()
+  );
   const session: AdminSessionInfo = {
     token,
     adminId: identity.adminId,
     username: identity.username,
     role: identity.role,
     createdAt: now,
-    expiresAt: now + SESSION_TTL_MS,
+    expiresAt,
   };
   adminSessions.set(token, session);
+  try {
+    savePersistedAdminSession(session);
+  } catch (err) {
+    console.warn('[auth] Could not persist admin session metadata:', err instanceof Error ? err.message : err);
+  }
   return session;
 }
 
@@ -1878,12 +1919,57 @@ function extractBearerToken(req: express.Request): string | null {
 function getValidAdminSession(req: express.Request): AdminSessionInfo | null {
   const token = extractBearerToken(req);
   if (!token) return null;
-  const session = adminSessions.get(token);
+  const tokenHash = hashAdminToken(token);
+  if (revokedTokenHashes.has(tokenHash)) return null;
+
+  const now = Date.now();
+  let session: AdminSessionInfo | undefined = adminSessions.get(token);
+
+  if (!session) {
+    // Hydrate from server-side hashed session store (survives restarts/reloads)
+    const persisted = findPersistedAdminSession(token, undefined, now);
+    if (persisted) {
+      session = {
+        token,
+        adminId: persisted.adminId,
+        username: persisted.username,
+        role: persisted.role,
+        createdAt: persisted.createdAt,
+        expiresAt: persisted.expiresAt,
+      };
+      adminSessions.set(token, session);
+    } else {
+      // Fall back to HMAC-signed stateless token check (survives container rebuilds when ADMIN_SESSION_SECRET is set)
+      const verified = verifyStatelessAdminToken(token, getSessionSigningKey(), now);
+      if (verified) {
+        session = verified;
+        adminSessions.set(token, session);
+      }
+    }
+  }
+
   if (!session) return null;
-  if (session.expiresAt <= Date.now()) {
+  if (session.expiresAt <= now) {
     adminSessions.delete(token);
+    removePersistedAdminSession(token);
     return null;
   }
+  if (!isSessionIdentityStillValid(session)) {
+    adminSessions.delete(token);
+    removePersistedAdminSession(token);
+    return null;
+  }
+
+  // Sliding expiration so long bulk upload/publish workflows don't mid-expire
+  if (session.expiresAt - now < SESSION_SLIDING_RENEW_THRESHOLD_MS) {
+    session.expiresAt = now + SESSION_TTL_MS;
+    try {
+      touchPersistedAdminSession(token, session.expiresAt, undefined, now);
+    } catch {
+      // non-fatal
+    }
+  }
+
   return session;
 }
 
@@ -2808,8 +2894,16 @@ async function startServer() {
 
   app.post('/api/admin/logout', (req, res) => {
     const token = extractBearerToken(req);
-    const existing = token ? adminSessions.get(token) : null;
-    if (token) adminSessions.delete(token);
+    const existing = getValidAdminSession(req);
+    if (token) {
+      revokedTokenHashes.add(hashAdminToken(token));
+      adminSessions.delete(token);
+      try {
+        removePersistedAdminSession(token);
+      } catch {
+        // non-fatal
+      }
+    }
     if (existing) {
       appendAuditLog({
         actor: existing.username,
@@ -5887,6 +5981,17 @@ async function startServer() {
       return;
     }
     writeAdminAccounts(accounts.filter((a) => a.id !== req.params.id));
+    for (const [tok, s] of adminSessions.entries()) {
+      if (s.adminId === req.params.id) {
+        revokedTokenHashes.add(hashAdminToken(tok));
+        adminSessions.delete(tok);
+      }
+    }
+    try {
+      revokePersistedSessionsForAdmin(req.params.id);
+    } catch {
+      // non-fatal
+    }
     appendAuditLog({ actor: session.username, role: session.role, action: 'admin.user_delete', target: target.username, details: `Removed admin account (${target.role}).` });
     res.json({ ok: true });
   });

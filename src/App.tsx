@@ -305,7 +305,40 @@ export default function App() {
     laps: DEFAULT_GAME_SETTINGS.defaultLaps,
   });
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('drive');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    if (typeof window === 'undefined') return 'drive';
+    const pathClean = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    const hashClean = window.location.hash.toLowerCase();
+    const qs = new URLSearchParams(window.location.search);
+    if (pathClean === '/admin' || hashClean === '#admin' || qs.has('admin')) {
+      return 'admin';
+    }
+    return 'drive';
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onUrlChange = () => {
+      const pathClean = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      const hashClean = window.location.hash.toLowerCase();
+      const qs = new URLSearchParams(window.location.search);
+      if (pathClean === '/admin' || hashClean === '#admin' || qs.has('admin')) {
+        setActiveTab('admin');
+      }
+    };
+    window.addEventListener('popstate', onUrlChange);
+    window.addEventListener('hashchange', onUrlChange);
+    return () => {
+      window.removeEventListener('popstate', onUrlChange);
+      window.removeEventListener('hashchange', onUrlChange);
+    };
+  }, []);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const pathClean = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    if (activeTab !== 'admin' && pathClean === '/admin') {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [activeTab]);
   const [isRacing, setIsRacing] = useState(false);
   const [paused, setPaused] = useState(false);
   const [headlightOverride, setHeadlightOverride] = useState<'auto' | 'on' | 'off'>('auto');

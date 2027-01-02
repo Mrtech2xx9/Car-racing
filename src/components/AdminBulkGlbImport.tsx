@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   checkBulkCarHashes,
+  isAdminUnauthorizedError,
   publishAdminGlobal,
   repairMissingPublishAssets,
   uploadBulkCarItem,
@@ -513,6 +514,7 @@ export function AdminBulkGlbImport({
     let firstErrMsg = '';
     const batchTotal = targets.length + (publishNow ? 1 : 0);
 
+    let sessionExpired = false;
     for (let i = 0; i < targets.length; i++) {
       const target = targets[i];
       setProgress({ current: i + 1, total: batchTotal, label: `${formatVehicleNumber(target.vehicleNumber)} · ${target.name}` });
@@ -561,6 +563,12 @@ export function AdminBulkGlbImport({
           )
         );
       } catch (err) {
+        if (isAdminUnauthorizedError(err)) {
+          sessionExpired = true;
+          setRows((prev) => prev.map((r) => (r.uid === target.uid ? { ...r, status: 'ready', errorMsg: undefined } : r)));
+          firstErrMsg = 'Admin session expired on server. Sign in via the popup, then click Confirm & Publish again.';
+          break;
+        }
         errCount++;
         const msg = err instanceof Error ? err.message : 'Upload failed';
         if (!firstErrMsg) firstErrMsg = `${target.name}: ${msg}`;
@@ -572,7 +580,7 @@ export function AdminBulkGlbImport({
     let publishedTag: string | null = null;
     let globalPublishWarning: string | null = null;
 
-    if (publishNow && totalUploaded > 0) {
+    if (!sessionExpired && publishNow && totalUploaded > 0) {
       setProgress({
         current: batchTotal,
         total: batchTotal,
@@ -591,15 +599,22 @@ export function AdminBulkGlbImport({
           globalPublishWarning = `Published live, but GitHub backup reported: ${gh.error || 'check token permissions.'}`;
         }
       } catch (err) {
-        const pMsg = err instanceof Error ? err.message : 'Global publish failed.';
-        setPublishFailure(pMsg);
-        globalPublishWarning = `Cars uploaded to Draft, but Global Publish failed: ${pMsg}`;
+        if (isAdminUnauthorizedError(err)) {
+          sessionExpired = true;
+          firstErrMsg = 'Cars uploaded to Draft, but session expired before Publish. Sign in in the popup and click PUBLISH TO ALL PLAYERS.';
+        } else {
+          const pMsg = err instanceof Error ? err.message : 'Global publish failed.';
+          setPublishFailure(pMsg);
+          globalPublishWarning = `Cars uploaded to Draft, but Global Publish failed: ${pMsg}`;
+        }
       }
     }
 
     setUploading(false);
     setProgress(null);
-    await onRefresh();
+    if (!sessionExpired) {
+      await onRefresh();
+    }
     const skipped = Math.max(0, rows.length - targets.length);
     const baseMsg = `Bulk import complete: ${okCount} added, ${replacedCount} replaced, ${skipped} skipped, ${errCount} error(s).`;
     const fullMsg = publishedTag
@@ -609,7 +624,9 @@ export function AdminBulkGlbImport({
         : baseMsg;
     setSummary(globalPublishWarning ? `${fullMsg} ${globalPublishWarning}` : fullMsg);
 
-    if (errCount > 0 || globalPublishWarning) {
+    if (sessionExpired) {
+      onError(firstErrMsg);
+    } else if (errCount > 0 || globalPublishWarning) {
       onError(firstErrMsg ? `${fullMsg} First error: ${firstErrMsg}` : (globalPublishWarning || fullMsg));
     } else if (totalUploaded === 0) {
       onError('No vehicles were uploaded.');

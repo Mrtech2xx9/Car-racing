@@ -1,14 +1,30 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   computeAutoVehiclePrice,
   generateBulkVehicleSpecs,
   prettifyGlbName,
   validateGlbBytes,
 } from './bulkProgression';
-import { validateModelMagic, writeJsonAtomic } from '../../serverAdmin';
+import {
+  AdminUnauthorizedError,
+  publishAdminGlobal,
+  subscribeAdminUnauthorized,
+} from './catalogClient';
+import {
+  findPersistedAdminSession,
+  removePersistedAdminSession,
+  revokePersistedSessionsForAdmin,
+  savePersistedAdminSession,
+  signStatelessAdminToken,
+  touchPersistedAdminSession,
+  validateModelMagic,
+  verifyStatelessAdminToken,
+  writeJsonAtomic,
+} from '../../serverAdmin';
 import { REPO_DATA_ROOT, copyAssetFromLocalRepoData } from '../../repoDataSync';
 
 function buildMinimalGlbBuffer(version = 2, declaredLengthOverride?: number): Buffer {
@@ -25,6 +41,7 @@ describe('Bulk GLB upload & publish safety', () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
       fs.rmSync(dir, { recursive: true, force: true });
@@ -104,4 +121,92 @@ describe('Bulk GLB upload & publish safety', () => {
     expect(fs.existsSync(restoredPath)).toBe(true);
     expect(fs.statSync(restoredPath).size).toBeGreaterThan(0);
   });
+
+  it('persists hashed admin sessions across restarts and revokes cleanly on logout or account removal', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dravyron-sessions-'));
+    tempDirs.push(dir);
+    const sessionsFile = path.join(dir, 'admin-sessions.json');
+    const signingKey = crypto.randomBytes(32);
+    const now = Date.now();
+    const token = signStatelessAdminToken(
+      {
+        adminId: 'primary-super',
+        username: 'SuperAdmin',
+        role: 'super_admin',
+        createdAt: now,
+        expiresAt: now + 60_000,
+      },
+      signingKey
+    );
+
+    savePersistedAdminSession(
+      {
+        token,
+        adminId: 'primary-super',
+        username: 'SuperAdmin',
+        role: 'super_admin',
+        createdAt: now,
+        expiresAt: now + 60_000,
+      },
+      sessionsFile,
+      now
+    );
+
+    // Raw token must never be stored on disk (only its SHA-256 hash)
+    const rawDisk = fs.readFileSync(sessionsFile, 'utf8');
+    expect(rawDisk.includes(token)).toBe(false);
+
+    // Survives simulated restart via disk lookup & HMAC verify
+    const restored = findPersistedAdminSession(token, sessionsFile, now + 5000);
+    expect(restored?.username).toBe('SuperAdmin');
+    expect(restored?.role).toBe('super_admin');
+    expect(verifyStatelessAdminToken(token, signingKey, now + 5000)?.adminId).toBe('primary-super');
+    expect(verifyStatelessAdminToken(token, crypto.randomBytes(32), now + 5000)).toBeNull();
+
+    // Sliding renewal updates persisted expiration
+    touchPersistedAdminSession(token, now + 180_000, sessionsFile, now + 5000);
+    expect(findPersistedAdminSession(token, sessionsFile, now + 90_000)?.expiresAt).toBe(now + 180_000);
+
+    // Logout removes session from disk
+    removePersistedAdminSession(token, sessionsFile);
+    expect(findPersistedAdminSession(token, sessionsFile, now + 5000)).toBeNull();
+
+    // Admin deletion revokes all sessions for that adminId
+    const token2 = 'tok-staff-2';
+    savePersistedAdminSession(
+      {
+        token: token2,
+        adminId: 'adm-staff-1',
+        username: 'Staff1',
+        role: 'asset_manager',
+        createdAt: now,
+        expiresAt: now + 60_000,
+      },
+      sessionsFile,
+      now
+    );
+    expect(findPersistedAdminSession(token2, sessionsFile, now)).not.toBeNull();
+    revokePersistedSessionsForAdmin('adm-staff-1', sessionsFile);
+    expect(findPersistedAdminSession(token2, sessionsFile, now)).toBeNull();
+  });
+
+  it('notifies admin UI listeners and throws AdminUnauthorizedError on HTTP 401', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: 'Admin sign-in required.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const notified: string[] = [];
+    const unsub = subscribeAdminUnauthorized((msg) => notified.push(msg));
+    try {
+      await expect(publishAdminGlobal('expired-token', 'notes')).rejects.toThrow(AdminUnauthorizedError);
+      expect(notified).toEqual(['Admin sign-in required.']);
+    } finally {
+      unsub();
+    }
+  });
 });
+

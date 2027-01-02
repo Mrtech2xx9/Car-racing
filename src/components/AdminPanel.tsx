@@ -50,6 +50,7 @@ import {
   logoutAdmin,
   replaceCarBinary,
   setupAdmin,
+  subscribeAdminUnauthorized,
   updateAdminCar,
   updateAdminMap,
   updateAdminProp,
@@ -330,6 +331,11 @@ export function AdminPanel({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+  const [reauthOpen, setReauthOpen] = useState(false);
+  const [reauthUsername, setReauthUsername] = useState('');
+  const [reauthPassword, setReauthPassword] = useState('');
+  const [reauthError, setReauthError] = useState<string | null>(null);
+  const [reauthLoading, setReauthLoading] = useState(false);
 
   const [section, setSection] = useState<AdminNavId>(LEGACY_MAP[initialSection] || 'dashboard');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -407,13 +413,32 @@ export function AdminPanel({
   };
 
   useEffect(() => {
+    return subscribeAdminUnauthorized((msg) => {
+      setReauthUsername((prev) =>
+        prev || (status?.username && status.username !== 'SuperAdmin' ? status.username : '')
+      );
+      setReauthError(msg || 'Admin session expired on the server. Re-enter password to continue.');
+      setReauthOpen(true);
+    });
+  }, [status?.username]);
+
+  useEffect(() => {
     let cancelled = false;
     void getAdminStatus(adminToken)
       .then((s) => {
         if (cancelled) return;
         setStatus(s);
         if (s.authenticated && adminToken) {
+          setReauthOpen(false);
+          setReauthError(null);
           void refreshAdminData(adminToken).catch(() => onTokenChange(null));
+        } else if (adminToken && !s.authenticated) {
+          if (catalog) {
+            setReauthError('Admin session expired on the server. Re-enter password to continue.');
+            setReauthOpen(true);
+          } else {
+            onTokenChange(null);
+          }
         }
       })
       .catch(() => {
@@ -422,6 +447,7 @@ export function AdminPanel({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminToken, onTokenChange]);
 
   useEffect(() => {
@@ -496,11 +522,46 @@ export function AdminPanel({
 
   const handleLogout = async () => {
     await logoutAdmin(adminToken);
+    setReauthOpen(false);
+    setReauthPassword('');
+    setReauthError(null);
     onTokenChange(null);
     setCatalog(null);
     setStatus((prev) =>
       prev ? { ...prev, authenticated: false, username: null, role: null, permissions: [] } : prev
     );
+  };
+
+  const handleReauthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReauthError(null);
+    if (!reauthPassword.trim()) {
+      setReauthError('Enter your admin password.');
+      return;
+    }
+    setReauthLoading(true);
+    try {
+      const res = await loginAdmin(reauthPassword, reauthUsername.trim() || undefined);
+      setReauthPassword('');
+      setReauthError(null);
+      setReauthOpen(false);
+      onTokenChange(res.token);
+      setStatus((prev) => ({
+        configured: true,
+        usesEnvSecret: Boolean(prev?.usesEnvSecret),
+        authenticated: true,
+        username: res.username,
+        role: res.role,
+        permissions: res.permissions,
+      }));
+      await refreshAdminData(res.token);
+      await onCatalogUpdated();
+      flashSuccess('Admin session restored! Your current screen & queued items were kept.');
+    } catch (err) {
+      setReauthError(err instanceof Error ? err.message : 'Invalid admin password.');
+    } finally {
+      setReauthLoading(false);
+    }
   };
 
   const reloadAll = async () => {
@@ -1860,6 +1921,69 @@ export function AdminPanel({
           initialMode={previewModel.initialMode}
           onClose={() => setPreviewModel(null)}
         />
+      )}
+
+      {/* Inline Session Re-Authentication Modal (preserves queued bulk GLB uploads on server restart) */}
+      {reauthOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-amber-400/40 bg-zinc-950 p-6 shadow-2xl">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 ring-1 ring-amber-400/40">
+                <Lock className="h-5 w-5 text-amber-300" />
+              </div>
+              <div>
+                <h3 className="font-display text-base font-black italic tracking-wide text-white">
+                  RE-VERIFY ADMIN SESSION
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  Server restarted or session expired. Enter your password to continue without losing your uploaded queue.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleReauthSubmit} className="mt-4 flex flex-col gap-3">
+              <input
+                type="text"
+                value={reauthUsername}
+                onChange={(e) => setReauthUsername(e.target.value)}
+                placeholder="Username (leave blank for primary Super Admin)"
+                autoComplete="username"
+                className="w-full rounded-lg border border-white/12 bg-zinc-900 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+              />
+              <input
+                type="password"
+                value={reauthPassword}
+                onChange={(e) => setReauthPassword(e.target.value)}
+                placeholder="Enter admin password"
+                autoComplete="current-password"
+                autoFocus
+                className="w-full rounded-lg border border-white/12 bg-zinc-900 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+              />
+              {reauthError && (
+                <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs text-red-200">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+                  <span>{reauthError}</span>
+                </div>
+              )}
+              <div className="mt-1 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="rounded-lg border border-white/12 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-300 hover:text-white"
+                >
+                  Full Logout
+                </button>
+                <button
+                  type="submit"
+                  disabled={reauthLoading}
+                  className="rounded-lg bg-gradient-to-r from-red-600 to-amber-500 px-4 py-2 font-display text-xs font-bold tracking-wider text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  {reauthLoading ? 'UNLOCKING...' : 'SIGN IN & CONTINUE'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -601,3 +601,192 @@ export function getRequestAdmin(req: express.Request): AdminSessionInfo | null {
 export function setRequestAdmin(req: express.Request, session: AdminSessionInfo): void {
   (req as unknown as { adminSession?: AdminSessionInfo }).adminSession = session;
 }
+
+export interface PersistedAdminSessionRecord {
+  tokenHash: string;
+  adminId: string;
+  username: string;
+  role: AdminRole;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export const ADMIN_SESSIONS_FILE = path.resolve(DATA_ROOT, 'admin-sessions.json');
+const MAX_PERSISTED_SESSIONS = 64;
+
+export function hashAdminToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function writeSessionsAtomic(filePath: string, records: PersistedAdminSessionRecord[]): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(records.slice(0, MAX_PERSISTED_SESSIONS), null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+}
+
+export function readPersistedAdminSessions(
+  filePath = ADMIN_SESSIONS_FILE,
+  now = Date.now()
+): PersistedAdminSessionRecord[] {
+  const list = readJsonSafe<PersistedAdminSessionRecord[]>(filePath, []);
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (s) =>
+      s &&
+      typeof s.tokenHash === 'string' &&
+      s.tokenHash.length === 64 &&
+      typeof s.adminId === 'string' &&
+      typeof s.username === 'string' &&
+      ALL_ADMIN_ROLES.includes(s.role) &&
+      typeof s.expiresAt === 'number' &&
+      s.expiresAt > now
+  );
+}
+
+export function savePersistedAdminSession(
+  session: AdminSessionInfo,
+  filePath = ADMIN_SESSIONS_FILE,
+  now = Date.now()
+): void {
+  const tokenHash = hashAdminToken(session.token);
+  const existing = readPersistedAdminSessions(filePath, now).filter((s) => s.tokenHash !== tokenHash);
+  existing.unshift({
+    tokenHash,
+    adminId: session.adminId,
+    username: session.username,
+    role: session.role,
+    createdAt: session.createdAt,
+    expiresAt: session.expiresAt,
+  });
+  writeSessionsAtomic(filePath, existing);
+}
+
+export function findPersistedAdminSession(
+  token: string,
+  filePath = ADMIN_SESSIONS_FILE,
+  now = Date.now()
+): PersistedAdminSessionRecord | null {
+  if (!token) return null;
+  const targetHash = hashAdminToken(token);
+  const list = readPersistedAdminSessions(filePath, now);
+  return list.find((s) => s.tokenHash === targetHash) ?? null;
+}
+
+export function touchPersistedAdminSession(
+  token: string,
+  newExpiresAt: number,
+  filePath = ADMIN_SESSIONS_FILE,
+  now = Date.now()
+): void {
+  const targetHash = hashAdminToken(token);
+  const list = readPersistedAdminSessions(filePath, now);
+  const hit = list.find((s) => s.tokenHash === targetHash);
+  if (!hit) return;
+  hit.expiresAt = newExpiresAt;
+  writeSessionsAtomic(filePath, list);
+}
+
+export function removePersistedAdminSession(token: string, filePath = ADMIN_SESSIONS_FILE): void {
+  if (!token) return;
+  const targetHash = hashAdminToken(token);
+  const list = readPersistedAdminSessions(filePath, Date.now());
+  const next = list.filter((s) => s.tokenHash !== targetHash);
+  if (next.length !== list.length || fs.existsSync(filePath)) {
+    writeSessionsAtomic(filePath, next);
+  }
+}
+
+export function revokePersistedSessionsForAdmin(adminId: string, filePath = ADMIN_SESSIONS_FILE): void {
+  if (!adminId) return;
+  const list = readPersistedAdminSessions(filePath, Date.now());
+  const next = list.filter((s) => s.adminId !== adminId);
+  if (next.length !== list.length) {
+    writeSessionsAtomic(filePath, next);
+  }
+}
+
+export function signStatelessAdminToken(
+  payload: {
+    adminId: string;
+    username: string;
+    role: AdminRole;
+    createdAt: number;
+    expiresAt: number;
+  },
+  signingKey: Buffer
+): string {
+  const data = Buffer.from(
+    JSON.stringify({
+      jti: crypto.randomBytes(16).toString('hex'),
+      aid: payload.adminId,
+      usr: payload.username,
+      rol: payload.role,
+      iat: payload.createdAt,
+      exp: payload.expiresAt,
+    }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', signingKey).update(data).digest('hex');
+  return `drv1.${data}.${sig}`;
+}
+
+export function verifyStatelessAdminToken(
+  token: string,
+  signingKey: Buffer,
+  now = Date.now()
+): AdminSessionInfo | null {
+  if (!token || !token.startsWith('drv1.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, data, sigHex] = parts;
+  if (!data || !/^[a-f0-9]{64}$/i.test(sigHex)) return null;
+  const expectedSig = crypto.createHmac('sha256', signingKey).update(data).digest();
+  const actualSig = Buffer.from(sigHex, 'hex');
+  if (expectedSig.length !== actualSig.length || !crypto.timingSafeEqual(expectedSig, actualSig)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as {
+      aid?: unknown;
+      usr?: unknown;
+      rol?: unknown;
+      iat?: unknown;
+      exp?: unknown;
+    };
+    if (
+      typeof parsed.aid !== 'string' ||
+      typeof parsed.usr !== 'string' ||
+      typeof parsed.rol !== 'string' ||
+      !ALL_ADMIN_ROLES.includes(parsed.rol as AdminRole) ||
+      typeof parsed.iat !== 'number' ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= now
+    ) {
+      return null;
+    }
+    return {
+      token,
+      adminId: parsed.aid,
+      username: parsed.usr,
+      role: parsed.rol as AdminRole,
+      createdAt: parsed.iat,
+      expiresAt: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+

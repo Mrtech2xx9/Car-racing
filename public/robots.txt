@@ -7,5 +7,6 @@ Allow: /app-ads.txt
 Allow: /manifest.webmanifest
 Disallow: /api/
 Disallow: /ws
+Disallow: /admin
 
 Sitemap: https://dravyron-racing.onrender.com/sitemap.xml
