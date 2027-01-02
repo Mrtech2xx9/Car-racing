@@ -1,12 +1,12 @@
 {
   "meta": {
-    "version": 9,
-    "versionTag": "v9",
-    "publishedAt": 1798906201406,
+    "version": 11,
+    "versionTag": "v11",
+    "publishedAt": 1798906254516,
     "publishedBy": "SuperAdmin",
-    "notes": "Bulk GLB import: 18 added, 0 replaced",
+    "notes": "Published from Admin Control Center",
     "summary": [
-      "Vehicles updated (19 cars in catalog)"
+      "Verified republish of current draft"
     ],
     "checksum": "d013982be641b80d",
     "sizeBytes": 0,
