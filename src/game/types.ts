@@ -135,7 +135,7 @@ export interface GraphicsSettings {
   motionBlur: boolean;
   antiAliasing: boolean;
   trafficDensity: TrafficDensity;
-  chaseDistance: number; // 5.5 .. 13
+  chaseDistance: number; // 4.8 .. 12.0
   showMobileControls: boolean;
   // Extended settings
   speedUnit: 'kmh' | 'mph';
@@ -152,6 +152,11 @@ export interface GraphicsSettings {
   ambientOcclusion: boolean;
   smokeQuality: 'off' | 'low' | 'medium' | 'high';
   cameraShake: boolean;
+  shadowQuality?: 'low' | 'medium' | 'high' | 'ultra';
+  reflectionQuality?: 'low' | 'medium' | 'high';
+  anisotropyLevel?: 1 | 2 | 4 | 8 | 16;
+  environmentDetail?: 'low' | 'medium' | 'high';
+  viewDistance?: number; // 0.7 .. 1.4
 }
 
 export interface AudioSettings {
@@ -972,10 +977,10 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
   shadows: true,
   reflections: true,
   textureQuality: 'high',
-  motionBlur: true,
+  motionBlur: false,
   antiAliasing: true,
   trafficDensity: 'medium',
-  chaseDistance: 8.6,
+  chaseDistance: 6.8,
   showMobileControls: false,
   speedUnit: 'kmh',
   cameraSensitivity: 1.0,
@@ -991,6 +996,11 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
   ambientOcclusion: true,
   smokeQuality: 'high',
   cameraShake: false,
+  shadowQuality: 'high',
+  reflectionQuality: 'high',
+  anisotropyLevel: 16,
+  environmentDetail: 'high',
+  viewDistance: 1.15,
 };
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {

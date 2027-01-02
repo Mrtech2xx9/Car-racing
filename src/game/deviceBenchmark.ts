@@ -26,6 +26,11 @@ export function getPresetPatch(quality: GraphicsQuality, isMobile = false): Part
       smokeQuality: 'low',
       trafficDensity: 'low',
       cameraShake: false,
+      shadowQuality: 'low',
+      reflectionQuality: 'low',
+      anisotropyLevel: 4,
+      environmentDetail: 'low',
+      viewDistance: 0.85,
     };
   }
   if (quality === 'medium') {
@@ -36,13 +41,18 @@ export function getPresetPatch(quality: GraphicsQuality, isMobile = false): Part
       reflections: true,
       textureQuality: 'medium',
       motionBlur: false,
-      antiAliasing: !isMobile,
+      antiAliasing: true,
       bloomEnabled: true,
       volumetricLighting: false,
       ambientOcclusion: true,
       smokeQuality: 'medium',
       trafficDensity: 'low',
-      cameraShake: true,
+      cameraShake: false,
+      shadowQuality: 'medium',
+      reflectionQuality: 'medium',
+      anisotropyLevel: 8,
+      environmentDetail: 'medium',
+      viewDistance: 1.0,
     };
   }
   if (quality === 'high') {
@@ -52,14 +62,19 @@ export function getPresetPatch(quality: GraphicsQuality, isMobile = false): Part
       shadows: true,
       reflections: true,
       textureQuality: 'high',
-      motionBlur: true,
+      motionBlur: false,
       antiAliasing: true,
       bloomEnabled: true,
       volumetricLighting: true,
       ambientOcclusion: true,
       smokeQuality: 'high',
       trafficDensity: 'medium',
-      cameraShake: true,
+      cameraShake: false,
+      shadowQuality: 'high',
+      reflectionQuality: 'high',
+      anisotropyLevel: isMobile ? 8 : 16,
+      environmentDetail: 'high',
+      viewDistance: 1.15,
     };
   }
   return {
@@ -68,14 +83,19 @@ export function getPresetPatch(quality: GraphicsQuality, isMobile = false): Part
     shadows: true,
     reflections: true,
     textureQuality: 'high',
-    motionBlur: true,
+    motionBlur: false,
     antiAliasing: true,
     bloomEnabled: true,
     volumetricLighting: true,
     ambientOcclusion: true,
     smokeQuality: 'high',
     trafficDensity: 'high',
-    cameraShake: true,
+    cameraShake: false,
+    shadowQuality: 'ultra',
+    reflectionQuality: 'high',
+    anisotropyLevel: 16,
+    environmentDetail: 'high',
+    viewDistance: 1.35,
   };
 }
 

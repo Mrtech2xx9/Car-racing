@@ -1,5 +1,6 @@
 import { detectRecommendedGraphics } from './deviceBenchmark';
 import type { CareerLevelRecord, WalletTransaction } from './economy';
+import { generateUniqueUsername, isLegacyDefaultUsername } from './usernameUtils';
 import {
   AudioSettings,
   CarCustomization,
@@ -69,6 +70,7 @@ export interface PlayerProfile {
   openWorldLastPose: { x: number; y: number; z: number; yaw: number } | null;
   openWorldCooldowns: Record<string, number>;
   autoGear: boolean;
+  graphicsV2Migrated?: boolean;
 }
 
 const STORAGE_KEY = 'urdr-player-profile-v2';
@@ -100,7 +102,7 @@ export function getPlayerRank(level: number): string {
 export function getDefaultProfile(): PlayerProfile {
   const rec = detectRecommendedGraphics();
   return {
-    playerName: 'Driver_01',
+    playerName: generateUniqueUsername(new Set()),
     avatarId: 'crimson',
     xp: 0,
     level: 1,
@@ -149,6 +151,7 @@ export function getDefaultProfile(): PlayerProfile {
     openWorldLastPose: null,
     openWorldCooldowns: {},
     autoGear: true,
+    graphicsV2Migrated: true,
   };
 }
 
@@ -168,13 +171,15 @@ export function loadPlayerProfile(): PlayerProfile {
         )
       : fallback.ownedCarIds;
 
-    return {
+    const resolvedName =
+      typeof parsed.playerName === 'string' && !isLegacyDefaultUsername(parsed.playerName)
+        ? parsed.playerName.trim()
+        : fallback.playerName;
+
+    const hydrated: PlayerProfile = {
       ...fallback,
       ...parsed,
-      playerName:
-        typeof parsed.playerName === 'string' && parsed.playerName.trim()
-          ? parsed.playerName
-          : fallback.playerName,
+      playerName: resolvedName,
       avatarId:
         parsed.avatarId && ['crimson', 'gold', 'cobalt', 'emerald', 'stealth'].includes(parsed.avatarId)
           ? parsed.avatarId
@@ -276,7 +281,26 @@ export function loadPlayerProfile(): PlayerProfile {
           ? parsed.openWorldCooldowns
           : {},
       autoGear: typeof parsed.autoGear === 'boolean' ? parsed.autoGear : true,
+      graphicsV2Migrated: true,
     };
+    const needsV2Migration = !parsed.graphicsV2Migrated;
+    if (needsV2Migration) {
+      hydrated.graphics = {
+        ...hydrated.graphics,
+        motionBlur: false,
+        chaseDistance:
+          typeof hydrated.graphics.chaseDistance === 'number' && hydrated.graphics.chaseDistance >= 8.2
+            ? 6.8
+            : hydrated.graphics.chaseDistance ?? 6.8,
+        anisotropyLevel: hydrated.graphics.anisotropyLevel ?? fallback.graphics.anisotropyLevel,
+        viewDistance: hydrated.graphics.viewDistance ?? fallback.graphics.viewDistance,
+        environmentDetail: hydrated.graphics.environmentDetail ?? fallback.graphics.environmentDetail,
+      };
+    }
+    if (isLegacyDefaultUsername(parsed.playerName) || needsV2Migration) {
+      savePlayerProfile(hydrated);
+    }
+    return hydrated;
   } catch {
     return fallback;
   }

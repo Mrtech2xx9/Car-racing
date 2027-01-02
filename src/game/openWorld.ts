@@ -818,11 +818,44 @@ export function buildOpenWorld(
     parkingBays.push({ ...bs, marker });
   }
 
-  // 11. Built-in procedural trees removed — admin-uploaded GLB/ZIP Trees, Houses, Shops & Banners populate these anchors
+  // 11. Built-in procedural multi-species trees along avenues & riverbanks + admin-uploaded GLB anchors
   const treePlacements: TreePlacement[] = [];
   const bushPlacements: Array<{ x: number; z: number; scale: number; rot: number; tint?: number }> = [];
   const grassPlacements: Array<{ x: number; z: number; scale: number; rot: number }> = [];
   const propAnchors: PropAnchorMap = { tree: [], house: [], shop: [], banner: [] };
+
+  // Palm avenues lining the main city north-south & east-west boulevards (safely outside curb/sidewalks)
+  for (let p = -380; p <= 380; p += 38) {
+    if (Math.abs(p) < 26 || Math.abs(Math.abs(p) - 120) < 26 || Math.abs(Math.abs(p) - 150) < 22) continue;
+    treePlacements.push(
+      { x: 16.5, y: 0, z: p, scale: 0.92 + rand() * 0.24, rot: rand() * Math.PI * 2, species: 'palm' },
+      { x: -16.5, y: 0, z: p + 12, scale: 0.92 + rand() * 0.24, rot: rand() * Math.PI * 2, species: 'palm' },
+      { x: p + 8, y: 0, z: 16.5, scale: 0.9 + rand() * 0.22, rot: rand() * Math.PI * 2, species: 'palm' },
+      { x: p - 8, y: 0, z: -16.5, scale: 0.9 + rand() * 0.22, rot: rand() * Math.PI * 2, species: 'palm' }
+    );
+  }
+  // Scenic riverside broadleaf & alpine conifer groves flanking riverbanks & outer parkland
+  for (let rz = -560; rz <= 560; rz += 32) {
+    if (Math.abs(rz) < 28 || Math.abs(Math.abs(rz) - 120) < 26 || Math.abs(Math.abs(rz) - 420) < 28) continue;
+    treePlacements.push(
+      {
+        x: 222 + rand() * 14,
+        y: 0,
+        z: rz,
+        scale: 0.95 + rand() * 0.45,
+        rot: rand() * Math.PI * 2,
+        species: rand() > 0.35 ? 'broadleaf' : 'conifer',
+      },
+      {
+        x: 362 + rand() * 18,
+        y: 0,
+        z: rz + 10,
+        scale: 0.95 + rand() * 0.5,
+        rot: rand() * Math.PI * 2,
+        species: rand() > 0.4 ? 'broadleaf' : 'conifer',
+      }
+    );
+  }
 
   for (let i = 0; i < 220; i++) {
     if (propAnchors.tree.length >= 130) break;
@@ -881,22 +914,22 @@ export function buildOpenWorld(
     }
   }
 
-  // Roadside avenues palms + bushes + natural grass tufts lining boulevards & highways
+  // Roadside avenues bushes + lush grass tufts lining boulevards & highways
   for (let p = -360; p <= 360; p += 28) {
     if (Math.abs(p) < 24 || Math.abs(Math.abs(p) - 120) < 24) continue;
     // Roadside bushes
     bushPlacements.push(
-      { x: 15.5, z: p + 6, scale: 0.7 + rand() * 0.45, rot: rand() * Math.PI, tint: 0x3f7036 },
-      { x: -15.5, z: p - 6, scale: 0.7 + rand() * 0.45, rot: rand() * Math.PI, tint: 0x4b7e3c },
-      { x: p + 6, z: 15.5, scale: 0.65 + rand() * 0.4, rot: rand() * Math.PI, tint: 0x3c6932 },
-      { x: p - 6, z: -15.5, scale: 0.65 + rand() * 0.4, rot: rand() * Math.PI, tint: 0x4f8241 }
+      { x: 15.5, z: p + 6, scale: 0.78 + rand() * 0.45, rot: rand() * Math.PI, tint: 0x62964b },
+      { x: -15.5, z: p - 6, scale: 0.78 + rand() * 0.45, rot: rand() * Math.PI, tint: 0x72a556 },
+      { x: p + 6, z: 15.5, scale: 0.74 + rand() * 0.4, rot: rand() * Math.PI, tint: 0x5d8d46 },
+      { x: p - 6, z: -15.5, scale: 0.74 + rand() * 0.4, rot: rand() * Math.PI, tint: 0x77a75b }
     );
     // Natural grass tufts along road shoulders
     grassPlacements.push(
-      { x: 13.8, z: p + 12, scale: 0.8 + rand() * 0.5, rot: rand() * Math.PI },
-      { x: -13.8, z: p - 12, scale: 0.8 + rand() * 0.5, rot: rand() * Math.PI },
-      { x: 436, z: p, scale: 1.0 + rand() * 0.5, rot: rand() * Math.PI },
-      { x: -436, z: p, scale: 1.0 + rand() * 0.5, rot: rand() * Math.PI }
+      { x: 13.8, z: p + 12, scale: 0.88 + rand() * 0.5, rot: rand() * Math.PI },
+      { x: -13.8, z: p - 12, scale: 0.88 + rand() * 0.5, rot: rand() * Math.PI },
+      { x: 436, z: p, scale: 1.05 + rand() * 0.5, rot: rand() * Math.PI },
+      { x: -436, z: p, scale: 1.05 + rand() * 0.5, rot: rand() * Math.PI }
     );
   }
   const forest = buildInstancedForest(

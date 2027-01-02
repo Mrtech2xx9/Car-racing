@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Box,
   Check,
   Eye,
   FileUp,
+  Loader2,
   Pencil,
   Play,
   Search,
@@ -31,6 +32,7 @@ interface PlayerCircuitsPanelProps {
   onOpenImport: () => void;
   onRenameCustomTrack: (id: string, name: string) => void;
   onDeleteCustomTrack: (id: string) => void;
+  launchingPlay?: boolean;
 }
 
 type FilterId = 'all' | 'player_custom' | 'featured_3d' | TrackCategoryId;
@@ -93,6 +95,7 @@ export function PlayerCircuitsPanel({
   onOpenImport,
   onRenameCustomTrack,
   onDeleteCustomTrack,
+  launchingPlay = false,
 }: PlayerCircuitsPanelProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterId>('all');
@@ -100,6 +103,15 @@ export function PlayerCircuitsPanel({
   const [previewTrack, setPreviewTrack] = useState<TrackDefinition | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+
+  useEffect(() => {
+    if (!previewTrack) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewTrack(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewTrack]);
 
   const playerCustomIds = useMemo(
     () => new Set(playerCustomTracks.map((t) => t.id)),
@@ -388,11 +400,22 @@ export function PlayerCircuitsPanel({
                   {/* Action Buttons */}
                   <div className="mt-2.5 flex items-center gap-1.5">
                     <button
+                      type="button"
+                      disabled={launchingPlay}
                       onClick={() => onPlayTrack(track)}
-                      className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-400"
+                      className="btn-feedback flex flex-1 items-center justify-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-400 disabled:cursor-wait disabled:opacity-75"
                     >
-                      <Play className="h-3 w-3 fill-current" />
-                      Play
+                      {launchingPlay ? (
+                        <>
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          LOADING...
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3 w-3 fill-current" />
+                          Play
+                        </>
+                      )}
                     </button>
                     <button
                       onClick={() => setPreviewTrack(track)}
@@ -533,15 +556,26 @@ export function PlayerCircuitsPanel({
                     Pre-Race Setup
                   </button>
                   <button
+                    type="button"
+                    disabled={launchingPlay}
                     onClick={() => {
                       const t = previewTrack;
                       setPreviewTrack(null);
                       onPlayTrack(t);
                     }}
-                    className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-400"
+                    className="btn-feedback flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-400 disabled:cursor-wait disabled:opacity-75"
                   >
-                    <Play className="h-3.5 w-3.5 fill-current" />
-                    Play Track
+                    {launchingPlay ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        LOADING...
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                        Play Track
+                      </>
+                    )}
                   </button>
                 </div>
               </div>

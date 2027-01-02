@@ -12,9 +12,19 @@ import {
   metadataCache,
   validateGraphicsSettingsPatch,
 } from './graphicsManager';
-import { computeWeatherPhysics } from './physics';
+import { computeWeatherPhysics, VehiclePhysics } from './physics';
+import { getPresetPatch } from './deviceBenchmark';
+import { loadPlayerProfile, savePlayerProfile } from './playerProfile';
+import type { ProceduralTextureSet } from './textures';
+import { buildTrackSampler } from './trackGeometry';
+import { BUILTIN_TRACKS } from './tracks';
 import { computeToolRegistrySummary, HUNDRED_TOOLS_REGISTRY } from './toolRegistry';
-import type { CarModelSpec, WeatherSettings } from './types';
+import {
+  DEFAULT_GRAPHICS_SETTINGS,
+  type CarModelSpec,
+  type PhysicsAssists,
+  type WeatherSettings,
+} from './types';
 import {
   applyOriginalSnapshot,
   vehicleRealismManager,
@@ -25,7 +35,13 @@ import {
   restoreEnvOriginalSnapshot,
 } from './environmentRealismManager';
 import { AnimationManager, canTransitionVehicleState } from './animationManager';
-import { LoadingManager } from './loadingManager';
+import { LoadingManager, NavigationManager, RACE_LAUNCH_STAGES } from './loadingManager';
+import {
+  generateUniqueUsername,
+  isLegacyDefaultUsername,
+  normalizeUsernameKey,
+  validateUsernameFormat,
+} from './usernameUtils';
 
 describe('DRAVYRON RACING — 100 Tools Evaluation & Integration Verification', () => {
   it('evaluates exactly 100 unique tools (IDs 1..100) with honest statuses', () => {
@@ -521,12 +537,12 @@ describe('DRAVYRON RACING — 100 Tools Evaluation & Integration Verification', 
     expect(lm.getSnapshot().percent).toBe(25);
     expect(lm.getSnapshot().ready).toBe(false);
 
-    lm.setTaskProgress('catalog', 0.5);
-    expect(lm.getSnapshot().percent).toBe(62);
+    lm.updateTaskProgress('catalog', 0.5);
+    expect(lm.getSnapshot().percent).toBe(63);
     expect(lm.getSnapshot().ready).toBe(false);
 
     // Never fakes 100% before completion
-    lm.setTaskProgress('catalog', 0.99);
+    lm.updateTaskProgress('catalog', 0.99);
     expect(lm.getSnapshot().percent).toBeLessThan(100);
 
     // Deduplicated concurrent loader shares a single execution
@@ -547,13 +563,410 @@ describe('DRAVYRON RACING — 100 Tools Evaluation & Integration Verification', 
 
     // Error surfacing + retry recovery
     lm.failTask('catalog', 'Network timeout');
-    expect(lm.getSnapshot().hasErrors).toBe(true);
+    expect(lm.getSnapshot().hasError).toBe(true);
     expect(lm.getSnapshot().ready).toBe(false);
     expect(lm.getSnapshot().errorMessage).toBe('Network timeout');
+    expect(lm.getSnapshot().errorStageId).toBe('catalog');
 
     lm.completeTask('catalog');
-    expect(lm.getSnapshot().hasErrors).toBe(false);
+    expect(lm.getSnapshot().hasError).toBe(false);
     expect(lm.getSnapshot().percent).toBe(100);
+    await new Promise((r) => setTimeout(r, 140));
     expect(lm.getSnapshot().ready).toBe(true);
+  });
+
+  it('validates usernames, detects legacy defaults, and generates 100 unique collision-free usernames', () => {
+    // Format validation
+    expect(validateUsernameFormat('').valid).toBe(false);
+    expect(validateUsernameFormat('ab').valid).toBe(false);
+    expect(validateUsernameFormat('a'.repeat(21)).valid).toBe(false);
+    expect(validateUsernameFormat('bad!name').valid).toBe(false);
+    expect(validateUsernameFormat('Driver_01').valid).toBe(false);
+    expect(validateUsernameFormat('admin').valid).toBe(false);
+
+    const good = validateUsernameFormat('  Turbo_Racer 9  ');
+    expect(good.valid).toBe(true);
+    expect(good.sanitized).toBe('Turbo_Racer_9');
+
+    // Legacy defaults detection
+    expect(isLegacyDefaultUsername('Driver_01')).toBe(true);
+    expect(isLegacyDefaultUsername('driver')).toBe(true);
+    expect(isLegacyDefaultUsername('Guest')).toBe(true);
+    expect(isLegacyDefaultUsername('')).toBe(true);
+    expect(isLegacyDefaultUsername('ShadowRacer_4821')).toBe(false);
+
+    // 100 consecutive players receive distinct case-insensitive valid usernames
+    const taken = new Set<string>();
+    for (let i = 0; i < 100; i++) {
+      const name = generateUniqueUsername(taken);
+      const check = validateUsernameFormat(name);
+      expect(check.valid).toBe(true);
+      const key = normalizeUsernameKey(name);
+      expect(taken.has(key)).toBe(false);
+      taken.add(key);
+    }
+    expect(taken.size).toBe(100);
+  });
+
+  it('uses closer chase camera default, blur-free presets, and working Nitro physics (including touch one-thumb press)', () => {
+    // Closer camera + blur-free defaults
+    expect(DEFAULT_GRAPHICS_SETTINGS.chaseDistance).toBeCloseTo(6.8, 1);
+    expect(DEFAULT_GRAPHICS_SETTINGS.motionBlur).toBe(false);
+    expect(DEFAULT_GRAPHICS_SETTINGS.anisotropyLevel).toBe(16);
+
+    for (const tier of ['low', 'medium', 'high', 'ultra'] as const) {
+      const p = getPresetPatch(tier, false);
+      expect(p.motionBlur).toBe(false);
+      expect(p.anisotropyLevel).toBeGreaterThanOrEqual(4);
+      expect(p.viewDistance).toBeGreaterThanOrEqual(0.8);
+    }
+
+    // Real Nitro physics test: Nitro button pressed with throttle=0 must still fire & accelerate!
+    const sampler = buildTrackSampler(BUILTIN_TRACKS[0]);
+    const carNormal = new VehiclePhysics();
+    const carNos = new VehiclePhysics();
+    carNormal.resetToGrid(sampler, 0);
+    carNos.resetToGrid(sampler, 0);
+
+    const dryWeather: WeatherSettings = {
+      preset: 'clear',
+      timeOfDay: 13,
+      rain: 0,
+      snow: 0,
+      fog: 0,
+      windSpeed: 5,
+      windAngle: 0,
+      trackTemp: 32,
+      cloudCover: 0.1,
+    };
+    const stdAssists: PhysicsAssists = {
+      abs: true,
+      tcs: true,
+      autoGear: true,
+      laps: 3,
+      aiOpponents: 3,
+    };
+
+    const baseControls = {
+      throttle: 1,
+      brake: 0,
+      reverse: false,
+      steer: 0,
+      handbrake: false,
+      nos: false,
+      horn: false,
+      shiftUp: false,
+      shiftDown: false,
+      reset: false,
+    };
+    const nosOnlyControls = { ...baseControls, throttle: 0, nos: true };
+
+    for (let i = 0; i < 40; i++) {
+      carNormal.step(1 / 60, baseControls, sampler, dryWeather, stdAssists, false);
+      carNos.step(1 / 60, nosOnlyControls, sampler, dryWeather, stdAssists, false);
+    }
+
+    const speedNormal = Math.hypot(carNormal.vx, carNormal.vz);
+    const speedNos = Math.hypot(carNos.vx, carNos.vz);
+    expect(carNos.nosActive).toBe(true);
+    expect(carNos.nos).toBeLessThan(100);
+    expect(speedNos).toBeGreaterThan(speedNormal);
+
+    // Releasing Nitro stops consumption and recharges smoothly
+    const nosAtRelease = carNos.nos;
+    for (let i = 0; i < 30; i++) {
+      carNos.step(1 / 60, { ...baseControls, throttle: 0.5, nos: false }, sampler, dryWeather, stdAssists, false);
+    }
+    expect(carNos.nosActive).toBe(false);
+    expect(carNos.nos).toBeGreaterThan(nosAtRelease);
+
+    // Depleted Nitro refuses to activate
+    carNos.nos = 0;
+    carNos.step(1 / 60, nosOnlyControls, sampler, dryWeather, stdAssists, false);
+    expect(carNos.nosActive).toBe(false);
+  });
+
+  it('upgrades cloned MeshStandardMaterial body paint to mirror-gloss MeshPhysicalMaterial while preserving matte, tires, and decals', () => {
+    const grp = new THREE.Group();
+    const stdPaint = new THREE.MeshStandardMaterial({
+      name: 'Car_Body_Gloss_Red',
+      color: new THREE.Color('#c8102e'),
+      roughness: 0.22,
+      metalness: 0.35,
+    });
+    const stdMatte = new THREE.MeshStandardMaterial({
+      name: 'Car_Trim_Matte_Black',
+      color: new THREE.Color('#18181b'),
+      roughness: 0.78,
+      metalness: 0.08,
+    });
+    const stdTire = new THREE.MeshStandardMaterial({
+      name: 'Wheel_Tire_Rubber',
+      color: new THREE.Color('#141414'),
+      roughness: 0.85,
+      metalness: 0.02,
+    });
+    const stdDecal = new THREE.MeshStandardMaterial({
+      name: 'Racing_Decal_Number',
+      color: new THREE.Color('#ffffff'),
+      roughness: 0.25,
+      metalness: 0.05,
+    });
+
+    const paintMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), stdPaint);
+    paintMesh.name = 'Chassis_Body';
+    const matteMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), stdMatte);
+    matteMesh.name = 'Body_Diffuser_Matte';
+    const tireMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), stdTire);
+    tireMesh.name = 'FrontLeft_Tire';
+    const decalMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), stdDecal);
+    decalMesh.name = 'Livery_Sponsor_Decal';
+    grp.add(paintMesh, matteMesh, tireMesh, decalMesh);
+
+    const spec: CarModelSpec = {
+      id: 'test-std-upgrade',
+      name: 'Test Standard Upgrade',
+      category: 'GT',
+      sourceLabel: 'Test',
+      format: 'glb',
+      yawOffsetDeg: 0,
+      scale: 1,
+    };
+
+    const res = vehicleRealismManager.enhanceVehicleObject(spec, grp, {
+      cloneMaterials: true,
+      persistReport: false,
+    });
+
+    const upgradedPaint = paintMesh.material as THREE.MeshPhysicalMaterial;
+    expect(upgradedPaint).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect(`#${upgradedPaint.color.getHexString()}`).toBe('#c8102e');
+    expect(upgradedPaint.clearcoat).toBe(1);
+    expect(upgradedPaint.clearcoatRoughness).toBeLessThanOrEqual(0.02);
+    expect(upgradedPaint.ior).toBeGreaterThanOrEqual(1.54);
+    expect(upgradedPaint.envMapIntensity).toBeGreaterThanOrEqual(2.4);
+
+    const enhancedMatte = matteMesh.material as THREE.MeshStandardMaterial;
+    expect(enhancedMatte.roughness).toBeGreaterThanOrEqual(0.66);
+
+    const enhancedTire = tireMesh.material as THREE.MeshStandardMaterial;
+    expect(enhancedTire.roughness).toBeGreaterThanOrEqual(0.75);
+
+    // Original material snapshot restored cleanly on upgraded clone
+    const snap = res.originalSnapshots.get(upgradedPaint);
+    expect(snap).toBeDefined();
+    upgradedPaint.roughness = 0.9;
+    applyOriginalSnapshot(upgradedPaint, snap);
+    expect(upgradedPaint.roughness).toBeCloseTo(0.22, 5);
+    expect(`#${upgradedPaint.color.getHexString()}`).toBe('#c8102e');
+
+    // Type-level check that ProceduralTextureSet exposes crisp foliageNormalMap
+    const textureKeyCheck: keyof ProceduralTextureSet = 'foliageNormalMap';
+    expect(textureKeyCheck).toBe('foliageNormalMap');
+
+    paintMesh.geometry.dispose();
+    matteMesh.geometry.dispose();
+    tireMesh.geometry.dispose();
+    decalMesh.geometry.dispose();
+  });
+
+  it('migrates legacy blurred saved profiles once via graphicsV2Migrated while keeping post-migration preferences', () => {
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { localStorage: mockStorage },
+    });
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: mockStorage,
+    });
+
+    try {
+      store.set(
+        'urdr-player-profile-v2',
+        JSON.stringify({
+          playerName: 'BlurTestRacer',
+          credits: 5000,
+          graphics: {
+            quality: 'high',
+            motionBlur: true,
+            chaseDistance: 9.2,
+          },
+        })
+      );
+
+      const migrated = loadPlayerProfile();
+      expect(migrated.graphicsV2Migrated).toBe(true);
+      expect(migrated.graphics.motionBlur).toBe(false);
+      expect(migrated.graphics.chaseDistance).toBeCloseTo(6.8, 1);
+      expect(migrated.credits).toBe(5000);
+
+      // Post-migration user change must be preserved on subsequent loads
+      migrated.graphics.chaseDistance = 7.6;
+      savePlayerProfile(migrated);
+      const reloaded = loadPlayerProfile();
+      expect(reloaded.graphics.chaseDistance).toBeCloseTo(7.6, 1);
+      expect(reloaded.graphics.motionBlur).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: prevWindow,
+      });
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: prevLocalStorage,
+      });
+    }
+  });
+
+  it('provides wider responsive steering lock across speeds and smooth caster return to center', () => {
+    const sampler = buildTrackSampler(BUILTIN_TRACKS[0]);
+    const weather: WeatherSettings = {
+      preset: 'clear',
+      timeOfDay: 14,
+      rain: 0,
+      snow: 0,
+      fog: 0,
+      cloudCover: 0.1,
+      windSpeed: 0,
+      windAngle: 0,
+      trackTemp: 28,
+    };
+    const assists: PhysicsAssists = {
+      abs: true,
+      tcs: true,
+      autoGear: true,
+      aiOpponents: 0,
+      laps: 1,
+    };
+
+    const phys = new VehiclePhysics();
+    phys.resetToGrid(sampler, 0);
+    const fx = Math.sin(phys.yaw);
+    const fz = Math.cos(phys.yaw);
+
+    // 1. Low speed (~30 km/h): should build generous ~0.58+ rad steering lock smoothly
+    phys.vx = fx * 8.5;
+    phys.vz = fz * 8.5;
+    const baseSteerControls = {
+      throttle: 0.4,
+      brake: 0,
+      reverse: false,
+      steer: 1,
+      handbrake: false,
+      nos: false,
+      horn: false,
+      shiftUp: false,
+      shiftDown: false,
+      reset: false,
+    };
+    const startYawLow = phys.yaw;
+    for (let i = 0; i < 30; i++) {
+      phys.step(1 / 60, baseSteerControls, sampler, weather, assists, false, true);
+    }
+    expect(phys.steerAngle).toBeGreaterThan(0.54);
+    expect(Math.abs(phys.yaw - startYawLow)).toBeGreaterThan(0.35);
+
+    // 2. Smooth caster return to center when steer released
+    for (let i = 0; i < 40; i++) {
+      phys.step(
+        1 / 60,
+        { ...baseSteerControls, steer: 0 },
+        sampler,
+        weather,
+        assists,
+        false,
+        true
+      );
+    }
+    expect(Math.abs(phys.steerAngle)).toBeLessThan(0.05);
+
+    // 3. High speed (~180 km/h = 50 m/s): retains decisive cornering authority (never starved to ~0.10 rad)
+    phys.resetToGrid(sampler, 0);
+    phys.vx = Math.sin(phys.yaw) * 50;
+    phys.vz = Math.cos(phys.yaw) * 50;
+    const startYawHigh = phys.yaw;
+    for (let i = 0; i < 45; i++) {
+      phys.step(1 / 60, { ...baseSteerControls, throttle: 0.9 }, sampler, weather, assists, false, true);
+    }
+    expect(phys.steerAngle).toBeGreaterThan(0.24);
+    expect(Math.abs(phys.yaw - startYawHigh)).toBeGreaterThan(0.3);
+  });
+
+  it('tracks 7-stage race launch, asset counts, indeterminate fallback, and abort cancellation cleanly', () => {
+    expect(RACE_LAUNCH_STAGES.map((s) => s.id)).toEqual([
+      'init',
+      'profile',
+      'vehicles',
+      'track',
+      'environment',
+      'prepare',
+      'ready',
+    ]);
+
+    const lm = new LoadingManager();
+    lm.registerTasks(RACE_LAUNCH_STAGES);
+    lm.startTask('track', '4. LOADING RACING TRACK...', { completedItems: 2, totalItems: 8 });
+    let snap = lm.getSnapshot();
+    expect(snap.completedItems).toBe(2);
+    expect(snap.totalItems).toBe(8);
+    expect(snap.indeterminate).toBe(false);
+
+    lm.startTask('environment', '5. LOADING ENVIRONMENT...', { indeterminate: true });
+    snap = lm.getSnapshot();
+    expect(snap.indeterminate).toBe(true);
+
+    lm.cancelAll('Cancelled by racer');
+    snap = lm.getSnapshot();
+    expect(snap.cancelled).toBe(true);
+    expect(snap.ready).toBe(false);
+    expect(snap.indeterminate).toBe(false);
+  });
+
+  it('prevents double race launches and expires stuck locks automatically in NavigationManager and AnimationManager', async () => {
+    const nav = new NavigationManager();
+    const ctrl1 = nav.beginRaceLaunch('play-now');
+    expect(ctrl1).not.toBeNull();
+    // Duplicate PLAY click while launching must be rejected cleanly
+    expect(nav.beginRaceLaunch('play-now')).toBeNull();
+
+    // Cancelling aborts the signal and immediately unlocks future launches
+    nav.cancelRaceLaunch();
+    expect(ctrl1!.signal.aborted).toBe(true);
+    expect(nav.getState().launchingRace).toBe(false);
+    const ctrl2 = nav.beginRaceLaunch('retry');
+    expect(ctrl2).not.toBeNull();
+    nav.finishRaceLaunch();
+    expect(nav.getState().launchingRace).toBe(false);
+
+    // Action lock TTL auto-expires (clamped >= 200ms) so buttons never remain permanently frozen
+    expect(nav.beginAction('select-car', 200)).toBe(true);
+    expect(nav.beginAction('select-car', 200)).toBe(false);
+    await new Promise((r) => setTimeout(r, 230));
+    expect(nav.beginAction('select-car', 200)).toBe(true);
+    nav.finishAction('select-car');
+
+    // AnimationManager prefix lock cleanup + TTL auto-expiry
+    const am = new AnimationManager();
+    expect(am.tryAcquireLock('car:1', 250)).toBe(true);
+    expect(am.tryAcquireLock('car:2', 250)).toBe(true);
+    expect(am.tryAcquireLock('mode:drift', 250)).toBe(true);
+    am.releaseLocksWithPrefix('car:');
+    expect(am.isLocked('car:1')).toBe(false);
+    expect(am.isLocked('car:2')).toBe(false);
+    expect(am.isLocked('mode:drift')).toBe(true);
+    await new Promise((r) => setTimeout(r, 280));
+    expect(am.isLocked('mode:drift')).toBe(false);
   });
 });

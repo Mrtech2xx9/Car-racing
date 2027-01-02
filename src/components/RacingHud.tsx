@@ -129,7 +129,7 @@ const INITIAL_PRESSED: Record<TouchAction, boolean> = {
   horn: false,
 };
 
-function MultiTouchButton({
+const MultiTouchButton = memo(function MultiTouchButton({
   action,
   label,
   pressed,
@@ -181,13 +181,18 @@ function MultiTouchButton({
         e.preventDefault();
         onUnbindPointer(action, e.pointerId);
       }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
+          onUnbindPointer(action, e.pointerId);
+        }
+      }}
       onLostPointerCapture={(e) => onUnbindPointer(action, e.pointerId)}
       className={`touch-drive-btn ${className}`}
     >
       <span className="pointer-events-none flex items-center justify-center">{label}</span>
     </button>
   );
-}
+});
 
 /** Glowing electric-blue bottle SVG matching the Nitro icon */
 function NitroBottleIcon({ className = 'h-6 w-6' }: { className?: string }) {
@@ -396,6 +401,12 @@ export const RacingHud = memo(function RacingHud({
         flushPointersToControls();
       }
     };
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      // Safety net for mobile browsers/WebViews that occasionally drop pointerup on multi-touch release
+      if (e.touches.length === 0) {
+        releaseAllPointers();
+      }
+    };
     const onBlur = () => releaseAllPointers();
     const onVisibility = () => {
       if (document.hidden) releaseAllPointers();
@@ -411,6 +422,8 @@ export const RacingHud = memo(function RacingHud({
     };
     window.addEventListener('pointerup', releasePointerIdEverywhere, true);
     window.addEventListener('pointercancel', releasePointerIdEverywhere, true);
+    window.addEventListener('touchend', onTouchEndOrCancel, true);
+    window.addEventListener('touchcancel', onTouchEndOrCancel, true);
     window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onVisibility);
     document.addEventListener('selectstart', onSelectStart);
@@ -418,6 +431,8 @@ export const RacingHud = memo(function RacingHud({
     return () => {
       window.removeEventListener('pointerup', releasePointerIdEverywhere, true);
       window.removeEventListener('pointercancel', releasePointerIdEverywhere, true);
+      window.removeEventListener('touchend', onTouchEndOrCancel, true);
+      window.removeEventListener('touchcancel', onTouchEndOrCancel, true);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
       document.removeEventListener('selectstart', onSelectStart);
@@ -1042,8 +1057,8 @@ export const RacingHud = memo(function RacingHud({
                   onPointerMove={(e) => {
                     if (wheelPointerRef.current !== e.pointerId) return;
                     const dx = e.clientX - wheelStartXRef.current;
-                    const norm = Math.max(-1, Math.min(1, -dx / 68));
-                    setWheelAngleDeg(-norm * 105);
+                    const norm = Math.max(-1, Math.min(1, -dx / 54));
+                    setWheelAngleDeg(-norm * 108);
                     onTouchControlRef.current({ steer: norm });
                   }}
                   onPointerUp={(e) => {
@@ -1055,6 +1070,13 @@ export const RacingHud = memo(function RacingHud({
                   }}
                   onPointerCancel={(e) => {
                     if (wheelPointerRef.current === e.pointerId) {
+                      wheelPointerRef.current = null;
+                      setWheelAngleDeg(0);
+                      onTouchControlRef.current({ steer: 0 });
+                    }
+                  }}
+                  onPointerLeave={(e) => {
+                    if (wheelPointerRef.current === e.pointerId && e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
                       wheelPointerRef.current = null;
                       setWheelAngleDeg(0);
                       onTouchControlRef.current({ steer: 0 });
@@ -1155,18 +1177,64 @@ export const RacingHud = memo(function RacingHud({
                     />
                   </>
                 )}
-                <MultiTouchButton
-                  action="nos"
-                  pressed={pressedMap.nos}
-                  onBindPointer={bindPointer}
-                  onUnbindPointer={unbindPointer}
-                  className={`flex ${auxDim} items-center justify-center rounded-full border-2 ${
-                    pressedMap.nos
-                      ? 'border-cyan-200 text-white'
-                      : 'border-sky-400/90 text-sky-200'
-                  }`}
-                  label={<NitroBottleIcon className="h-7 w-7 -rotate-12 sm:h-8 sm:w-8" />}
-                />
+                {(() => {
+                  const nosPct = Math.max(0, Math.min(100, Math.round(telemetry.nos ?? 0)));
+                  const nosDepleted = nosPct <= 1;
+                  const nosFiring = Boolean(telemetry.nosActive || (pressedMap.nos && !nosDepleted));
+                  const ringCirc = 2 * Math.PI * 26;
+                  const ringOffset = ringCirc * (1 - nosPct / 100);
+                  return (
+                    <MultiTouchButton
+                      action="nos"
+                      pressed={pressedMap.nos}
+                      onBindPointer={bindPointer}
+                      onUnbindPointer={unbindPointer}
+                      className={`relative flex ${auxDim} items-center justify-center rounded-full border-2 ${
+                        nosDepleted
+                          ? 'border-slate-600/70 bg-slate-950/60 text-slate-500 opacity-55'
+                          : nosFiring
+                            ? 'border-cyan-100 bg-cyan-500/35 text-white shadow-[0_0_20px_rgba(34,211,238,0.85)]'
+                            : 'border-sky-400/95 bg-slate-950/70 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.3)]'
+                      }`}
+                      label={
+                        <div className="relative flex h-full w-full flex-col items-center justify-center">
+                          <svg
+                            viewBox="0 0 60 60"
+                            className="pointer-events-none absolute -inset-1 h-[calc(100%+8px)] w-[calc(100%+8px)] -rotate-90"
+                          >
+                            <circle
+                              cx="30"
+                              cy="30"
+                              r="26"
+                              fill="none"
+                              stroke="rgba(15,23,42,0.7)"
+                              strokeWidth="3.2"
+                            />
+                            <circle
+                              cx="30"
+                              cy="30"
+                              r="26"
+                              fill="none"
+                              stroke={nosFiring ? '#a5f3fc' : nosDepleted ? '#475569' : '#38bdf8'}
+                              strokeWidth="3.2"
+                              strokeLinecap="round"
+                              strokeDasharray={ringCirc}
+                              strokeDashoffset={ringOffset}
+                            />
+                          </svg>
+                          <NitroBottleIcon
+                            className={`h-5 w-5 -rotate-12 sm:h-6 sm:w-6 ${
+                              nosDepleted ? 'opacity-40 grayscale' : ''
+                            }`}
+                          />
+                          <span className="font-mono-tech text-[8px] font-bold leading-none text-cyan-100">
+                            {nosDepleted ? 'EMPTY' : `${nosPct}%`}
+                          </span>
+                        </div>
+                      }
+                    />
+                  );
+                })()}
                 <MultiTouchButton
                   action="handbrake"
                   pressed={pressedMap.handbrake}

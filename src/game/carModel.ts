@@ -173,20 +173,22 @@ export function createGtCarRig(
     return m;
   };
 
-  // Glossy automotive basecoat + clearcoat with subtle metallic flake sheen
+  // Mirror-gloss automotive basecoat + clearcoat with metallic flake depth
   const paintMaterial = trackMat(
     new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(colorHex),
-      metalness: 0.28,
-      roughness: 0.14,
+      metalness: 0.32,
+      roughness: 0.11,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.032,
-      ior: 1.5,
-      iridescence: 0.08,
+      clearcoatRoughness: 0.016,
+      ior: 1.54,
+      specularIntensity: 1.0,
+      specularColor: new THREE.Color(0xffffff),
+      iridescence: 0.1,
       iridescenceIOR: 1.36,
       iridescenceThicknessRange: [120, 320],
       reflectivity: 1.0,
-      envMapIntensity: 2.05,
+      envMapIntensity: 2.55,
     })
   );
 
@@ -237,9 +239,9 @@ export function createGtCarRig(
   const rimMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
-      metalness: 0.94,
-      roughness: 0.14,
-      envMapIntensity: 2.0,
+      metalness: 0.96,
+      roughness: 0.11,
+      envMapIntensity: 2.3,
     })
   );
 
@@ -735,6 +737,12 @@ async function fetchRawCarObject(
   }
 }
 
+const MAX_TEMPLATE_CACHE_ENTRIES = 12;
+
+export function getCarTemplateCacheSize(): number {
+  return templateCache.size;
+}
+
 export async function preloadCarTemplate(
   spec: CarModelSpec,
   onProgress?: (pct: number) => void
@@ -745,12 +753,22 @@ export async function preloadCarTemplate(
   const key = getCacheKey(spec);
   let p = templateCache.get(key);
   if (!p) {
+    // Evict least-recently-used entries beyond the cap. Drop only the cache
+    // reference so any currently mounted CarRig sharing cloned geometries stays intact.
+    while (templateCache.size >= MAX_TEMPLATE_CACHE_ENTRIES) {
+      const oldestKey = templateCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      templateCache.delete(oldestKey);
+    }
     p = fetchRawCarObject(spec, spec.defaultColor || '#e11d2a', onProgress).catch((err) => {
       templateCache.delete(key);
       throw err;
     });
     templateCache.set(key, p);
   } else {
+    // Refresh LRU position on cache hit
+    templateCache.delete(key);
+    templateCache.set(key, p);
     onProgress?.(90);
   }
   return p;
@@ -1087,44 +1105,56 @@ function buildRigFromObject(
       if (finish === 'matte') {
         mat.roughness = 0.72;
         mat.metalness = 0.12;
+        mat.envMapIntensity = 0.85;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
           mat.clearcoat = 0.08;
           mat.iridescence = 0;
         }
       } else if (finish === 'metallic') {
-        mat.roughness = 0.2;
+        mat.roughness = 0.14;
         mat.metalness = 0.82;
+        mat.envMapIntensity = 2.6;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
           mat.clearcoat = 1.0;
-          mat.clearcoatRoughness = 0.035;
+          mat.clearcoatRoughness = 0.016;
+          mat.ior = 1.54;
+          mat.specularIntensity = 1.0;
           mat.iridescence = 0.14;
-          mat.iridescenceIOR = 1.32;
+          mat.iridescenceIOR = 1.34;
         }
       } else if (finish === 'premium') {
-        mat.roughness = 0.09;
+        mat.roughness = 0.08;
         mat.metalness = 0.9;
+        mat.envMapIntensity = 2.75;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
           mat.clearcoat = 1.0;
-          mat.clearcoatRoughness = 0.02;
+          mat.clearcoatRoughness = 0.012;
+          mat.ior = 1.56;
+          mat.specularIntensity = 1.0;
           mat.iridescence = 0.35;
           mat.iridescenceIOR = 1.4;
           mat.iridescenceThicknessRange = [180, 420];
         }
       } else if (finish === 'standard') {
-        mat.roughness = 0.36;
+        mat.roughness = 0.34;
         mat.metalness = 0.18;
+        mat.envMapIntensity = 1.5;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
-          mat.clearcoat = 0.55;
+          mat.clearcoat = 0.65;
+          mat.clearcoatRoughness = 0.08;
           mat.iridescence = 0;
         }
       } else {
         // gloss default
-        mat.roughness = 0.15;
-        mat.metalness = 0.34;
+        mat.roughness = 0.1;
+        mat.metalness = 0.32;
+        mat.envMapIntensity = 2.55;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
           mat.clearcoat = 1.0;
-          mat.clearcoatRoughness = 0.035;
-          mat.iridescence = 0.06;
+          mat.clearcoatRoughness = 0.016;
+          mat.ior = 1.54;
+          mat.specularIntensity = 1.0;
+          mat.iridescence = 0.08;
         }
       }
       mat.needsUpdate = true;

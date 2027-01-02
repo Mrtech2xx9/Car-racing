@@ -901,3 +901,51 @@ export async function updateAdminCarUpgradeConfig(
   if (!resp.ok) throw new Error(await parseError(resp, 'Failed to update car upgrade config.'));
   return ((await resp.json()) as { car: ServerCarItem }).car;
 }
+
+export interface UsernameCheckResponse {
+  valid: boolean;
+  available: boolean;
+  sanitized: string;
+  error: string | null;
+}
+
+export async function checkUsernameAvailability(
+  name: string,
+  playerKey?: string
+): Promise<UsernameCheckResponse> {
+  const qs = new URLSearchParams({ name });
+  if (playerKey) qs.set('playerKey', playerKey);
+  const resp = await fetch(`/api/players/username/check?${qs.toString()}`);
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not verify username availability.'));
+  return (await resp.json()) as UsernameCheckResponse;
+}
+
+export async function claimUsername(
+  playerKey: string,
+  desiredName: string
+): Promise<{ ok: boolean; playerName: string }> {
+  const resp = await fetch('/api/players/username/claim', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerKey, desiredName }),
+  });
+  if (!resp.ok) {
+    const err = await parseError(resp, 'Could not update username.');
+    throw new Error(err);
+  }
+  return (await resp.json()) as { ok: boolean; playerName: string };
+}
+
+export async function ensureServerUniqueUsername(
+  playerKey: string,
+  currentName?: string
+): Promise<string> {
+  const resp = await fetch('/api/players/username/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerKey, currentName }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not assign a unique username.'));
+  const data = (await resp.json()) as { ok: boolean; playerName: string };
+  return data.playerName;
+}

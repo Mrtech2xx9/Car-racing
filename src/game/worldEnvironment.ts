@@ -71,15 +71,16 @@ function attachWindSway(
   mat: THREE.MeshStandardMaterial,
   wind: WindUniforms,
   swayScale = 1.0,
-  sssStrength = 0.55
+  sssStrength = 0.65,
+  aoBaseY = 2.4
 ): void {
   mat.customProgramCacheKey = () =>
-    `foliage-wind-sss-${swayScale.toFixed(2)}-${sssStrength.toFixed(2)}`;
+    `foliage-wind-sss-${swayScale.toFixed(2)}-${sssStrength.toFixed(2)}-${aoBaseY.toFixed(1)}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = wind.uTime;
     shader.uniforms.uWindStrength = wind.uWindStrength;
     shader.vertexShader =
-      `uniform float uWindTime;\nuniform float uWindStrength;\n` +
+      `uniform float uWindTime;\nuniform float uWindStrength;\nvarying float vCrownAo;\n` +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `
@@ -94,18 +95,31 @@ function attachWindSway(
         float sway = sin(phase) * 0.22 + sin(phase * 2.1 + 1.3) * 0.07;
         transformed.x += sway * hMask * uWindStrength * ${swayScale.toFixed(2)};
         transformed.z += cos(phase * 0.85) * 0.12 * hMask * uWindStrength * ${swayScale.toFixed(2)};
+        float crownSpread = clamp(length(transformed.xz) * 0.24, 0.0, 0.35);
+        float crownHeight = clamp((transformed.y - ${aoBaseY.toFixed(2)}) * 0.12, 0.0, 0.45);
+        vCrownAo = clamp(0.62 + crownSpread + crownHeight, 0.6, 1.08);
         `
       );
 
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <lights_fragment_end>',
-      `#include <lights_fragment_end>
-      #if NUM_DIR_LIGHTS > 0
-        float backLit = pow(clamp(dot(geometryViewDir, -directionalLights[0].direction), 0.0, 1.0), 3.0);
-        reflectedLight.directDiffuse += backLit * diffuseColor.rgb * directionalLights[0].color * ${sssStrength.toFixed(2)};
-      #endif
-      `
-    );
+    shader.fragmentShader =
+      `varying float vCrownAo;\n` +
+      shader.fragmentShader
+        .replace(
+          '#include <color_fragment>',
+          `
+          #include <color_fragment>
+          diffuseColor.rgb *= vCrownAo;
+          `
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+          #if NUM_DIR_LIGHTS > 0
+            float backLit = pow(clamp(dot(geometryViewDir, -directionalLights[0].direction), 0.0, 1.0), 2.6);
+            reflectedLight.directDiffuse += backLit * diffuseColor.rgb * directionalLights[0].color * ${sssStrength.toFixed(2)};
+          #endif
+          `
+        );
   };
 }
 
@@ -117,13 +131,14 @@ function buildPalmTrunkGeo(): THREE.BufferGeometry {
     new THREE.Vector3(0.95, 6.8, 0.3),
     new THREE.Vector3(1.25, 10.2, 0.2),
   ]);
-  const geo = new THREE.TubeGeometry(curve, 10, 0.26, 7, false);
+  const geo = new THREE.TubeGeometry(curve, 12, 0.27, 8, false);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
     const t = Math.max(0, Math.min(1, y / 10.2));
-    // Taper smoothly toward crown + flare slightly at base root
-    const taper = t < 0.15 ? 1.45 - t * 2.2 : 1.12 - t * 0.42;
+    // Taper smoothly toward crown + flare slightly at base root + subtle coconut trunk ring notches
+    const ring = 1.0 + Math.sin(t * Math.PI * 36) * 0.045;
+    const taper = (t < 0.15 ? 1.48 - t * 2.2 : 1.12 - t * 0.44) * ring;
     const center = curve.getPoint(t);
     pos.setXYZ(
       i,
@@ -136,44 +151,62 @@ function buildPalmTrunkGeo(): THREE.BufferGeometry {
   return geo;
 }
 
-/** Builds 7 arching alpha-cutout palm fronds anchored at the palm trunk crown. */
+/** Builds 11 multi-tier arching coconut palm fronds anchored cleanly at the palm crown. */
 function buildPalmCrownGeo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const frondCount = 7;
-  for (let f = 0; f < frondCount; f++) {
-    const ang = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.14;
-    const droop = f % 2 === 0 ? 0.42 : 0.26;
-    const len = f % 2 === 0 ? 4.4 : 3.9;
-    const g = new THREE.PlaneGeometry(len, 1.9, 5, 1);
-    const pos = g.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const lx = pos.getX(i) + len * 0.5; // shift root to x=0
-      const u = lx / len;
-      const archY = Math.sin(u * Math.PI * 0.72) * 1.15 - Math.pow(u, 1.85) * len * droop;
-      const lz = pos.getY(i) * (0.85 + Math.sin(u * Math.PI) * 0.28);
-      pos.setXYZ(i, lx, archY, lz);
+  const tiers: Array<{ count: number; pitch: number; droop: number; len: number; yOff: number; phase: number }> = [
+    { count: 3, pitch: 0.48, droop: 0.22, len: 3.4, yOff: 10.18, phase: 0.2 },
+    { count: 5, pitch: 0.16, droop: 0.36, len: 4.5, yOff: 10.05, phase: 0.7 },
+    { count: 3, pitch: -0.1, droop: 0.5, len: 4.1, yOff: 9.88, phase: 1.3 },
+  ];
+  tiers.forEach((tier) => {
+    for (let f = 0; f < tier.count; f++) {
+      const ang = (f / tier.count) * Math.PI * 2 + tier.phase;
+      const g = new THREE.PlaneGeometry(tier.len, 2.1, 6, 1);
+      const pos = g.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const lx = pos.getX(i) + tier.len * 0.5;
+        const u = lx / tier.len;
+        const archY =
+          Math.sin(u * Math.PI * 0.65) * 1.1 +
+          u * tier.len * Math.sin(tier.pitch) -
+          Math.pow(u, 1.9) * tier.len * tier.droop;
+        const lz = pos.getY(i) * (0.88 + Math.sin(u * Math.PI) * 0.32);
+        pos.setXYZ(i, lx, archY, lz);
+      }
+      g.rotateY(ang);
+      g.translate(1.25, tier.yOff, 0.2);
+      g.computeVertexNormals();
+      parts.push(g);
     }
-    g.rotateY(ang);
-    g.translate(1.25, 10.05, 0.2);
-    g.computeVertexNormals();
-    parts.push(g);
-  }
+  });
   return mergeSimpleGeos(parts);
 }
 
-/** Builds a realistic broadleaf trunk with flared root buttresses and 3 forked upper branches. */
+/** Builds a realistic broadleaf trunk with flared root buttresses, main fork, and secondary limbs. */
 function buildBroadleafTrunkGeo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const main = new THREE.CylinderGeometry(0.32, 0.72, 5.2, 8);
+  const main = new THREE.CylinderGeometry(0.32, 0.76, 5.2, 8);
   main.translate(0, 2.6, 0);
   parts.push(main);
 
-  // 3 diverging upper branches holding the organic leaf canopy
-  for (let b = 0; b < 3; b++) {
-    const ang = (b / 3) * Math.PI * 2 + 0.35;
-    const br = new THREE.CylinderGeometry(0.14, 0.28, 3.6, 6);
-    br.translate(0, 1.8, 0);
-    br.rotateZ(0.48);
+  // Flared root buttresses at base
+  for (let r = 0; r < 4; r++) {
+    const ang = (r / 4) * Math.PI * 2 + 0.4;
+    const root = new THREE.CylinderGeometry(0.16, 0.34, 1.6, 5);
+    root.translate(0, 0.65, 0);
+    root.rotateZ(-0.42);
+    root.rotateY(ang);
+    root.translate(Math.cos(ang) * 0.35, 0, Math.sin(ang) * 0.35);
+    parts.push(root);
+  }
+
+  // 4 primary + 3 upper secondary limbs holding the organic leaf canopy
+  for (let b = 0; b < 4; b++) {
+    const ang = (b / 4) * Math.PI * 2 + 0.35;
+    const br = new THREE.CylinderGeometry(0.13, 0.28, 3.8, 6);
+    br.translate(0, 1.9, 0);
+    br.rotateZ(0.46 + (b % 2) * 0.14);
     br.rotateY(ang);
     br.translate(0, 4.1, 0);
     parts.push(br);
@@ -181,64 +214,71 @@ function buildBroadleafTrunkGeo(): THREE.BufferGeometry {
   return mergeSimpleGeos(parts);
 }
 
-/** Builds layered organic crossed leaf-cluster cards forming a billowing broadleaf canopy. */
+/** Builds 9 asymmetric multi-depth organic leaf-cluster clusters forming a lush natural broadleaf crown. */
 function buildBroadleafCanopyGeo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const clusters: Array<[number, number, number, number]> = [
     [0, 7.6, 0, 5.4],
-    [1.8, 6.7, 1.1, 4.2],
-    [-1.7, 6.8, 0.9, 4.1],
-    [0.2, 6.6, -1.9, 4.3],
-    [-0.4, 8.9, -0.2, 3.8],
+    [2.05, 6.6, 1.15, 4.3],
+    [-1.9, 6.75, 1.0, 4.2],
+    [0.25, 6.55, -2.05, 4.4],
+    [-0.5, 9.1, -0.15, 4.0],
+    [1.45, 8.35, -1.1, 3.7],
+    [-1.35, 8.15, -1.25, 3.6],
+    [0.85, 6.1, 1.75, 3.5],
+    [-0.9, 6.0, -1.45, 3.4],
   ];
   clusters.forEach(([cx, cy, cz, sz], idx) => {
     for (let k = 0; k < 2; k++) {
       const card = new THREE.PlaneGeometry(sz, sz * 0.92);
-      card.rotateY(idx * 0.85 + k * (Math.PI * 0.5));
-      card.rotateX((k === 0 ? 0.24 : -0.22));
+      card.rotateY(idx * 0.92 + k * (Math.PI * 0.5));
+      card.rotateX(k === 0 ? 0.26 : -0.24);
       card.translate(cx, cy, cz);
       parts.push(card);
     }
-    const cap = new THREE.PlaneGeometry(sz * 0.92, sz * 0.92);
-    cap.rotateX(-Math.PI * 0.5 + (idx % 2 === 0 ? 0.14 : -0.14));
+    const cap = new THREE.PlaneGeometry(sz * 0.94, sz * 0.94);
+    cap.rotateX(-Math.PI * 0.5 + (idx % 2 === 0 ? 0.16 : -0.16));
     cap.rotateY(idx * 1.1);
-    cap.translate(cx, cy + sz * 0.14, cz);
+    cap.translate(cx, cy + sz * 0.15, cz);
     parts.push(cap);
   });
   return mergeSimpleGeos(parts);
 }
 
-/** Builds a tall layered conical conifer / pine crown using alpha-cutout pine bough whorls & spire top. */
+/** Builds a tall 9-tier conical conifer / spruce crown with drooping outer bough tips & spire leader. */
 function buildConiferCrownGeo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const tiers: Array<[number, number, number]> = [
-    [2.5, 5.8, 6],
-    [4.1, 5.0, 6],
-    [5.7, 4.2, 5],
-    [7.2, 3.4, 5],
-    [8.6, 2.6, 4],
-    [9.9, 1.9, 4],
-    [11.0, 1.25, 3],
+    [2.2, 6.3, 6],
+    [3.5, 5.6, 6],
+    [4.8, 4.8, 5],
+    [6.1, 4.0, 5],
+    [7.4, 3.2, 5],
+    [8.6, 2.5, 4],
+    [9.7, 1.85, 4],
+    [10.7, 1.35, 3],
+    [11.4, 0.95, 3],
   ];
   tiers.forEach(([y, span, count], ti) => {
     for (let i = 0; i < count; i++) {
-      const ang = (i / count) * Math.PI * 2 + ti * 0.62;
-      const g = new THREE.PlaneGeometry(span, span * 0.72);
-      g.rotateX(-Math.PI * 0.31);
+      const ang = (i / count) * Math.PI * 2 + ti * 0.68;
+      const g = new THREE.PlaneGeometry(span, span * 0.74);
+      g.rotateX(-Math.PI * 0.3);
       g.rotateY(ang);
-      g.translate(Math.sin(ang) * span * 0.16, y, Math.cos(ang) * span * 0.16);
+      g.translate(Math.sin(ang) * span * 0.17, y, Math.cos(ang) * span * 0.17);
       parts.push(g);
     }
   });
   return mergeSimpleGeos(parts);
 }
 
-/** Builds a low crossed roadside bush / grass tuft geometry. */
+/** Builds a multi-angle crossed bush or grass tuft geometry. */
 function buildCrossedCardGeo(w: number, h: number, cards = 3): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   for (let i = 0; i < cards; i++) {
     const g = new THREE.PlaneGeometry(w, h);
     g.translate(0, h * 0.5, 0);
+    if (cards >= 4 && i % 2 === 1) g.rotateX(0.14);
     g.rotateY((i / cards) * Math.PI);
     parts.push(g);
   }
@@ -261,7 +301,7 @@ export interface ForestBuild {
   dispose: () => void;
 }
 
-/** Builds GPU-instanced multi-species forest with textured bark, alpha-cutout leaves & live wind sway. */
+/** Builds GPU-instanced multi-species forest with textured bark, normal-mapped alpha-cutout foliage & live wind sway. */
 export function buildInstancedForest(
   trees: TreePlacement[],
   bushes: Array<{ x: number; z: number; y?: number; scale: number; rot: number; tint?: number }>,
@@ -291,8 +331,8 @@ export function buildInstancedForest(
       color: 0xffffff,
       map: textures?.barkMap || null,
       normalMap: textures?.barkNormalMap || null,
-      normalScale: new THREE.Vector2(1.1, 1.1),
-      roughness: 0.94,
+      normalScale: new THREE.Vector2(1.2, 1.2),
+      roughness: 0.92,
       metalness: 0.0,
     })
   );
@@ -301,49 +341,55 @@ export function buildInstancedForest(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures?.leafClusterMap || null,
-      alphaTest: 0.36,
+      normalMap: textures?.foliageNormalMap || null,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      alphaTest: 0.4,
       side: THREE.DoubleSide,
-      roughness: 0.84,
-      metalness: 0.0,
+      roughness: 0.72,
+      metalness: 0.02,
     })
   );
-  attachWindSway(leafMat, wind, 1.0, 0.55);
+  attachWindSway(leafMat, wind, 1.0, 0.68, 4.5);
 
   const coniferLeafMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures?.coniferBoughMap || textures?.leafClusterMap || null,
-      alphaTest: 0.3,
+      normalMap: textures?.foliageNormalMap || null,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      alphaTest: 0.36,
       side: THREE.DoubleSide,
-      roughness: 0.82,
-      metalness: 0.0,
+      roughness: 0.76,
+      metalness: 0.02,
     })
   );
-  attachWindSway(coniferLeafMat, wind, 0.85, 0.42);
+  attachWindSway(coniferLeafMat, wind, 0.85, 0.52, 2.0);
 
   const palmLeafMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures?.palmFrondMap || null,
-      alphaTest: 0.3,
+      normalMap: textures?.foliageNormalMap || null,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      alphaTest: 0.36,
       side: THREE.DoubleSide,
-      roughness: 0.72,
+      roughness: 0.58,
       metalness: 0.04,
     })
   );
-  attachWindSway(palmLeafMat, wind, 1.35, 0.62);
+  attachWindSway(palmLeafMat, wind, 1.35, 0.72, 8.2);
 
   const grassMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xd4e6a3,
+      color: 0xd8ebaa,
       map: textures?.grassTuftMap || null,
-      alphaTest: 0.34,
+      alphaTest: 0.38,
       side: THREE.DoubleSide,
-      roughness: 0.88,
+      roughness: 0.82,
       metalness: 0.0,
     })
   );
-  attachWindSway(grassMat, wind, 0.75, 0.45);
+  attachWindSway(grassMat, wind, 0.8, 0.5, 0.05);
 
   const _d = new THREE.Object3D();
   const _c = new THREE.Color();
@@ -386,7 +432,7 @@ export function buildInstancedForest(
       _d.updateMatrix();
       bTrunk.setMatrixAt(i, _d.matrix);
       bCrown.setMatrixAt(i, _d.matrix);
-      _c.setHex(t.tint ?? (i % 4 === 0 ? 0x5c8e47 : i % 4 === 1 ? 0x4c7a3b : i % 4 === 2 ? 0x6c9c4e : 0x7a9644));
+      _c.setHex(t.tint ?? (i % 4 === 0 ? 0x85b368 : i % 4 === 1 ? 0x72a158 : i % 4 === 2 ? 0x92be6f : 0x9bb363));
       bCrown.setColorAt(i, _c);
     });
     bTrunk.castShadow = castShadow;
@@ -397,8 +443,8 @@ export function buildInstancedForest(
   }
 
   if (conif.length > 0) {
-    const cTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.16, 0.54, 11.2, 7));
-    cTrunkGeo.translate(0, 5.6, 0);
+    const cTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.16, 0.56, 11.4, 7));
+    cTrunkGeo.translate(0, 5.7, 0);
     const cTrunk = new THREE.InstancedMesh(cTrunkGeo, barkMat, conif.length);
     const cCrown = new THREE.InstancedMesh(trackGeo(buildConiferCrownGeo()), coniferLeafMat, conif.length);
     conif.forEach((t, i) => {
@@ -410,7 +456,7 @@ export function buildInstancedForest(
       _d.updateMatrix();
       cTrunk.setMatrixAt(i, _d.matrix);
       cCrown.setMatrixAt(i, _d.matrix);
-      _c.setHex(t.tint ?? (i % 3 === 0 ? 0xc2ecbc : i % 3 === 1 ? 0x9bd69e : 0x7cb885));
+      _c.setHex(t.tint ?? (i % 3 === 0 ? 0xc2ecbc : i % 3 === 1 ? 0x9bd69e : 0x86c290));
       cCrown.setColorAt(i, _c);
     });
     cTrunk.castShadow = castShadow;
@@ -422,7 +468,7 @@ export function buildInstancedForest(
 
   if (bushes.length > 0) {
     const bushMesh = new THREE.InstancedMesh(
-      trackGeo(buildCrossedCardGeo(2.8, 1.9, 3)),
+      trackGeo(buildCrossedCardGeo(3.0, 2.1, 4)),
       leafMat,
       bushes.length
     );
@@ -432,7 +478,7 @@ export function buildInstancedForest(
       _d.scale.setScalar(b.scale);
       _d.updateMatrix();
       bushMesh.setMatrixAt(i, _d.matrix);
-      _c.setHex(b.tint ?? (i % 3 === 0 ? 0x4b773b : i % 3 === 1 ? 0x5d8442 : 0x3f6834));
+      _c.setHex(b.tint ?? (i % 3 === 0 ? 0x6f9e55 : i % 3 === 1 ? 0x7eaa5e : 0x5c8b47));
       bushMesh.setColorAt(i, _c);
     });
     bushMesh.computeBoundingSphere();
@@ -442,7 +488,7 @@ export function buildInstancedForest(
 
   if (grass.length > 0) {
     const grassMesh = new THREE.InstancedMesh(
-      trackGeo(buildCrossedCardGeo(1.75, 0.9, 2)),
+      trackGeo(buildCrossedCardGeo(1.95, 1.05, 3)),
       grassMat,
       grass.length
     );

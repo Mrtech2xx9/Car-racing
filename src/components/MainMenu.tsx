@@ -10,6 +10,7 @@ import {
   Gift,
   Globe,
   Headphones,
+  Loader2,
   Lock,
   MapPin,
   Newspaper,
@@ -53,6 +54,7 @@ interface MainMenuProps {
   onOpenAdmin: () => void;
   onOpenModal: (modal: InfoModalKind) => void;
   onPlayNow: () => void;
+  launchingPlay?: boolean;
 }
 
 const AVATAR_BG: Record<PlayerProfile['avatarId'], string> = {
@@ -84,6 +86,7 @@ export function MainMenu({
   onOpenAdmin,
   onOpenModal,
   onPlayNow,
+  launchingPlay = false,
 }: MainMenuProps) {
   const nextXp = xpForNextLevel(profile.level);
   const xpPct = Math.min(100, Math.round((profile.xp / Math.max(1, nextXp)) * 100));
@@ -305,8 +308,9 @@ export function MainMenu({
             return (
               <button
                 key={item.id}
+                type="button"
                 onClick={item.onClick}
-                className={`group flex items-center gap-2 rounded-lg border bg-gradient-to-r px-2.5 py-1.5 text-left shadow-lg transition hover:border-amber-300 sm:gap-2.5 sm:px-3 sm:py-2 [@media(max-height:540px)]:px-2 [@media(max-height:540px)]:py-1.5 ${item.style}`}
+                className={`btn-feedback group flex items-center gap-2 rounded-lg border bg-gradient-to-r px-2.5 py-1.5 text-left shadow-lg transition hover:border-amber-300 sm:gap-2.5 sm:px-3 sm:py-2 [@media(max-height:540px)]:px-2 [@media(max-height:540px)]:py-1.5 ${item.style}`}
               >
                 <Icon
                   className={`h-4 w-4 shrink-0 sm:h-5 sm:w-5 [@media(max-height:540px)]:h-4 [@media(max-height:540px)]:w-4 ${
@@ -420,11 +424,22 @@ export function MainMenu({
         </div>
 
         <button
+          type="button"
+          disabled={launchingPlay}
           onClick={onPlayNow}
-          className="pointer-events-auto flex shrink-0 items-center gap-1.5 rounded-xl border-2 border-yellow-200 bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 px-5 py-2.5 font-display text-sm font-black italic tracking-wider text-zinc-950 shadow-[0_0_28px_rgba(250,204,21,0.5)] hover:border-white active:scale-95 sm:px-9 sm:py-3.5 sm:text-xl"
+          className="btn-feedback pointer-events-auto flex shrink-0 items-center gap-2 rounded-xl border-2 border-yellow-200 bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 px-5 py-2.5 font-display text-sm font-black italic tracking-wider text-zinc-950 shadow-[0_0_28px_rgba(250,204,21,0.5)] hover:border-white disabled:cursor-wait disabled:opacity-90 sm:px-9 sm:py-3.5 sm:text-xl"
         >
-          PLAY NOW
-          <ChevronRight className="h-5 w-5 stroke-[3] sm:h-6 sm:w-6" />
+          {launchingPlay ? (
+            <>
+              <Loader2 className="h-5 w-5 animate-spin sm:h-6 sm:w-6" />
+              LOADING...
+            </>
+          ) : (
+            <>
+              PLAY NOW
+              <ChevronRight className="h-5 w-5 stroke-[3] sm:h-6 sm:w-6" />
+            </>
+          )}
         </button>
       </div>
     </div>

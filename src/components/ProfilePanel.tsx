@@ -1,6 +1,24 @@
-import { Award, CarFront, Clock, Compass, Diamond, Flag, Gauge, Star, Trophy, Wallet } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Award,
+  CarFront,
+  CheckCircle2,
+  Clock,
+  Compass,
+  Diamond,
+  Flag,
+  Gauge,
+  Loader2,
+  Star,
+  Trophy,
+  UserCheck,
+  Wallet,
+} from 'lucide-react';
+import { checkUsernameAvailability, claimUsername } from '../game/catalogClient';
 import { OPEN_WORLD_LANDMARKS } from '../game/economy';
 import { PlayerProfile, xpForNextLevel } from '../game/playerProfile';
+import { USERNAME_MAX_LEN, normalizeUsernameKey, validateUsernameFormat } from '../game/usernameUtils';
 import { formatRaceTime } from './RacingHud';
 
 interface ProfilePanelProps {
@@ -9,7 +27,22 @@ interface ProfilePanelProps {
   onRename: (name: string) => void;
 }
 
+type CheckState =
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'available'; name: string }
+  | { kind: 'unavailable'; message: string }
+  | { kind: 'saved'; name: string };
+
 export function ProfilePanel({ profile, ownedCarCount, onRename }: ProfilePanelProps) {
+  const [draftName, setDraftName] = useState(profile.playerName);
+  const [checkState, setCheckState] = useState<CheckState>({ kind: 'idle' });
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setDraftName(profile.playerName);
+  }, [profile.playerName]);
+
   const needed = xpForNextLevel(profile.level);
   const xpPct = Math.min(100, Math.round((profile.xp / Math.max(1, needed)) * 100));
   const careerDone = profile.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length;
@@ -18,6 +51,63 @@ export function ProfilePanel({ profile, ownedCarCount, onRename }: ProfilePanelP
     0
   );
   const landmarksFound = profile.discoveredLandmarkIds?.length ?? 0;
+
+  const trimmedChanged =
+    normalizeUsernameKey(draftName) !== normalizeUsernameKey(profile.playerName);
+
+  const handleCheckAvailability = async () => {
+    if (checkState.kind === 'checking' || submitting) return;
+    const local = validateUsernameFormat(draftName);
+    if (!local.valid) {
+      setCheckState({ kind: 'unavailable', message: local.error || 'Invalid username.' });
+      return;
+    }
+    if (!trimmedChanged) {
+      setCheckState({ kind: 'available', name: local.sanitized });
+      return;
+    }
+    setCheckState({ kind: 'checking' });
+    try {
+      const res = await checkUsernameAvailability(local.sanitized, profile.playerKey);
+      if (res.valid && res.available) {
+        setDraftName(res.sanitized);
+        setCheckState({ kind: 'available', name: res.sanitized });
+      } else {
+        setCheckState({
+          kind: 'unavailable',
+          message: res.error || 'That username is already taken.',
+        });
+      }
+    } catch (err) {
+      setCheckState({
+        kind: 'unavailable',
+        message: err instanceof Error ? err.message : 'Unable to reach server to verify username.',
+      });
+    }
+  };
+
+  const handleConfirmChange = async () => {
+    if (submitting || !trimmedChanged) return;
+    const local = validateUsernameFormat(draftName);
+    if (!local.valid) {
+      setCheckState({ kind: 'unavailable', message: local.error || 'Invalid username.' });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const claimed = await claimUsername(profile.playerKey, local.sanitized);
+      setDraftName(claimed.playerName);
+      onRename(claimed.playerName);
+      setCheckState({ kind: 'saved', name: claimed.playerName });
+    } catch (err) {
+      setCheckState({
+        kind: 'unavailable',
+        message: err instanceof Error ? err.message : 'Could not update username right now.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const stats = [
     { label: 'Total Races', value: String(profile.totalRaces), icon: Flag },
@@ -38,23 +128,97 @@ export function ProfilePanel({ profile, ownedCarCount, onRename }: ProfilePanelP
           Driver Profile & Wallet
         </h2>
         <p className="mt-0.5 text-xs text-zinc-400">
-          Single shared economy wallet, Career stats, Open World discoveries, and transaction ledger.
+          Unique driver identity, shared economy wallet, Career stats, and transaction ledger.
         </p>
       </div>
 
       <div className="track-scroll flex-1 space-y-5 overflow-y-auto p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/20 bg-zinc-900/70 p-4">
-          <div className="min-w-0 flex-1">
-            <label className="text-[11px] uppercase tracking-wider text-zinc-400">
-              Driver Name
-            </label>
-            <input
-              type="text"
-              maxLength={24}
-              value={profile.playerName}
-              onChange={(e) => onRename(e.target.value)}
-              className="mt-1 w-full max-w-xs rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 font-display text-lg font-bold text-white focus:border-amber-400 focus:outline-none"
-            />
+        <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-amber-500/20 bg-zinc-900/70 p-4">
+          <div className="min-w-[240px] flex-1 space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-zinc-400">
+                  Current Username
+                </div>
+                <div className="mt-0.5 flex items-center gap-2 font-display text-xl font-bold text-white">
+                  <UserCheck className="h-4 w-4 text-emerald-400" />
+                  <span>{profile.playerName}</span>
+                </div>
+              </div>
+              <div className="rounded border border-white/10 bg-zinc-950/80 px-2.5 py-1">
+                <div className="text-[9px] uppercase tracking-wider text-zinc-500">Account ID</div>
+                <div className="font-mono-tech text-[11px] text-zinc-300">{profile.playerKey}</div>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+              <label
+                htmlFor="change-username-input"
+                className="block text-[11px] uppercase tracking-wider text-zinc-400"
+              >
+                Change Username
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="change-username-input"
+                  type="text"
+                  maxLength={USERNAME_MAX_LEN}
+                  value={draftName}
+                  onChange={(e) => {
+                    setDraftName(e.target.value);
+                    if (checkState.kind !== 'idle') setCheckState({ kind: 'idle' });
+                  }}
+                  placeholder="Letters, numbers, _"
+                  className="w-full max-w-[220px] rounded-lg border border-white/15 bg-zinc-950 px-3 py-1.5 font-display text-base font-bold text-white focus:border-amber-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCheckAvailability()}
+                  disabled={checkState.kind === 'checking' || submitting}
+                  className="btn-feedback rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-500/25 disabled:opacity-50"
+                >
+                  {checkState.kind === 'checking' ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking
+                    </span>
+                  ) : (
+                    'Check Availability'
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmChange()}
+                  disabled={submitting || !trimmedChanged}
+                  className="btn-feedback rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/30 disabled:opacity-40"
+                >
+                  {submitting ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Saving
+                    </span>
+                  ) : (
+                    'Confirm Change'
+                  )}
+                </button>
+              </div>
+              {checkState.kind === 'available' && (
+                <p className="flex items-center gap-1.5 text-xs text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>&ldquo;{checkState.name}&rdquo; is available.</span>
+                </p>
+              )}
+              {checkState.kind === 'saved' && (
+                <p className="flex items-center gap-1.5 text-xs text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>Username permanently updated to &ldquo;{checkState.name}&rdquo;.</span>
+                </p>
+              )}
+              {checkState.kind === 'unavailable' && (
+                <p className="flex items-center gap-1.5 text-xs text-rose-300">
+                  <AlertCircle className="h-3.5 w-3.5" />
+                  <span>{checkState.message}</span>
+                </p>
+              )}
+            </div>
           </div>
           <div className="text-right">
             <div className="font-display text-3xl font-bold text-amber-400">

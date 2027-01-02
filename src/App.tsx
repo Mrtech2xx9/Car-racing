@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   CarFront,
@@ -20,6 +20,7 @@ import {
 import { AdminPanel } from './components/AdminPanel';
 import { ApexTrackImportPanel } from './components/ApexTrackImportPanel';
 import { CarCollectionPanel } from './components/CarCollectionPanel';
+import { CinematicLoadingOverlay, ScreenLoadingBadge } from './components/CinematicLoadingOverlay';
 import { DailyRewardsPanel } from './components/DailyRewardsPanel';
 import { DravyronModals, NOTIFICATIONS_LIST } from './components/DravyronModals';
 import { InfoModalKind, MainMenu } from './components/MainMenu';
@@ -37,6 +38,7 @@ import { WeatherPanel } from './components/WeatherPanel';
 import { computeCareerRewardBreakdown } from './game/careerData';
 import { isCarOwned, resolveStarterCar } from './game/carOwnership';
 import {
+  ensureServerUniqueUsername,
   fetchPublicCatalog,
   purchaseCarUpgrade,
   serverCarToSpec,
@@ -49,7 +51,15 @@ import {
 } from './game/economy';
 import { MultiplayerClient, MultiplayerRewardPayload } from './game/multiplayerClient';
 import { animationManager } from './game/animationManager';
-import { loadingManager } from './game/loadingManager';
+import {
+  loadingManager,
+  LoadingSnapshot,
+  navigationManager,
+  RACE_LAUNCH_STAGES,
+  raceLoadingManager,
+  RaceLaunchStageId,
+  ScreenKind,
+} from './game/loadingManager';
 import {
   addXp,
   loadPlayerProfile,
@@ -164,6 +174,35 @@ const INITIAL_TELEMETRY: CarTelemetry = {
   totalCheckpoints: 4,
 };
 
+type MiniMapDot = { id: string; color: string; x: number; z: number; isLocal: boolean };
+
+function LiveRacingHud({
+  subscribeHud,
+  getTelemetry,
+  getLeaderboard,
+  getMiniMapDots,
+  ...rest
+}: Omit<ComponentProps<typeof RacingHud>, 'telemetry' | 'leaderboard' | 'miniMapDots'> & {
+  subscribeHud: (cb: () => void) => () => void;
+  getTelemetry: () => CarTelemetry;
+  getLeaderboard: () => LeaderboardEntry[];
+  getMiniMapDots: () => MiniMapDot[];
+}) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    return subscribeHud(() => setTick((v) => (v + 1) & 0x7fffffff));
+  }, [subscribeHud]);
+
+  return (
+    <RacingHud
+      {...rest}
+      telemetry={getTelemetry()}
+      leaderboard={getLeaderboard()}
+      miniMapDots={getMiniMapDots()}
+    />
+  );
+}
+
 export default function App() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<RacingSceneEngine | null>(null);
@@ -186,6 +225,21 @@ export default function App() {
   const [startupStatus, setStartupStatus] = useState('Initializing 3D engine...');
   const [startupReady, setStartupReady] = useState(false);
   const [startupError, setStartupError] = useState<string | null>(null);
+  const [launchingRace, setLaunchingRace] = useState(false);
+  const [showRaceLoader, setShowRaceLoader] = useState(false);
+  const [raceLoadSnap, setRaceLoadSnap] = useState<LoadingSnapshot>(() =>
+    raceLoadingManager.getSnapshot()
+  );
+  const [raceLoadMeta, setRaceLoadMeta] = useState<{
+    modeLabel: string;
+    trackName: string;
+    carName: string;
+  }>({ modeLabel: '', trackName: '', carName: '' });
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)
+  );
   const [infoModal, setInfoModal] = useState<InfoModalKind>(null);
   const [garageInitialSection, setGarageInitialSection] = useState<GarageSection>('garage');
 
@@ -261,11 +315,6 @@ export default function App() {
   const [dailyError, setDailyError] = useState<string | null>(null);
   const [eventBanner, setEventBanner] = useState<string | null>(null);
 
-  const [telemetry, setTelemetry] = useState<CarTelemetry>(INITIAL_TELEMETRY);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [miniMapDots, setMiniMapDots] = useState<
-    Array<{ id: string; color: string; x: number; z: number; isLocal: boolean }>
-  >([]);
   const [isPortraitMobile, setIsPortraitMobile] = useState(false);
   const [portraitPromptDismissed, setPortraitPromptDismissed] = useState(false);
   const [tiltNeedsPermission, setTiltNeedsPermission] = useState(false);
@@ -296,8 +345,22 @@ export default function App() {
   carColorRef.current = carColor;
   const activeModeRef = useRef<GameMode>(activeMode);
   activeModeRef.current = activeMode;
-  const telemetryRef = useRef<CarTelemetry>(telemetry);
-  telemetryRef.current = telemetry;
+  const telemetryRef = useRef<CarTelemetry>(INITIAL_TELEMETRY);
+  const leaderboardRef = useRef<LeaderboardEntry[]>([]);
+  const miniMapDotsRef = useRef<MiniMapDot[]>([]);
+  const hudSubscribersRef = useRef<Set<() => void>>(new Set());
+  const subscribeHud = useCallback((cb: () => void) => {
+    hudSubscribersRef.current.add(cb);
+    return () => {
+      hudSubscribersRef.current.delete(cb);
+    };
+  }, []);
+  const notifyHudSubscribers = useCallback(() => {
+    for (const cb of hudSubscribersRef.current) cb();
+  }, []);
+  const getTelemetry = useCallback(() => telemetryRef.current, []);
+  const getLeaderboard = useCallback(() => leaderboardRef.current, []);
+  const getMiniMapDots = useCallback(() => miniMapDotsRef.current, []);
   const isRacingRef = useRef<boolean>(isRacing);
   isRacingRef.current = isRacing;
   const inOpenWorldRef = useRef<boolean>(inOpenWorld);
@@ -306,6 +369,17 @@ export default function App() {
   const owPoseSaveMsRef = useRef<number>(0);
   const owDistAwardedKmRef = useRef<number>(0);
   const pendingJoinCodeRef = useRef<string | null>(null);
+  const lastLaunchParamsRef = useRef<{
+    mode: GameMode;
+    options?: {
+      openWorld?: boolean;
+      skipCountdown?: boolean;
+      targetValue?: number;
+      aiCount?: number;
+      laps?: number;
+      track?: TrackDefinition;
+    };
+  } | null>(null);
 
   const showEventBanner = useCallback((text: string) => {
     setEventBanner(text);
@@ -498,7 +572,23 @@ export default function App() {
         totalCoinsSpent: p.totalCoinsSpent ?? 0,
         recentRaceSummary,
       }),
-    }).catch(() => {});
+    })
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((data: { playerName?: string } | null) => {
+        const resolved = typeof data?.playerName === 'string' ? data.playerName.trim() : '';
+        if (resolved && resolved !== profileRef.current.playerName) {
+          setProfile((prev) => {
+            if (prev.playerName === resolved) return prev;
+            const next = { ...prev, playerName: resolved };
+            profileRef.current = next;
+            savePlayerProfile(next);
+            return next;
+          });
+          engineRef.current?.setPlayerName(resolved);
+          if (roomRef.current) mpRef.current?.updateProfile(resolved, carColorRef.current);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const refreshCatalog = useCallback(async () => {
@@ -612,8 +702,15 @@ export default function App() {
       let starsEarned = params.won ? 3 : params.position <= 3 ? 2 : 1;
       let hasNextLevel = false;
 
+      const careerCleared = Boolean(
+        careerEv &&
+          (careerEv.mode === 'drift_challenge'
+            ? params.won
+            : params.won || params.position <= Math.min(3, Math.max(1, params.totalRacers)))
+      );
+
       if (careerEv && careerEv.level && !params.isMpServerVerified) {
-        const firstTime = !prevSnap.completedCareerIds.includes(careerEv.id);
+        const firstTime = careerCleared && !prevSnap.completedCareerIds.includes(careerEv.id);
         const allObjectives = params.position === 1 || (careerEv.mode === 'drift_challenge' && finalDrift >= careerEv.targetValue);
         const breakdown = computeCareerRewardBreakdown({
           level: careerEv.level,
@@ -629,10 +726,10 @@ export default function App() {
         objectivesBonus = breakdown.objectivesBonus;
         firstCompletionBonus = breakdown.firstCompletionBonus;
         championshipBonus = breakdown.championshipBonus;
-        totalCoins = breakdown.totalCoins;
-        totalDiamonds = breakdown.diamonds;
-        starsEarned = breakdown.stars;
-        hasNextLevel = careerEv.level < 100;
+        totalCoins = careerCleared ? breakdown.totalCoins : Math.round(breakdown.baseCoins * 0.25);
+        totalDiamonds = careerCleared ? breakdown.diamonds : 0;
+        starsEarned = careerCleared ? breakdown.stars : 0;
+        hasNextLevel = careerCleared && careerEv.level < 100;
       } else if (params.mpBreakdown) {
         baseCoins = params.mpBreakdown.baseCoins;
         cleanRaceBonus = params.mpBreakdown.cleanBonus;
@@ -649,7 +746,7 @@ export default function App() {
         if ((prev.claimedResultIds ?? []).includes(resultId)) return prev;
         const nextXp = addXp(prev, params.xpEarned);
         const completed = new Set(prev.completedCareerIds);
-        if (params.careerEventId) completed.add(params.careerEventId);
+        if (params.careerEventId && careerCleared) completed.add(params.careerEventId);
         const nextBestTime =
           params.completionTimeMs > 1000 &&
           (prev.bestRaceTimeMs === null || params.completionTimeMs < prev.bestRaceTimeMs)
@@ -675,7 +772,7 @@ export default function App() {
         if (careerEv?.id) {
           const oldRec = nextCareerRecords[careerEv.id];
           nextCareerRecords[careerEv.id] = {
-            completed: true,
+            completed: Boolean(oldRec?.completed || careerCleared),
             bestTimeMs:
               oldRec?.bestTimeMs && oldRec.bestTimeMs < params.completionTimeMs
                 ? oldRec.bestTimeMs
@@ -780,13 +877,13 @@ export default function App() {
     const engine = new RacingSceneEngine(host, selectedMap, weather, assists, {
       onTelemetry: (t, lb) => {
         if (!isRacingRef.current) return;
-        setTelemetry(t);
+        telemetryRef.current = t;
         const now = performance.now();
         if (now - mapSyncMsRef.current >= 220) {
           mapSyncMsRef.current = now;
-          setLeaderboard(lb);
+          leaderboardRef.current = lb;
           if (engineRef.current) {
-            setMiniMapDots(engineRef.current.getCarNormalizedPositions());
+            miniMapDotsRef.current = engineRef.current.getCarNormalizedPositions();
             // Open World landmark discovery, pose saving & distance rewards
             if (inOpenWorldRef.current && now - owPoseSaveMsRef.current >= 1500) {
               owPoseSaveMsRef.current = now;
@@ -850,6 +947,7 @@ export default function App() {
             }
           }
         }
+        notifyHudSubscribers();
       },
       onLocalStateBroadcast: (snap) => {
         mpRef.current?.sendPlayerState(snap as unknown as Record<string, unknown>);
@@ -864,11 +962,20 @@ export default function App() {
       onModeComplete: (mode, score) => {
         const ev = activeCareerEventRef.current;
         const tel = telemetryRef.current;
-        const reward = mode === 'parking_challenge' ? 1500 : mode === 'highway_racing' ? 2000 : 1500;
-        const xpEarned = 380 + Math.min(200, Math.floor(score / 20));
+        const target =
+          tel.modeTarget > 0
+            ? tel.modeTarget
+            : ev?.targetValue ??
+              (mode === 'drift_challenge' ? 3000 : mode === 'highway_racing' ? 2000 : 3);
+        const won = score >= target;
+        const baseReward = mode === 'parking_challenge' ? 1500 : mode === 'highway_racing' ? 2000 : 1500;
+        const reward = won ? baseReward : Math.round(baseReward * 0.25);
+        const xpEarned = won
+          ? 380 + Math.min(200, Math.floor(score / 20))
+          : 110 + Math.min(90, Math.floor(score / 40));
         recordRaceResult({
           mode,
-          won: true,
+          won,
           completionTimeMs: tel.totalTimeMs,
           bestLapMs: tel.bestLapMs,
           position: tel.position,
@@ -884,11 +991,20 @@ export default function App() {
         if (roomRef.current) return;
         const ev = activeCareerEventRef.current;
         const tel = telemetryRef.current;
-        const won = tel.position === 1;
-        const baseReward = won ? 1500 : tel.position === 2 ? 1000 : 650;
+        const mode = activeModeRef.current;
+        const driftTarget = ev?.targetValue ?? (tel.modeTarget > 0 ? tel.modeTarget : 3000);
+        const won =
+          mode === 'drift_challenge' ? tel.driftScore >= driftTarget : tel.position === 1;
+        const baseReward = won
+          ? 1500
+          : mode === 'drift_challenge'
+            ? 375
+            : tel.position === 2
+              ? 1000
+              : 650;
         const xpEarned = won ? 450 : 240;
         recordRaceResult({
-          mode: activeModeRef.current,
+          mode,
           won,
           completionTimeMs: finishTimeMs,
           bestLapMs,
@@ -896,6 +1012,7 @@ export default function App() {
           totalRacers: tel.totalRacers,
           rewardCredits: baseReward,
           xpEarned,
+          driftScoreOverride: mode === 'drift_challenge' ? tel.driftScore : undefined,
           careerEventId: ev?.id,
         });
       },
@@ -946,9 +1063,19 @@ export default function App() {
       }
     })();
 
+    const unsubRaceLoader = raceLoadingManager.subscribe((snap) => {
+      setRaceLoadSnap(snap);
+    });
+    const mediaQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const onMotionChange = (ev: MediaQueryListEvent) => setPrefersReducedMotion(ev.matches);
+    mediaQuery?.addEventListener?.('change', onMotionChange);
+
     return () => {
       cancelled = true;
       unsubLoader();
+      unsubRaceLoader();
+      mediaQuery?.removeEventListener?.('change', onMotionChange);
+      navigationManager.resetAll();
       if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
       if (goBannerTimerRef.current) window.clearTimeout(goBannerTimerRef.current);
       engine.dispose();
@@ -963,6 +1090,28 @@ export default function App() {
       !isRacing && (activeTab === 'cars' || activeTab === 'collection')
     );
   }, [activeTab, isRacing]);
+
+  // Pace 3D background rendering cleanly when occluded by menus/modals so buttons respond instantly
+  useEffect(() => {
+    const screenKind: ScreenKind = isRacing
+      ? 'race'
+      : showStartup
+        ? 'startup'
+        : infoModal === 'career100'
+          ? 'career'
+          : activeTab === 'cars' && garageInitialSection === 'dealership'
+            ? 'dealership'
+            : (activeTab as ScreenKind);
+    navigationManager.navigateTo(screenKind);
+    const mode: 'racing' | 'menu_hero' | 'menu_occluded' = isRacing
+      ? 'racing'
+      : showStartup ||
+          infoModal !== null ||
+          (activeTab !== 'drive' && activeTab !== 'cars' && activeTab !== 'collection')
+        ? 'menu_occluded'
+        : 'menu_hero';
+    engineRef.current?.setUiScreenMode(mode);
+  }, [isRacing, showStartup, infoModal, activeTab, garageInitialSection]);
 
   // Genuinely pause / resume physics, traffic, timers, and audio
   useEffect(() => {
@@ -997,7 +1146,24 @@ export default function App() {
     } catch {
       // ignore
     }
-    syncPlayerSnapshot(profileRef.current);
+    const initKey = profileRef.current.playerKey;
+    const initName = profileRef.current.playerName;
+    if (initKey) {
+      void ensureServerUniqueUsername(initKey, initName)
+        .then((assigned) => {
+          if (assigned && assigned !== profileRef.current.playerName) {
+            updateProfile((prev) => ({ ...prev, playerName: assigned }));
+            engineRef.current?.setPlayerName(assigned);
+            if (roomRef.current) mpRef.current?.updateProfile(assigned, carColorRef.current);
+          }
+          syncPlayerSnapshot(profileRef.current);
+        })
+        .catch(() => {
+          syncPlayerSnapshot(profileRef.current);
+        });
+    } else {
+      syncPlayerSnapshot(profileRef.current);
+    }
   }, [updateProfile, syncPlayerSnapshot]);
 
   // Mount WebSocket multiplayer client once
@@ -1142,13 +1308,34 @@ export default function App() {
         if (weatherDrawerOpen) setWeatherDrawerOpen(false);
         else if (settingsDrawerOpen) setSettingsDrawerOpen(false);
         else setPaused((v) => !v);
-      } else if (e.code === 'Escape' && weatherDrawerOpen) {
-        setWeatherDrawerOpen(false);
+      } else if (e.code === 'Escape' && !isRacing) {
+        if (showRaceLoader) {
+          navigationManager.cancelRaceLaunch();
+          raceLoadingManager.cancelAll();
+          engineRef.current?.stopLoadingAmbience();
+          setShowRaceLoader(false);
+          setLaunchingRace(false);
+        } else if (weatherDrawerOpen) {
+          setWeatherDrawerOpen(false);
+        } else if (settingsDrawerOpen) {
+          setSettingsDrawerOpen(false);
+        } else if (!showStartup && !infoModal && !launchingRace && activeTab !== 'drive') {
+          setActiveTab('drive');
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isRacing, weatherDrawerOpen, settingsDrawerOpen]);
+  }, [
+    isRacing,
+    weatherDrawerOpen,
+    settingsDrawerOpen,
+    showRaceLoader,
+    showStartup,
+    infoModal,
+    launchingRace,
+    activeTab,
+  ]);
 
   const tryLockLandscape = useCallback(() => {
     const isCoarseTouch =
@@ -1648,6 +1835,9 @@ export default function App() {
     async (spec: CarModelSpec) => {
       const engine = engineRef.current;
       if (!engine) return;
+      const lockKey = 'car-select';
+      navigationManager.finishAction(lockKey);
+      navigationManager.beginAction(lockKey, 20000);
       setCarError(null);
       setLoadingCar(true);
       try {
@@ -1676,13 +1866,14 @@ export default function App() {
         setCarError(err instanceof Error ? err.message : 'Unable to load car model.');
       } finally {
         setLoadingCar(false);
+        navigationManager.finishAction(lockKey);
       }
     },
     [carColor, room, updateProfile]
   );
 
   const startSession = useCallback(
-    (
+    async (
       mode: GameMode,
       options?: {
         openWorld?: boolean;
@@ -1700,147 +1891,274 @@ export default function App() {
         setCarError('Import at least one GLB car model in the Garage before driving.');
         return;
       }
-      const curCar = activeCarRef.current;
-      const starterId =
-        profileRef.current.starterCarId ||
-        resolveStarterCar(publishedCarsRef.current, settings.defaultStarterCarId)?.id ||
-        null;
-      const isCurOwned = isCarOwned(curCar, profileRef.current.ownedCarIds, starterId);
-      if (!isCurOwned) {
-        const ownedFallback =
-          publishedCarsRef.current.find((c) => isCarOwned(c, profileRef.current.ownedCarIds, starterId)) ||
-          publishedCarsRef.current[0];
-        if (ownedFallback) {
-          void handleSelectCar(ownedFallback);
-        }
-      }
 
-      if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
-      setRaceResult(null);
-      setActiveMode(mode);
+      const abortCtrl = navigationManager.beginRaceLaunch(mode);
+      if (!abortCtrl) return; // Prevent duplicate race starts from double-taps
+      const { signal } = abortCtrl;
+
+      lastLaunchParamsRef.current = { mode, options };
+      setLaunchingRace(true);
+
       const useOpenWorld = Boolean(options?.openWorld);
-      setInOpenWorld(useOpenWorld);
-      inOpenWorldRef.current = useOpenWorld;
-      owDistAwardedKmRef.current = 0;
-      setPaused(false);
-      setActiveTab('drive');
-      setWeatherDrawerOpen(false);
-      setSettingsDrawerOpen(false);
-
-      if (useOpenWorld) {
-        engine.loadOpenWorld(
-          mode,
-          options?.targetValue || 0,
-          profileRef.current.openWorldLastPose || null
-        );
-      } else {
-        const trackToPlay =
-          options?.track ||
-          (selectedMap.id === 'open-world' ? BUILTIN_TRACKS[0] : selectedMap) ||
-          BUILTIN_TRACKS[0];
-        setSelectedMap(trackToPlay);
-        engine.loadTrack(trackToPlay);
-        engine.setGameMode(mode, options?.targetValue || 0);
-      }
-
-      const nextAssists = {
-        ...assists,
-        aiOpponents:
-          options?.aiCount !== undefined
-            ? options.aiCount
-            : mode === 'time_trial' || mode === 'drift_challenge'
-              ? 0
-              : assists.aiOpponents,
-        laps: options?.laps !== undefined ? options.laps : assists.laps,
-      };
-      setAssists(nextAssists);
-      engine.setAssists(nextAssists);
-      engine.setPlayerName(profileRef.current.playerName);
-      engine.setCarColor(carColor);
-      engine.setGraphicsSettings(profileRef.current.graphics);
-      engine.setAudioSettings(profileRef.current.audio);
-      const sessionCar = activeCarRef.current;
-      const sessionUpgrades: CarUpgrades = {
-        ...DEFAULT_CAR_UPGRADES,
-        ...(sessionCar ? profileRef.current.perCarUpgrades?.[sessionCar.id] || {} : profileRef.current.upgrades),
-      };
-      engine.setUpgradePolicy(upgradePolicyRef.current);
-      engine.setCarUpgrades(sessionUpgrades);
-      engine.setHeadlightOverride(headlightOverride);
-
-      tryLockLandscape();
-      setIsRacing(true);
-
-      if (options?.skipCountdown || mode === 'free_drive') {
-        setCountdown(null);
-        engine.setRaceMode({
-          racing: true,
-          lockedOnGrid: false,
-          isMultiplayer: false,
-          gridSlot: 0,
-        });
-        return;
-      }
-
-      engine.setRaceMode({
-        racing: true,
-        lockedOnGrid: true,
-        isMultiplayer: false,
-        gridSlot: 0,
+      const trackToPlay =
+        options?.track ||
+        (selectedMap.id === 'open-world' ? BUILTIN_TRACKS[0] : selectedMap) ||
+        BUILTIN_TRACKS[0];
+      const modeTitle =
+        GAME_MODES.find((m) => m.id === mode)?.title ||
+        (useOpenWorld ? 'Open World' : 'Circuit Race');
+      setRaceLoadMeta({
+        modeLabel: modeTitle,
+        trackName: useOpenWorld ? 'DRAVYRON Open World' : trackToPlay.name,
+        carName: activeCarRef.current?.name || 'Vehicle',
       });
-      setCountdown(3);
-      engine.playCountdownBeep(false);
-      let count = 3;
-      countdownTimerRef.current = window.setInterval(() => {
-        count--;
-        if (count > 0) {
-          setCountdown(count);
-          engineRef.current?.playCountdownBeep(false);
-        } else {
-          if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
+
+      raceLoadingManager.registerTasks(
+        RACE_LAUNCH_STAGES.map((s) => ({
+          id: s.id,
+          label: s.label,
+          weight: s.weight,
+        }))
+      );
+      setShowRaceLoader(true);
+      engine.playLoadingLogoIntro(true);
+      engine.startLoadingAmbience(true);
+
+      let currentStage: RaceLaunchStageId = 'init';
+      const yieldTick = () =>
+        new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 16);
+        });
+
+      try {
+        // 1. INITIALIZING GAME...
+        currentStage = 'init';
+        raceLoadingManager.startTask('init', '1. INITIALIZING GAME...');
+        if (countdownTimerRef.current) {
+          window.clearInterval(countdownTimerRef.current);
           countdownTimerRef.current = null;
-          engineRef.current?.setRaceMode({
+        }
+        setRaceResult(null);
+        setActiveMode(mode);
+        setPaused(false);
+        setWeatherDrawerOpen(false);
+        setSettingsDrawerOpen(false);
+        await yieldTick();
+        if (signal.aborted) throw new DOMException('Loading aborted', 'AbortError');
+        raceLoadingManager.completeTask('init');
+
+        // 2. LOADING PLAYER PROFILE...
+        currentStage = 'profile';
+        raceLoadingManager.startTask('profile', '2. LOADING PLAYER PROFILE...');
+        engine.setPlayerName(profileRef.current.playerName);
+        engine.setCarColor(carColor);
+        engine.setGraphicsSettings(profileRef.current.graphics);
+        engine.setAudioSettings(profileRef.current.audio);
+        await yieldTick();
+        if (signal.aborted) throw new DOMException('Loading aborted', 'AbortError');
+        raceLoadingManager.completeTask('profile');
+
+        // 3. LOADING VEHICLES...
+        currentStage = 'vehicles';
+        raceLoadingManager.startTask('vehicles', '3. LOADING VEHICLES...', {
+          completedItems: 0,
+          totalItems: 1,
+        });
+        const curCar = activeCarRef.current;
+        const starterId =
+          profileRef.current.starterCarId ||
+          resolveStarterCar(publishedCarsRef.current, settings.defaultStarterCarId)?.id ||
+          null;
+        const isCurOwned = isCarOwned(curCar, profileRef.current.ownedCarIds, starterId);
+        if (!isCurOwned) {
+          const ownedFallback =
+            publishedCarsRef.current.find((c) => isCarOwned(c, profileRef.current.ownedCarIds, starterId)) ||
+            publishedCarsRef.current[0];
+          if (ownedFallback) {
+            await handleSelectCar(ownedFallback);
+          }
+        }
+        if (signal.aborted) throw new DOMException('Loading aborted', 'AbortError');
+        const sessionCar = activeCarRef.current;
+        const sessionUpgrades: CarUpgrades = {
+          ...DEFAULT_CAR_UPGRADES,
+          ...(sessionCar ? profileRef.current.perCarUpgrades?.[sessionCar.id] || {} : profileRef.current.upgrades),
+        };
+        engine.setUpgradePolicy(upgradePolicyRef.current);
+        engine.setCarUpgrades(sessionUpgrades);
+        engine.setHeadlightOverride(headlightOverride);
+        raceLoadingManager.completeTask('vehicles');
+
+        // 4. LOADING RACING TRACK... & 5. LOADING ENVIRONMENT...
+        currentStage = 'track';
+        raceLoadingManager.startTask('track', '4. LOADING RACING TRACK...', {
+          completedItems: 0,
+          totalItems: useOpenWorld ? 2 : 3,
+        });
+        setInOpenWorld(useOpenWorld);
+        inOpenWorldRef.current = useOpenWorld;
+        owDistAwardedKmRef.current = 0;
+
+        const handleEngineStage = (
+          stage: 'track' | 'environment' | 'prepare',
+          progress01: number,
+          label: string,
+          completed?: number,
+          total?: number
+        ) => {
+          if (stage === 'track') {
+            currentStage = 'track';
+            raceLoadingManager.updateTaskProgress('track', progress01, `4. LOADING RACING TRACK... (${label})`, {
+              completedItems: completed,
+              totalItems: total,
+            });
+          } else if (stage === 'environment') {
+            if (raceLoadingManager.getSnapshot().tasks.find((t) => t.id === 'track')?.status !== 'completed') {
+              raceLoadingManager.completeTask('track');
+            }
+            currentStage = 'environment';
+            raceLoadingManager.updateTaskProgress(
+              'environment',
+              progress01,
+              `5. LOADING ENVIRONMENT... (${label})`,
+              { completedItems: completed, totalItems: total }
+            );
+          } else if (stage === 'prepare') {
+            if (raceLoadingManager.getSnapshot().tasks.find((t) => t.id === 'track')?.status !== 'completed') {
+              raceLoadingManager.completeTask('track');
+            }
+            if (raceLoadingManager.getSnapshot().tasks.find((t) => t.id === 'environment')?.status !== 'completed') {
+              raceLoadingManager.completeTask('environment');
+            }
+            currentStage = 'prepare';
+            raceLoadingManager.updateTaskProgress('prepare', progress01, `6. PREPARING RACE... (${label})`, {
+              completedItems: completed,
+              totalItems: total,
+            });
+          }
+        };
+
+        if (useOpenWorld) {
+          await engine.loadOpenWorldAsync(
+            mode,
+            options?.targetValue || 0,
+            profileRef.current.openWorldLastPose || null,
+            { signal, onStage: handleEngineStage }
+          );
+        } else {
+          setSelectedMap(trackToPlay);
+          await engine.loadTrackAsync(trackToPlay, { signal, onStage: handleEngineStage });
+          engine.setGameMode(mode, options?.targetValue || 0);
+        }
+        if (signal.aborted) throw new DOMException('Loading aborted', 'AbortError');
+        raceLoadingManager.completeTask('track');
+        raceLoadingManager.completeTask('environment');
+
+        // 6. PREPARING RACE...
+        currentStage = 'prepare';
+        const nextAssists = {
+          ...assists,
+          aiOpponents:
+            options?.aiCount !== undefined
+              ? options.aiCount
+              : mode === 'time_trial' || mode === 'drift_challenge'
+                ? 0
+                : assists.aiOpponents,
+          laps: options?.laps !== undefined ? options.laps : assists.laps,
+        };
+        setAssists(nextAssists);
+        engine.setAssists(nextAssists);
+        tryLockLandscape();
+        await yieldTick();
+        if (signal.aborted) throw new DOMException('Loading aborted', 'AbortError');
+        raceLoadingManager.completeTask('prepare');
+
+        // 7. RACE READY!
+        currentStage = 'ready';
+        raceLoadingManager.startTask('ready', '7. RACE READY!');
+        raceLoadingManager.completeTask('ready', '7. RACE READY!');
+        engine.playRaceReadyChime();
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 260));
+        if (signal.aborted) throw new DOMException('Loading aborted', 'AbortError');
+
+        engine.stopLoadingAmbience();
+        setShowRaceLoader(false);
+        setActiveTab('drive');
+        setIsRacing(true);
+
+        if (options?.skipCountdown || mode === 'free_drive') {
+          setCountdown(null);
+          engine.setRaceMode({
             racing: true,
             lockedOnGrid: false,
             isMultiplayer: false,
+            gridSlot: 0,
           });
-          triggerGoBanner();
+        } else {
+          engine.setRaceMode({
+            racing: true,
+            lockedOnGrid: true,
+            isMultiplayer: false,
+            gridSlot: 0,
+          });
+          setCountdown(3);
+          engine.playCountdownBeep(false);
+          let count = 3;
+          countdownTimerRef.current = window.setInterval(() => {
+            count--;
+            if (count > 0) {
+              setCountdown(count);
+              engineRef.current?.playCountdownBeep(false);
+            } else {
+              if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
+              countdownTimerRef.current = null;
+              engineRef.current?.setRaceMode({
+                racing: true,
+                lockedOnGrid: false,
+                isMultiplayer: false,
+              });
+              triggerGoBanner();
+            }
+          }, 1000);
         }
-      }, 1000);
+        navigationManager.finishRaceLaunch();
+        setLaunchingRace(false);
+      } catch (err) {
+        engine.stopLoadingAmbience();
+        navigationManager.finishRaceLaunch();
+        setLaunchingRace(false);
+        if ((err as Error)?.name === 'AbortError' || signal.aborted) {
+          raceLoadingManager.cancelAll();
+          setShowRaceLoader(false);
+          return;
+        }
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Asset loading failed. Check your connection or try again.';
+        raceLoadingManager.failTask(currentStage, message);
+      }
     },
-    [selectedMap, assists, carColor, headlightOverride, triggerGoBanner]
+    [selectedMap, assists, carColor, headlightOverride, triggerGoBanner, handleSelectCar, settings.defaultStarterCarId, tryLockLandscape]
   );
 
-  const handleLaunchMode = (mode: GameMode) => {
-    setActiveCareerEvent(null);
-    if (mode === 'highway_racing') {
-      const highwayTrack =
-        selectedMap.category === 'highway_racing'
-          ? selectedMap
-          : enabledBuiltinTracks.find((t) => t.category === 'highway_racing') || BUILTIN_TRACKS[0];
-      startSession('street_racing', {
-        openWorld: false,
-        track: highwayTrack,
-        aiCount: Math.max(1, assists.aiOpponents),
-        laps: assists.laps,
-      });
-    } else if (mode === 'drift_challenge') {
-      startSession('drift_challenge', {
-        openWorld: false,
-        targetValue: 3000,
-        aiCount: 0,
-        laps: assists.laps,
-      });
-    } else if (mode === 'time_trial') {
-      startSession('time_trial', { openWorld: false, aiCount: 0, laps: assists.laps });
-    } else {
-      startSession('street_racing', {
-        openWorld: false,
-        aiCount: Math.max(1, assists.aiOpponents),
-        laps: assists.laps,
-      });
+  const handleCancelRaceLaunch = useCallback(() => {
+    navigationManager.cancelRaceLaunch();
+    raceLoadingManager.cancelAll();
+    engineRef.current?.stopLoadingAmbience();
+    setShowRaceLoader(false);
+    setLaunchingRace(false);
+  }, []);
+
+  const handleRetryRaceLaunch = useCallback(() => {
+    const last = lastLaunchParamsRef.current;
+    if (!last) {
+      setShowRaceLoader(false);
+      return;
     }
-  };
+    navigationManager.resetAll();
+    void startSession(last.mode, last.options);
+  }, [startSession]);
 
   const handleLaunchCareerEvent = useCallback(
     (ev: CareerEvent) => {
@@ -1881,7 +2199,7 @@ export default function App() {
         nextWeather?.preset === 'storm'
       );
       const track = getTrackById(mergedEv.trackId, [...playerCustomTracks, ...publishedMaps]);
-      startSession(mergedEv.mode, {
+      void startSession(mergedEv.mode, {
         openWorld: false,
         targetValue: mergedEv.targetValue,
         aiCount: mergedEv.aiCount,
@@ -1892,42 +2210,114 @@ export default function App() {
     [playerCustomTracks, publishedMaps, startSession, showEventBanner, applyWeatherScales]
   );
 
+  const handleLaunchMode = useCallback(
+    (mode: GameMode) => {
+      if (mode === 'career') {
+        const completedSet = new Set(profileRef.current.completedCareerIds);
+        const nextCareerEv =
+          CAREER_CHAMPIONSHIP_100.find((ev) => {
+            const lv = ev.level ?? 1;
+            const ov = careerOverridesRef.current[String(lv)];
+            if (ov?.disabled) return false;
+            const unlocked = lv === 1 || completedSet.has(`career-lv-${lv - 1}`);
+            return unlocked && !completedSet.has(ev.id);
+          }) ||
+          CAREER_CHAMPIONSHIP_100.find((ev) => !careerOverridesRef.current[String(ev.level ?? 1)]?.disabled) ||
+          CAREER_CHAMPIONSHIP_100[0];
+        if (nextCareerEv) {
+          handleLaunchCareerEvent(nextCareerEv);
+        }
+        return;
+      }
+
+      setActiveCareerEvent(null);
+      if (mode === 'free_drive') {
+        void startSession('free_drive', {
+          openWorld: true,
+          skipCountdown: true,
+          aiCount: 0,
+        });
+      } else if (mode === 'parking_challenge') {
+        void startSession('parking_challenge', {
+          openWorld: true,
+          targetValue: 3,
+          aiCount: 0,
+        });
+      } else if (mode === 'highway_racing') {
+        const highwayTrack =
+          selectedMap.category === 'highway_racing'
+            ? selectedMap
+            : enabledBuiltinTracks.find((t) => t.category === 'highway_racing') || BUILTIN_TRACKS[0];
+        void startSession('street_racing', {
+          openWorld: false,
+          track: highwayTrack,
+          aiCount: Math.max(1, assists.aiOpponents),
+          laps: assists.laps,
+        });
+      } else if (mode === 'drift_challenge') {
+        void startSession('drift_challenge', {
+          openWorld: false,
+          targetValue: 3000,
+          aiCount: 0,
+          laps: assists.laps,
+        });
+      } else if (mode === 'time_trial') {
+        void startSession('time_trial', { openWorld: false, aiCount: 0, laps: assists.laps });
+      } else {
+        void startSession('street_racing', {
+          openWorld: false,
+          aiCount: Math.max(1, assists.aiOpponents),
+          laps: assists.laps,
+        });
+      }
+    },
+    [assists.aiOpponents, assists.laps, enabledBuiltinTracks, handleLaunchCareerEvent, selectedMap, startSession]
+  );
+
   const handleClaimAchievement = useCallback(
     (id: string, coins: number, diamonds: number) => {
-      updateProfile((p) => {
-        if (p.achievementsUnlocked.includes(id)) return p;
-        let tx = appendWalletTx(p.walletTransactions, {
-          id: `ach-${id}-coins`,
-          source: 'achievement',
-          label: `Achievement Reward (${id})`,
-          amount: coins,
-          currency: 'coins',
-          timestamp: Date.now(),
-        });
-        if (diamonds > 0) {
-          tx = appendWalletTx(tx, {
-            id: `ach-${id}-diamonds`,
+      const lockKey = `claim-ach:${id}`;
+      if (!navigationManager.beginAction(lockKey, 2000)) return;
+      try {
+        updateProfile((p) => {
+          if (p.achievementsUnlocked.includes(id)) return p;
+          let tx = appendWalletTx(p.walletTransactions, {
+            id: `ach-${id}-coins`,
             source: 'achievement',
-            label: `Achievement Diamonds (${id})`,
-            amount: diamonds,
-            currency: 'diamonds',
+            label: `Achievement Reward (${id})`,
+            amount: coins,
+            currency: 'coins',
             timestamp: Date.now(),
           });
-        }
-        return {
-          ...p,
-          credits: p.credits + coins,
-          diamonds: p.diamonds + diamonds,
-          totalCoinsEarned: (p.totalCoinsEarned ?? 0) + coins,
-          achievementsUnlocked: [...p.achievementsUnlocked, id],
-          walletTransactions: tx,
-        };
-      });
+          if (diamonds > 0) {
+            tx = appendWalletTx(tx, {
+              id: `ach-${id}-diamonds`,
+              source: 'achievement',
+              label: `Achievement Diamonds (${id})`,
+              amount: diamonds,
+              currency: 'diamonds',
+              timestamp: Date.now(),
+            });
+          }
+          return {
+            ...p,
+            credits: p.credits + coins,
+            diamonds: p.diamonds + diamonds,
+            totalCoinsEarned: (p.totalCoinsEarned ?? 0) + coins,
+            achievementsUnlocked: [...p.achievementsUnlocked, id],
+            walletTransactions: tx,
+          };
+        });
+      } finally {
+        window.setTimeout(() => navigationManager.finishAction(lockKey), 300);
+      }
     },
     [updateProfile]
   );
 
   const handleClaimDailyReward = useCallback(async () => {
+    const lockKey = 'claim-daily';
+    if (!navigationManager.beginAction(lockKey, 15000)) return;
     setDailyError(null);
     setDailyClaiming(true);
     try {
@@ -1964,6 +2354,7 @@ export default function App() {
       setDailyError('Network error while claiming daily reward.');
     } finally {
       setDailyClaiming(false);
+      navigationManager.finishAction(lockKey);
     }
   }, [updateProfile]);
 
@@ -2171,6 +2562,37 @@ export default function App() {
         </div>
       )}
 
+      {/* AAA 7-Stage Cinematic Race Launch Loading Screen */}
+      <CinematicLoadingOverlay
+        visible={showRaceLoader}
+        snapshot={raceLoadSnap}
+        modeLabel={raceLoadMeta.modeLabel}
+        trackName={raceLoadMeta.trackName}
+        carName={raceLoadMeta.carName}
+        muted={profile.audio.muted}
+        reducedMotion={prefersReducedMotion}
+        onToggleMute={handleHudToggleMute}
+        onRetry={handleRetryRaceLaunch}
+        onCancel={handleCancelRaceLaunch}
+      />
+
+      {/* Lightweight Screen-Specific Loading Indicator */}
+      {!showStartup && !showRaceLoader && !isRacing && (
+        <ScreenLoadingBadge
+          screen={
+            infoModal === 'career100'
+              ? 'career'
+              : activeTab === 'cars' && garageInitialSection === 'dealership'
+                ? 'dealership'
+                : (activeTab as ScreenKind)
+          }
+          wsConnected={wsConnected}
+          mpLatencyMs={mpLatencyMs}
+          loadingCar={loadingCar}
+          carLoadProgress={carLoadProgress}
+        />
+      )}
+
       {/* Cinematic Intro / Startup Screen */}
       {showStartup && (
         <StartupScreen
@@ -2178,6 +2600,8 @@ export default function App() {
           statusText={startupStatus}
           ready={startupReady}
           errorMessage={startupError}
+          muted={profile.audio.muted}
+          onToggleMute={handleHudToggleMute}
           onRetry={() => {
             loadingManager.startTask('catalog', 'Retrying catalog sync...');
             void refreshCatalog()
@@ -2247,7 +2671,7 @@ export default function App() {
             onStartRace={handlePrimaryRaceClick}
             onOpenWorld={() => {
               setActiveCareerEvent(null);
-              startSession('free_drive', {
+              void startSession('free_drive', {
                 openWorld: true,
                 skipCountdown: true,
                 aiCount: 0,
@@ -2272,8 +2696,9 @@ export default function App() {
               setActiveTab('admin');
             }}
             onOpenModal={(m) => setInfoModal(m)}
+            launchingPlay={launchingRace}
             onPlayNow={() =>
-              startSession('street_racing', {
+              void startSession('street_racing', {
                 openWorld: false,
                 track: activeMapForUi,
                 aiCount: Math.max(3, assists.aiOpponents),
@@ -2287,6 +2712,7 @@ export default function App() {
             allCars={allImportedCars}
             newsItems={catalogNews}
             careerOverrides={catalogCareerOverrides}
+            launchingPlay={launchingRace}
             onClose={() => setInfoModal(null)}
             onLaunchCareerEvent={handleLaunchCareerEvent}
             onClaimAchievement={handleClaimAchievement}
@@ -2326,7 +2752,7 @@ export default function App() {
             xp={profile.xp}
             nextXp={xpForNextLevel(profile.level)}
             xpPct={Math.min(100, Math.round((profile.xp / Math.max(1, xpForNextLevel(profile.level))) * 100))}
-            damagePct={telemetry.damage}
+            damagePct={telemetryRef.current.damage}
             availableNodes={availableNodes}
             wheelMapping={wheelMapping}
             purchaseHistory={profile.purchaseHistory}
@@ -2374,16 +2800,18 @@ export default function App() {
           {/* Top Metallic Header */}
           <header className="landscape-compact-header pointer-events-auto flex items-center justify-between gap-3 border-b border-amber-500/25 bg-zinc-950/92 px-4 py-3 sm:px-6">
             <button
+              type="button"
               onClick={() => setActiveTab('drive')}
-              className="font-display shrink-0 whitespace-nowrap bg-gradient-to-r from-white via-zinc-200 to-red-500 bg-clip-text text-base font-black italic tracking-[0.08em] text-transparent sm:text-xl"
+              className="btn-feedback font-display shrink-0 whitespace-nowrap bg-gradient-to-r from-white via-zinc-200 to-red-500 bg-clip-text text-base font-black italic tracking-[0.08em] text-transparent sm:text-xl"
             >
               DRAVYRON RACING
             </button>
 
             <div className="flex shrink-0 items-center gap-2 sm:gap-3">
               <button
+                type="button"
                 onClick={() => setActiveTab('profile')}
-                className="hidden items-center gap-2 rounded-lg border border-white/10 bg-zinc-900/75 px-3 py-1.5 text-xs text-zinc-200 hover:border-amber-500/40 sm:flex"
+                className="btn-feedback hidden items-center gap-2 rounded-lg border border-white/10 bg-zinc-900/75 px-3 py-1.5 text-xs text-zinc-200 hover:border-amber-500/40 sm:flex"
               >
                 <span className="font-semibold text-white">{profile.playerName}</span>
                 <span className="font-mono-tech text-amber-400">LVL {profile.level}</span>
@@ -2392,19 +2820,21 @@ export default function App() {
                 {profile.credits.toLocaleString()} CR
               </span>
               <button
+                type="button"
                 onClick={() => setActiveTab('drive')}
-                className="rounded-lg border border-amber-500/35 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-zinc-800"
+                className="btn-feedback rounded-lg border border-amber-500/35 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-zinc-800"
               >
                 Menu
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setAdminInitialSection('overview');
                   setActiveTab('admin');
                 }}
                 title="Admin Panel"
                 aria-label="Admin Panel"
-                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                className={`btn-feedback inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors ${
                   activeTab === 'admin'
                     ? 'border-amber-400 bg-zinc-900 text-amber-300'
                     : 'border-white/10 bg-zinc-900/70 text-zinc-400 hover:border-amber-500/35 hover:text-amber-300'
@@ -2443,6 +2873,7 @@ export default function App() {
                     handleChangeGraphics({ ...profile.graphics, aiDifficulty: d })
                   }
                   onStartRace={() => handleLaunchMode(activeMode)}
+                  launchingPlay={launchingRace}
                 />
               </div>
             )}
@@ -2454,6 +2885,7 @@ export default function App() {
                   credits={profile.credits}
                   bestDriftScore={profile.bestDriftScore}
                   completedCareerIds={profile.completedCareerIds}
+                  launchingPlay={launchingRace}
                   onLaunchMode={handleLaunchMode}
                   onLaunchCareerEvent={handleLaunchCareerEvent}
                 />
@@ -2468,13 +2900,14 @@ export default function App() {
                   builtinTracks={enabledBuiltinTracks}
                   selectedTrackId={selectedMap.id}
                   bestLapTimes={profile.bestLapTimesByTrack || {}}
+                  launchingPlay={launchingRace}
                   onSelectTrack={handleSelectTrack}
                   onPlayTrack={(track) => {
                     setInOpenWorld(false);
                     setActiveCareerEvent(null);
                     setSelectedMap(track);
                     updateProfile((p) => ({ ...p, selectedMapId: track.id }));
-                    startSession('street_racing', {
+                    void startSession('street_racing', {
                       openWorld: false,
                       track,
                       aiCount: Math.max(1, assists.aiOpponents),
@@ -2500,7 +2933,7 @@ export default function App() {
                     setActiveCareerEvent(null);
                     setSelectedMap(track);
                     updateProfile((p) => ({ ...p, selectedMapId: track.id }));
-                    startSession('street_racing', {
+                    void startSession('street_racing', {
                       openWorld: false,
                       track,
                       aiCount: Math.max(1, assists.aiOpponents),
@@ -2654,12 +3087,13 @@ export default function App() {
       {/* Active On-Track / Open World Driving HUD */}
       {isRacing && (
         <>
-          <RacingHud
+          <LiveRacingHud
+            subscribeHud={subscribeHud}
+            getTelemetry={getTelemetry}
+            getLeaderboard={getLeaderboard}
+            getMiniMapDots={getMiniMapDots}
             track={selectedMap}
             weather={weather}
-            telemetry={telemetry}
-            leaderboard={leaderboard}
-            miniMapDots={miniMapDots}
             cameraMode={cameraMode}
             headlightOverride={headlightOverride}
             muted={profile.audio.muted}
@@ -2722,9 +3156,10 @@ export default function App() {
             <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/50 p-3 sm:p-4">
               <div className="relative max-h-[calc(100dvh-2rem)] w-full max-w-4xl">
                 <button
+                  type="button"
                   onClick={() => setWeatherDrawerOpen(false)}
                   aria-label="Close weather panel"
-                  className="absolute right-4 top-4 z-10 rounded-lg border border-white/15 bg-zinc-900 p-1.5 text-zinc-300 hover:text-white"
+                  className="btn-feedback absolute right-4 top-4 z-10 rounded-lg border border-white/15 bg-zinc-900 p-1.5 text-zinc-300 hover:text-white"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -2743,9 +3178,10 @@ export default function App() {
             <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-3 sm:p-4">
               <div className="relative max-h-[calc(100dvh-2rem)] w-full max-w-5xl overflow-hidden">
                 <button
+                  type="button"
                   onClick={() => setSettingsDrawerOpen(false)}
                   aria-label="Close settings"
-                  className="absolute right-4 top-4 z-10 rounded-lg border border-white/15 bg-zinc-900 p-1.5 text-zinc-300 hover:text-white"
+                  className="btn-feedback absolute right-4 top-4 z-10 rounded-lg border border-white/15 bg-zinc-900 p-1.5 text-zinc-300 hover:text-white"
                 >
                   <X className="h-4 w-4" />
                 </button>

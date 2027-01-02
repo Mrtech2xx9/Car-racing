@@ -1,4 +1,4 @@
-import { CarFront, CloudSun, Flag, Play, Users } from 'lucide-react';
+import { CarFront, CloudSun, Flag, Loader2, Play, Users } from 'lucide-react';
 import {
   CarModelSpec,
   GAME_MODES,
@@ -26,6 +26,7 @@ interface PreRacePanelProps {
   onChangeAssists: (a: PhysicsAssists) => void;
   onChangeAiDifficulty: (d: 'easy' | 'medium' | 'hard') => void;
   onStartRace: () => void;
+  launchingPlay?: boolean;
 }
 
 export function PreRacePanel({
@@ -44,6 +45,7 @@ export function PreRacePanel({
   onChangeAssists,
   onChangeAiDifficulty,
   onStartRace,
+  launchingPlay = false,
 }: PreRacePanelProps) {
   const modeMeta = GAME_MODES.find((m) => m.id === mode) || GAME_MODES[0];
 
@@ -59,12 +61,22 @@ export function PreRacePanel({
           </p>
         </div>
         <button
-          disabled={!car}
+          type="button"
+          disabled={!car || launchingPlay}
           onClick={onStartRace}
-          className="flex items-center gap-2 rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-600 via-amber-500 to-amber-600 px-6 py-2.5 font-display text-sm font-bold tracking-wider text-zinc-950 hover:brightness-110 disabled:opacity-40"
+          className="btn-feedback flex items-center gap-2 rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-600 via-amber-500 to-amber-600 px-6 py-2.5 font-display text-sm font-bold tracking-wider text-zinc-950 hover:brightness-110 disabled:cursor-wait disabled:opacity-50"
         >
-          <Play className="h-4 w-4 fill-current" />
-          START RACE
+          {launchingPlay ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              LOADING...
+            </>
+          ) : (
+            <>
+              <Play className="h-4 w-4 fill-current" />
+              START RACE
+            </>
+          )}
         </button>
       </div>
 

@@ -26,7 +26,7 @@ export const GraphicsSettingsSchema = z.object({
   motionBlur: z.boolean(),
   antiAliasing: z.boolean(),
   trafficDensity: z.enum(['off', 'low', 'medium', 'high']),
-  chaseDistance: z.number().min(5.0).max(14.0),
+  chaseDistance: z.number().min(4.5).max(14.0),
   showMobileControls: z.boolean(),
   speedUnit: z.enum(['kmh', 'mph']),
   cameraSensitivity: z.number().min(0.4).max(2.5),
@@ -42,6 +42,11 @@ export const GraphicsSettingsSchema = z.object({
   ambientOcclusion: z.boolean(),
   smokeQuality: z.enum(['off', 'low', 'medium', 'high']),
   cameraShake: z.boolean(),
+  shadowQuality: z.enum(['low', 'medium', 'high', 'ultra']).optional(),
+  reflectionQuality: z.enum(['low', 'medium', 'high']).optional(),
+  anisotropyLevel: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8), z.literal(16)]).optional(),
+  environmentDetail: z.enum(['low', 'medium', 'high']).optional(),
+  viewDistance: z.number().min(0.65).max(1.5).optional(),
 });
 
 export function validateGraphicsSettingsPatch(input: unknown): Partial<GraphicsSettings> {

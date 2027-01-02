@@ -109,7 +109,7 @@ export class AnimationManager {
   };
 
   private channels = new Map<string, TweenChannel>();
-  private activeLocks = new Set<string>();
+  private activeLocks = new Map<string, number>();
   private frameTimes = new Float32Array(60);
   private frameCursor = 0;
   private frameCount = 0;
@@ -208,10 +208,12 @@ export class AnimationManager {
     return { ...this.showroom };
   }
 
-  /** Anti-double-tap action lock preventing duplicate purchases, upgrades, or modal opens. */
-  public tryAcquireLock(key: string): boolean {
+  /** Anti-double-tap action lock preventing duplicate purchases, upgrades, or modal opens with TTL failsafe. */
+  public tryAcquireLock(key: string, maxLockMs = 15000): boolean {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.clearExpiredLocks(now);
     if (this.activeLocks.has(key)) return false;
-    this.activeLocks.add(key);
+    this.activeLocks.set(key, now + Math.max(250, maxLockMs));
     return true;
   }
 
@@ -219,7 +221,25 @@ export class AnimationManager {
     this.activeLocks.delete(key);
   }
 
+  public releaseLocksWithPrefix(prefix: string): void {
+    for (const k of Array.from(this.activeLocks.keys())) {
+      if (k.startsWith(prefix)) this.activeLocks.delete(k);
+    }
+  }
+
+  public clearExpiredLocks(now = typeof performance !== 'undefined' ? performance.now() : Date.now()): void {
+    for (const [k, exp] of this.activeLocks.entries()) {
+      if (now >= exp) this.activeLocks.delete(k);
+    }
+  }
+
+  public resetAllLocks(): void {
+    this.activeLocks.clear();
+  }
+
   public isLocked(key: string): boolean {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.clearExpiredLocks(now);
     return this.activeLocks.has(key);
   }
 

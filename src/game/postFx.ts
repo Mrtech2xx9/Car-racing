@@ -30,6 +30,7 @@ const COLOR_GRADING_SHADER = {
     uMotionBlur: { value: 0.0 },
     uSpeedKmh: { value: 0.0 },
     uAoStrength: { value: 0.28 },
+    uSharpness: { value: 0.36 },
     uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
   },
   vertexShader: /* glsl */ `
@@ -51,6 +52,7 @@ const COLOR_GRADING_SHADER = {
     uniform float uMotionBlur;
     uniform float uSpeedKmh;
     uniform float uAoStrength;
+    uniform float uSharpness;
     uniform vec2 uTexelSize;
     varying vec2 vUv;
 
@@ -82,33 +84,41 @@ const COLOR_GRADING_SHADER = {
       vec4 texel = texture2D(tDiffuse, vUv);
       vec3 hdr = safeHdr(texel.rgb);
 
-      // 8-tap smooth speed-based radial motion blur (disabled at <= 55 km/h)
-      float speedOver = clamp((uSpeedKmh - 55.0) / 195.0, 0.0, 1.0);
+      // Subtle outer-edge speed blur only at extreme velocity (>175 km/h); keeps car & nearby road/trees razor sharp
+      float speedOver = clamp((uSpeedKmh - 175.0) / 140.0, 0.0, 1.0);
       float blurAmt = uMotionBlur * smoothstep(0.0, 1.0, speedOver);
       if (blurAmt > 0.005) {
         vec2 dir = vUv - 0.5;
         float rDist = length(dir);
-        float edgeMask = smoothstep(0.18, 0.82, rDist);
-        vec2 stepUv = dir * (0.011 * blurAmt * edgeMask);
+        float edgeMask = smoothstep(0.46, 0.96, rDist);
+        vec2 stepUv = dir * (0.006 * blurAmt * edgeMask);
         vec3 accum = vec3(0.0);
-        for (int i = 0; i < 8; i++) {
-          float t = float(i) / 7.0;
+        for (int i = 0; i < 6; i++) {
+          float t = float(i) / 5.0;
           vec2 sampleUv = clamp(vUv - stepUv * t, 0.001, 0.999);
           accum += safeHdr(texture2D(tDiffuse, sampleUv).rgb);
         }
-        hdr = mix(hdr, accum * 0.125, 0.54 * edgeMask);
+        hdr = mix(hdr, accum / 6.0, 0.22 * edgeMask);
       }
 
-      // Subtle screen-space crevice / cavity AO enhancement for crisp asphalt & chassis contact shading
+      // Crisp contrast-adaptive micro-sharpening + tight cavity AO (removes any track/car softness without halo overshoot)
+      vec3 nL = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(uTexelSize.x, 0.0), 0.001, 0.999)).rgb);
+      vec3 nR = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(uTexelSize.x, 0.0), 0.001, 0.999)).rgb);
+      vec3 nD = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(0.0, uTexelSize.y), 0.001, 0.999)).rgb);
+      vec3 nU = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(0.0, uTexelSize.y), 0.001, 0.999)).rgb);
+
+      if (uSharpness > 0.01) {
+        vec3 nMin = min(hdr, min(min(nL, nR), min(nD, nU)));
+        vec3 nMax = max(hdr, max(max(nL, nR), max(nD, nU)));
+        vec3 nAvg = (nL + nR + nD + nU) * 0.25;
+        vec3 sharpened = hdr + (hdr - nAvg) * uSharpness;
+        hdr = clamp(sharpened, nMin * 0.96, nMax * 1.04);
+      }
+
       if (uAoStrength > 0.01) {
-        vec2 off = uTexelSize * 2.2;
-        vec3 n1 = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(off.x, 0.0), 0.001, 0.999)).rgb);
-        vec3 n2 = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(off.x, 0.0), 0.001, 0.999)).rgb);
-        vec3 n3 = safeHdr(texture2D(tDiffuse, clamp(vUv + vec2(0.0, off.y), 0.001, 0.999)).rgb);
-        vec3 n4 = safeHdr(texture2D(tDiffuse, clamp(vUv - vec2(0.0, off.y), 0.001, 0.999)).rgb);
         float lC = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
-        float lAvg = dot((n1 + n2 + n3 + n4) * 0.25, vec3(0.2126, 0.7152, 0.0722));
-        float cavity = clamp((lAvg - lC) * 1.4, 0.0, 0.28);
+        float lAvg = dot((nL + nR + nD + nU) * 0.25, vec3(0.2126, 0.7152, 0.0722));
+        float cavity = clamp((lAvg - lC) * 1.15, 0.0, 0.2);
         hdr *= 1.0 - cavity * uAoStrength;
       }
 
@@ -292,18 +302,22 @@ export function buildProceduralSkyEnvTexture(
         vec3 sky = mix(uHorizon, uZenith, pow(up, 0.65));
         sky = mix(sky, uGround, smoothstep(0.0, 0.35, down));
 
-        float band = exp(-abs(d.y - 0.06) * 14.0);
-        sky += mix(uSunColor * 0.42, vec3(0.42, 0.48, 0.62), uNight) * band;
+        float band = exp(-abs(d.y - 0.055) * 16.0);
+        sky += mix(uSunColor * 0.58, vec3(0.48, 0.54, 0.7), uNight) * band;
+
+        // Sharp horizon specular ribbon for realistic curved body-panel reflections
+        float horizonLine = exp(-abs(d.y - 0.012) * 34.0);
+        sky += mix(uHorizon * 0.82 + uSunColor * 0.35, vec3(0.32, 0.38, 0.52), uNight) * horizonLine;
 
         float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-        float sunDisc = smoothstep(0.992, 0.9985, sunDot) * 8.0 * (1.0 - uNight * 0.85);
-        float sunGlow = pow(sunDot, 18.0) * 1.15 * (1.0 - uNight * 0.7);
+        float sunDisc = smoothstep(0.9945, 0.9992, sunDot) * 11.0 * (1.0 - uNight * 0.85);
+        float sunGlow = pow(sunDot, 22.0) * 1.35 * (1.0 - uNight * 0.7);
         sky += uSunColor * (sunDisc + sunGlow);
 
         if (uNight > 0.1) {
           float az = atan(d.z, d.x);
           float lamps = pow(max(0.0, sin(az * 6.0)), 14.0) * exp(-abs(d.y - 0.12) * 16.0);
-          sky += vec3(1.2, 0.95, 0.6) * lamps * uNight * 2.1;
+          sky += vec3(1.35, 1.05, 0.65) * lamps * uNight * 2.25;
         }
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -312,21 +326,39 @@ export function buildProceduralSkyEnvTexture(
   const dome = new THREE.Mesh(domeGeo, domeMat);
   envScene.add(dome);
 
-  const stripGeo = new THREE.PlaneGeometry(18, 4);
+  // Overhead twin architectural HDR reflection strips + angled side bounce ribs for showroom/track clearcoat sweep
+  const stripGeo = new THREE.PlaneGeometry(22, 3.2);
   const stripMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1, 1, 1).multiplyScalar(1.6 - nightAmount * 0.7),
+    color: new THREE.Color(1, 0.99, 0.96).multiplyScalar(2.25 - nightAmount * 1.05),
     side: THREE.DoubleSide,
   });
-  const strip = new THREE.Mesh(stripGeo, stripMat);
-  strip.position.set(0, 18, 0);
-  strip.rotation.x = Math.PI / 2;
-  envScene.add(strip);
+  const stripL = new THREE.Mesh(stripGeo, stripMat);
+  stripL.position.set(-7.5, 17, 0);
+  stripL.rotation.x = Math.PI / 2;
+  stripL.rotation.y = 0.22;
+  const stripR = new THREE.Mesh(stripGeo, stripMat);
+  stripR.position.set(7.5, 17, 0);
+  stripR.rotation.x = Math.PI / 2;
+  stripR.rotation.y = -0.22;
 
-  const rt = pmrem.fromScene(envScene, 0.02);
+  const horizonBounceGeo = new THREE.PlaneGeometry(34, 2.2);
+  const horizonBounceMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.85, 0.92, 1.0).multiplyScalar(1.35 - nightAmount * 0.6),
+    side: THREE.DoubleSide,
+  });
+  const sideBounceA = new THREE.Mesh(horizonBounceGeo, horizonBounceMat);
+  sideBounceA.position.set(0, 6.5, 22);
+  const sideBounceB = new THREE.Mesh(horizonBounceGeo, horizonBounceMat);
+  sideBounceB.position.set(0, 6.5, -22);
+  envScene.add(stripL, stripR, sideBounceA, sideBounceB);
+
+  const rt = pmrem.fromScene(envScene, 0.015);
   domeGeo.dispose();
   domeMat.dispose();
   stripGeo.dispose();
   stripMat.dispose();
+  horizonBounceGeo.dispose();
+  horizonBounceMat.dispose();
   return rt;
 }
 
@@ -363,10 +395,11 @@ export class PostFxPipeline {
   private bloomEnabled = true;
   private antiAliasingEnabled = true;
   private ambientOcclusionEnabled = true;
-  private motionBlurEnabled = true;
+  private motionBlurEnabled = false;
   private isSoftwareGl: boolean;
 
   private isMobileGpu: boolean;
+  private msaaSamples = 0;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -384,10 +417,12 @@ export class PostFxPipeline {
 
     const w = Math.max(1, width);
     const h = Math.max(1, height);
+    this.msaaSamples =
+      !this.isSoftwareGl && !this.isMobileGpu && renderer.capabilities.isWebGL2 ? 4 : 0;
 
     this.renderTarget = new THREE.WebGLRenderTarget(w, h, {
       type: this.isMobileGpu ? THREE.UnsignedByteType : THREE.HalfFloatType,
-      samples: 0,
+      samples: this.msaaSamples,
     });
     this.composer = new EffectComposer(renderer, this.renderTarget);
     this.composer.setSize(w, h);
@@ -397,9 +432,9 @@ export class PostFxPipeline {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2))),
-      0.34,
-      0.42,
-      1.12
+      0.14,
+      0.24,
+      1.42
     );
     this.composer.addPass(this.bloomPass);
 
@@ -445,17 +480,17 @@ export class PostFxPipeline {
   public setQuality(quality: GraphicsQuality): void {
     this.quality = quality;
     if (quality === 'medium') {
-      this.bloomPass.strength = 0.24;
-      this.bloomPass.radius = 0.34;
-      this.bloomPass.threshold = 1.18;
+      this.bloomPass.strength = 0.1;
+      this.bloomPass.radius = 0.2;
+      this.bloomPass.threshold = 1.46;
     } else if (quality === 'high') {
-      this.bloomPass.strength = 0.34;
-      this.bloomPass.radius = 0.42;
-      this.bloomPass.threshold = 1.08;
+      this.bloomPass.strength = 0.14;
+      this.bloomPass.radius = 0.24;
+      this.bloomPass.threshold = 1.42;
     } else if (quality === 'ultra') {
-      this.bloomPass.strength = 0.46;
-      this.bloomPass.radius = 0.48;
-      this.bloomPass.threshold = 1.02;
+      this.bloomPass.strength = 0.19;
+      this.bloomPass.radius = 0.28;
+      this.bloomPass.threshold = 1.38;
     }
     this.syncPasses();
     const w = this.renderTarget.width / Math.max(1, this.renderer.getPixelRatio());
@@ -479,26 +514,36 @@ export class PostFxPipeline {
 
     const isLow = this.quality === 'low';
     this.bloomPass.enabled = this.bloomEnabled && !isLow;
-    // Always run ACES grading pass when composer is active (Med/High/Ultra, or if user turns AA/AO/MotionBlur on Low)
+    // Always run ACES grading + CAS sharpening pass when composer is active
     const wantGrading =
       !isLow || this.ambientOcclusionEnabled || this.motionBlurEnabled;
     this.gradingPass.enabled = wantGrading;
-    this.fxaaPass.enabled = this.antiAliasingEnabled;
+    // Hardware WebGL2 MSAA handles anti-aliasing cleanly with zero texture smear; only use FXAA fallback if MSAA == 0
+    const nextSamples =
+      this.antiAliasingEnabled && !this.isMobileGpu && this.renderer.capabilities.isWebGL2 ? 4 : 0;
+    if (this.renderTarget.samples !== nextSamples) {
+      this.msaaSamples = nextSamples;
+      this.renderTarget.samples = nextSamples;
+      this.renderTarget.dispose();
+    }
+    this.fxaaPass.enabled = this.antiAliasingEnabled && this.msaaSamples === 0;
 
     const aoAmt = !this.ambientOcclusionEnabled
       ? 0
       : this.quality === 'ultra'
-        ? 0.42
+        ? 0.28
         : this.quality === 'high'
-          ? 0.32
-          : 0.22;
+          ? 0.22
+          : 0.16;
     this.gradingPass.uniforms.uAoStrength.value = aoAmt;
+    this.gradingPass.uniforms.uSharpness.value =
+      this.quality === 'ultra' ? 0.42 : this.quality === 'high' ? 0.36 : this.quality === 'medium' ? 0.28 : 0.15;
     this.gradingPass.uniforms.uMotionBlur.value = this.motionBlurEnabled
       ? this.quality === 'ultra'
-        ? 1.0
+        ? 0.55
         : this.quality === 'high'
-          ? 0.8
-          : 0.55
+          ? 0.42
+          : 0.3
       : 0.0;
   }
 
@@ -513,8 +558,8 @@ export class PostFxPipeline {
 
     if (this.quality !== 'low' && !this.isSoftwareGl && this.bloomEnabled) {
       const baseStrength =
-        this.quality === 'ultra' ? 0.44 : this.quality === 'high' ? 0.32 : 0.22;
-      this.bloomPass.strength = baseStrength + nightAmount * 0.14 + rainAmount * 0.08;
+        this.quality === 'ultra' ? 0.18 : this.quality === 'high' ? 0.14 : 0.1;
+      this.bloomPass.strength = baseStrength + nightAmount * 0.14 + rainAmount * 0.06;
     }
 
     this.renderer.toneMappingExposure = mood.exposure;

@@ -149,31 +149,35 @@ export function RaceResultsModal({
 
         <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
           <button
+            type="button"
             onClick={onRetry}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 py-2.5 text-xs font-bold text-zinc-200 hover:bg-zinc-800"
+            className="btn-feedback flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 py-2.5 text-xs font-bold text-zinc-200 hover:bg-zinc-800"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             RETRY
           </button>
           {result.hasNextLevel && onNextLevel && (
             <button
+              type="button"
               onClick={onNextLevel}
-              className="flex items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 py-2.5 text-xs font-extrabold text-zinc-950 hover:brightness-110"
+              className="btn-feedback flex items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 py-2.5 text-xs font-extrabold text-zinc-950 hover:brightness-110"
             >
               NEXT LEVEL
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           )}
           <button
+            type="button"
             onClick={onOpenGarage}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/35 bg-zinc-900 py-2.5 text-xs font-bold text-amber-300 hover:bg-zinc-800"
+            className="btn-feedback flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/35 bg-zinc-900 py-2.5 text-xs font-bold text-amber-300 hover:bg-zinc-800"
           >
             <CarFront className="h-3.5 w-3.5" />
             GARAGE
           </button>
           <button
+            type="button"
             onClick={onContinue}
-            className={`flex items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-600 to-amber-500 py-2.5 text-xs font-bold text-zinc-950 hover:brightness-110 ${
+            className={`btn-feedback flex items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-600 to-amber-500 py-2.5 text-xs font-bold text-zinc-950 hover:brightness-110 ${
               result.hasNextLevel && onNextLevel ? '' : 'col-span-2 sm:col-span-2'
             }`}
           >

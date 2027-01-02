@@ -1,4 +1,4 @@
-import { CheckCircle2, Compass, Flag, Gauge, Lock, ParkingCircle, Play, Trophy, Zap } from 'lucide-react';
+import { CheckCircle2, Compass, Flag, Gauge, Loader2, Lock, ParkingCircle, Play, Trophy, Zap } from 'lucide-react';
 import { getCareerBaseCoins } from '../game/careerData';
 import { CAREER_CHAMPIONSHIP_100 } from '../game/tracks';
 import { CareerEvent, GAME_MODES, GameMode } from '../game/types';
@@ -10,6 +10,7 @@ interface ModesPanelProps {
   completedCareerIds: string[];
   onLaunchMode: (mode: GameMode) => void;
   onLaunchCareerEvent: (event: CareerEvent) => void;
+  launchingPlay?: boolean;
 }
 
 const MODE_ICON: Record<GameMode, typeof Compass> = {
@@ -29,6 +30,7 @@ export function ModesPanel({
   completedCareerIds,
   onLaunchMode,
   onLaunchCareerEvent,
+  launchingPlay = false,
 }: ModesPanelProps) {
   const completedSet = new Set(completedCareerIds);
   const careerDone = completedCareerIds.filter((id) => id.startsWith('career-lv-')).length;
@@ -64,8 +66,10 @@ export function ModesPanel({
             return (
               <button
                 key={m.id}
+                type="button"
+                disabled={launchingPlay}
                 onClick={() => onLaunchMode(m.id)}
-                className={`group flex flex-col justify-between rounded-lg border p-4 text-left transition-colors ${
+                className={`btn-feedback group flex flex-col justify-between rounded-lg border p-4 text-left transition-colors ${
                   selected
                     ? 'border-red-500 bg-zinc-900 text-white'
                     : 'border-white/10 bg-zinc-900/65 text-zinc-200 hover:border-white/25 hover:bg-zinc-900'
@@ -84,8 +88,17 @@ export function ModesPanel({
                   <p className="mt-2 text-xs leading-relaxed text-zinc-400">{m.tagline}</p>
                 </div>
                 <div className="mt-4 flex items-center gap-1.5 text-xs font-semibold text-red-400 group-hover:text-red-300">
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  Launch {m.title}
+                  {launchingPlay ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      LOADING...
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      Launch {m.title}
+                    </>
+                  )}
                 </div>
               </button>
             );
@@ -139,15 +152,16 @@ export function ModesPanel({
                     </div>
                   </div>
                   <button
-                    disabled={!unlocked}
+                    type="button"
+                    disabled={!unlocked || launchingPlay}
                     onClick={() => onLaunchCareerEvent(ev)}
-                    className={`shrink-0 rounded-lg px-3 py-2 text-xs font-semibold ${
+                    className={`btn-feedback shrink-0 rounded-lg px-3 py-2 text-xs font-semibold ${
                       unlocked
                         ? 'bg-red-600 text-white hover:bg-red-500'
                         : 'cursor-not-allowed border border-white/10 bg-zinc-900 text-zinc-500'
                     }`}
                   >
-                    {done ? 'Replay' : unlocked ? 'Race' : 'Locked'}
+                    {launchingPlay ? 'LOADING...' : done ? 'Replay' : unlocked ? 'Race' : 'Locked'}
                   </button>
                 </div>
               );

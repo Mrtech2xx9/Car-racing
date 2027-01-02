@@ -166,6 +166,97 @@ export function SettingsPanel({
             </div>
           </div>
           <div>
+            <div className="mb-1 text-[11px] text-zinc-400">Shadow Quality</div>
+            <div className="grid grid-cols-4 gap-1">
+              {(['low', 'medium', 'high', 'ultra'] as const).map((sq) => (
+                <button
+                  key={sq}
+                  type="button"
+                  onClick={() => onChangeGraphics({ ...graphics, shadows: true, shadowQuality: sq })}
+                  className={`rounded border py-1 text-[10px] capitalize ${
+                    (graphics.shadowQuality ?? graphics.quality) === sq
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-white/10 bg-zinc-900 text-zinc-400'
+                  }`}
+                >
+                  {sq === 'medium' ? 'Med' : sq}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="mb-1 text-[11px] text-zinc-400">Reflection Quality</div>
+            <div className="grid grid-cols-3 gap-1">
+              {(['low', 'medium', 'high'] as const).map((rq) => (
+                <button
+                  key={rq}
+                  type="button"
+                  onClick={() => onChangeGraphics({ ...graphics, reflections: true, reflectionQuality: rq })}
+                  className={`rounded border py-1 text-[10px] capitalize ${
+                    (graphics.reflectionQuality ?? 'high') === rq
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-white/10 bg-zinc-900 text-zinc-400'
+                  }`}
+                >
+                  {rq === 'medium' ? 'Med' : rq}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="mb-1 text-[11px] text-zinc-400">Anisotropic Filtering</div>
+            <div className="grid grid-cols-5 gap-1">
+              {([1, 2, 4, 8, 16] as const).map((af) => (
+                <button
+                  key={af}
+                  type="button"
+                  onClick={() => onChangeGraphics({ ...graphics, anisotropyLevel: af })}
+                  className={`rounded border py-1 font-mono-tech text-[10px] ${
+                    (graphics.anisotropyLevel ?? 16) === af
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-white/10 bg-zinc-900 text-zinc-400'
+                  }`}
+                >
+                  {af}x
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="mb-1 text-[11px] text-zinc-400">Environment Detail</div>
+            <div className="grid grid-cols-3 gap-1">
+              {(['low', 'medium', 'high'] as const).map((ed) => (
+                <button
+                  key={ed}
+                  type="button"
+                  onClick={() => onChangeGraphics({ ...graphics, environmentDetail: ed })}
+                  className={`rounded border py-1 text-[10px] capitalize ${
+                    (graphics.environmentDetail ?? 'high') === ed
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-white/10 bg-zinc-900 text-zinc-400'
+                  }`}
+                >
+                  {ed === 'medium' ? 'Med' : ed}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
+              <span>View Distance</span>
+              <span className="font-mono-tech text-zinc-200">{Math.round((graphics.viewDistance ?? 1.15) * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0.7}
+              max={1.4}
+              step={0.05}
+              value={graphics.viewDistance ?? 1.15}
+              onChange={(e) => onChangeGraphics({ ...graphics, viewDistance: Number(e.target.value) })}
+              className="w-full accent-amber-400"
+            />
+          </div>
+          <div>
             <div className="mb-1 text-[11px] text-zinc-400">Smoke & Particles</div>
             <div className="grid grid-cols-4 gap-1">
               {(['off', 'low', 'medium', 'high'] as const).map((sq) => (
@@ -201,7 +292,7 @@ export function SettingsPanel({
               <span>Chase Distance</span>
               <span className="font-mono-tech text-zinc-200">{graphics.chaseDistance.toFixed(1)}m</span>
             </div>
-            <input type="range" min={5.5} max={13} step={0.5} value={graphics.chaseDistance} onChange={(e) => onChangeGraphics({ ...graphics, chaseDistance: Number(e.target.value) })} className="w-full accent-amber-400" />
+            <input type="range" min={4.8} max={12} step={0.2} value={graphics.chaseDistance} onChange={(e) => onChangeGraphics({ ...graphics, chaseDistance: Number(e.target.value) })} className="w-full accent-amber-400" />
           </div>
           <div>
             <div className="mb-1 flex justify-between text-[11px] text-zinc-400">

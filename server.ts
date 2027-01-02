@@ -62,6 +62,12 @@ import {
   sanitizeUpgradePolicy,
 } from './src/game/upgradeProgression.js';
 import { computeOrganizedGlbCarPrice } from './src/game/bulkProgression.js';
+import {
+  generateUniqueUsername,
+  isLegacyDefaultUsername,
+  normalizeUsernameKey,
+  validateUsernameFormat,
+} from './src/game/usernameUtils.js';
 
 interface WeatherSettings {
   preset: string;
@@ -1335,6 +1341,181 @@ async function startServer() {
     res.sendFile(target);
   });
 
+  function buildTakenUsernameSet(
+    players: Record<string, PlayerDirectoryEntry>,
+    excludePlayerKey?: string
+  ): Set<string> {
+    const taken = new Set<string>();
+    for (const [k, entry] of Object.entries(players)) {
+      if (excludePlayerKey && k === excludePlayerKey) continue;
+      const norm = normalizeUsernameKey(entry?.playerName);
+      if (norm) taken.add(norm);
+    }
+    return taken;
+  }
+
+  function resolveSafePlayerName(
+    players: Record<string, PlayerDirectoryEntry>,
+    playerKey: string,
+    incomingRaw: unknown,
+    existingName?: string
+  ): string {
+    const taken = buildTakenUsernameSet(players, playerKey);
+    const incomingCheck =
+      typeof incomingRaw === 'string' && incomingRaw.trim()
+        ? validateUsernameFormat(incomingRaw)
+        : null;
+    if (
+      incomingCheck?.valid &&
+      !isLegacyDefaultUsername(incomingCheck.sanitized) &&
+      !taken.has(normalizeUsernameKey(incomingCheck.sanitized))
+    ) {
+      return incomingCheck.sanitized;
+    }
+    const existingCheck =
+      typeof existingName === 'string' && existingName.trim()
+        ? validateUsernameFormat(existingName)
+        : null;
+    if (
+      existingCheck?.valid &&
+      !isLegacyDefaultUsername(existingCheck.sanitized) &&
+      !taken.has(normalizeUsernameKey(existingCheck.sanitized))
+    ) {
+      return existingCheck.sanitized;
+    }
+    return generateUniqueUsername(taken);
+  }
+
+  // =========================================================
+  // Public Unique Username Verification, Generation & Claiming
+  // =========================================================
+  app.get('/api/players/username/check', (req, res) => {
+    const rawName = String(req.query?.name || '');
+    const playerKey = sanitizePlayerKey(req.query?.playerKey);
+    const check = validateUsernameFormat(rawName);
+    if (!check.valid) {
+      res.json({
+        valid: false,
+        available: false,
+        sanitized: check.sanitized,
+        error: check.error,
+      });
+      return;
+    }
+    const players = readPlayers();
+    const taken = buildTakenUsernameSet(players, playerKey || undefined);
+    const isTaken = taken.has(normalizeUsernameKey(check.sanitized));
+    res.json({
+      valid: true,
+      available: !isTaken,
+      sanitized: check.sanitized,
+      error: isTaken ? 'That username is already taken.' : null,
+    });
+  });
+
+  app.post('/api/players/username/generate', (req, res) => {
+    const playerKey = sanitizePlayerKey(req.body?.playerKey);
+    if (!playerKey) {
+      res.status(400).json({ error: 'Valid playerKey is required.' });
+      return;
+    }
+    const players = readPlayers();
+    const existing = players[playerKey];
+    const resolvedName = resolveSafePlayerName(
+      players,
+      playerKey,
+      req.body?.currentName,
+      existing?.playerName
+    );
+    if (existing) {
+      if (existing.playerName !== resolvedName) {
+        players[playerKey] = {
+          ...existing,
+          playerName: resolvedName,
+          lastSeenAt: Date.now(),
+        };
+        writePlayers(players);
+      }
+    } else {
+      players[playerKey] = {
+        playerKey,
+        playerName: resolvedName,
+        level: 1,
+        xp: 0,
+        credits: 15000,
+        diamonds: 120,
+        totalRaces: 0,
+        wins: 0,
+        careerCompleted: 0,
+        ownedCarIds: [],
+        achievementsCount: 0,
+        cleanRacesCount: 0,
+        totalCoinsEarned: 15000,
+        totalCoinsSpent: 0,
+        status: 'active',
+        lastSeenAt: Date.now(),
+        perCarUpgrades: {},
+        upgradeHistory: [],
+        processedUpgradeTxIds: [],
+      };
+      writePlayers(players);
+    }
+    res.json({ ok: true, playerName: resolvedName });
+  });
+
+  app.post('/api/players/username/claim', (req, res) => {
+    const playerKey = sanitizePlayerKey(req.body?.playerKey);
+    if (!playerKey) {
+      res.status(400).json({ error: 'Valid playerKey is required.' });
+      return;
+    }
+    const check = validateUsernameFormat(String(req.body?.desiredName || ''));
+    if (!check.valid) {
+      res.status(400).json({ error: check.error || 'Invalid username format.' });
+      return;
+    }
+    const players = readPlayers();
+    const taken = buildTakenUsernameSet(players, playerKey);
+    if (taken.has(normalizeUsernameKey(check.sanitized))) {
+      res.status(409).json({
+        error: 'That username is already taken. Please choose another.',
+      });
+      return;
+    }
+    const existing = players[playerKey];
+    if (existing) {
+      players[playerKey] = {
+        ...existing,
+        playerName: check.sanitized,
+        lastSeenAt: Date.now(),
+      };
+    } else {
+      players[playerKey] = {
+        playerKey,
+        playerName: check.sanitized,
+        level: 1,
+        xp: 0,
+        credits: 15000,
+        diamonds: 120,
+        totalRaces: 0,
+        wins: 0,
+        careerCompleted: 0,
+        ownedCarIds: [],
+        achievementsCount: 0,
+        cleanRacesCount: 0,
+        totalCoinsEarned: 15000,
+        totalCoinsSpent: 0,
+        status: 'active',
+        lastSeenAt: Date.now(),
+        perCarUpgrades: {},
+        upgradeHistory: [],
+        processedUpgradeTxIds: [],
+      };
+    }
+    writePlayers(players);
+    res.json({ ok: true, playerName: check.sanitized });
+  });
+
   // =========================================================
   // Public Player Sync, Shop Purchase Validation & Support Tickets
   // =========================================================
@@ -1346,6 +1527,12 @@ async function startServer() {
     }
     const players = readPlayers();
     const existing = players[playerKey];
+    const resolvedPlayerName = resolveSafePlayerName(
+      players,
+      playerKey,
+      req.body?.playerName,
+      existing?.playerName
+    );
     const earned = Math.max(0, Math.round(Number(req.body?.totalCoinsEarned) || 0));
     const credits = Math.max(0, Math.round(Number(req.body?.credits) || 0));
     const totalRaces = Math.max(0, Math.round(Number(req.body?.totalRaces) || 0));
@@ -1369,7 +1556,7 @@ async function startServer() {
     }
     players[playerKey] = {
       playerKey,
-      playerName: sanitizeString(req.body?.playerName, existing?.playerName || 'Driver', 28),
+      playerName: resolvedPlayerName,
       level: Math.max(1, Math.min(200, Math.round(Number(req.body?.level) || 1))),
       xp: Math.max(0, Math.round(Number(req.body?.xp) || 0)),
       credits,
@@ -1396,6 +1583,7 @@ async function startServer() {
     writePlayers(players);
     res.json({
       ok: true,
+      playerName: resolvedPlayerName,
       status: players[playerKey].status,
       restrictionReason: players[playerKey].restrictionReason,
       perCarUpgrades: players[playerKey].perCarUpgrades,

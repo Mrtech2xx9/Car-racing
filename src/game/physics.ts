@@ -769,33 +769,33 @@ export class VehiclePhysics {
       this.steerAngle +=
         (targetSteer - this.steerAngle) * (1 - Math.exp(-dt * (14 * this.upgradeSuspMult)));
     } else {
-      // Smooth speed-sensitive real racing steering curve:
-      // Low speed (0-35 km/h): 0.48 rad (27.5 deg) for tight corners & parking
-      // Medium speed (~100 km/h / 28 m/s): ~0.22 rad (12.6 deg) crisp turn-in
-      // High speed (180-320 km/h / 50-89 m/s): 0.105-0.145 rad responsive & planted
+      // Smooth speed-sensitive real racing steering curve with strong cornering authority:
+      // Low speed (0-35 km/h): 0.62 rad (~35.5 deg) for tight turns & city intersections
+      // Medium speed (~120 km/h): 0.37 rad (~21.2 deg) strong apex rotation
+      // High speed (220-340 km/h): 0.20-0.25 rad crisp, predictable sweeper control
       const speedKmhSteer = speed * 3.6;
       const baseSteer =
         speedKmhSteer <= 35
-          ? 0.48
+          ? 0.62
           : speedKmhSteer <= 120
-            ? 0.48 - ((speedKmhSteer - 35) / 85) * 0.27
-            : Math.max(0.102, 0.21 - ((speedKmhSteer - 120) / 220) * 0.108);
+            ? 0.62 - Math.pow((speedKmhSteer - 35) / 85, 0.92) * 0.25
+            : Math.max(0.195, 0.37 - Math.pow(Math.min(1, (speedKmhSteer - 120) / 220), 0.9) * 0.175);
       maxSteer = controls.handbrake
-        ? Math.min(0.54, baseSteer * 1.28 + 0.06)
+        ? Math.min(0.68, baseSteer * 1.25 + 0.06)
         : baseSteer;
 
-      const sensScale = 0.8 + this.steeringSensitivity * 0.28;
+      const sensScale = 0.85 + this.steeringSensitivity * 0.32;
       if (Math.abs(steerIn) > 0.03) {
         const reversingDir =
           this.smoothedSteerInput !== 0 &&
           Math.sign(steerIn) !== Math.sign(this.smoothedSteerInput);
-        // Responsive crisp turn-in + fast counter-steer reversal
-        const rate = (reversingDir ? 11.0 : 7.0) * sensScale;
+        // Progressive turn-in + instant smooth counter-steer reversal
+        const rate = (reversingDir ? 15.5 : 10.5) * sensScale;
         this.smoothedSteerInput +=
           (steerIn - this.smoothedSteerInput) * (1 - Math.exp(-dt * rate));
       } else {
-        // Natural caster self-centering torque (smoothly stronger as speed builds)
-        const returnRate = 8.5 + Math.min(6.0, speed * 0.09);
+        // Smooth caster self-centering torque without snapback wobble
+        const returnRate = 10.0 + Math.min(7.0, speed * 0.1);
         this.smoothedSteerInput *= Math.exp(-dt * returnRate);
         if (Math.abs(this.smoothedSteerInput) < 0.004) {
           this.smoothedSteerInput = 0;
@@ -803,10 +803,10 @@ export class VehiclePhysics {
       }
       const curved =
         Math.sign(this.smoothedSteerInput) *
-        Math.pow(Math.abs(this.smoothedSteerInput), 1.06);
+        Math.pow(Math.abs(this.smoothedSteerInput), 1.03);
       const targetSteer = curved * maxSteer;
       this.steerAngle +=
-        (targetSteer - this.steerAngle) * (1 - Math.exp(-dt * (18 * Math.min(1.4, this.upgradeSuspMult))));
+        (targetSteer - this.steerAngle) * (1 - Math.exp(-dt * (22 * Math.min(1.45, this.upgradeSuspMult))));
     }
 
     // Gear shifting (Auto vs Manual + explicit Reverse pedal)
@@ -880,8 +880,19 @@ export class VehiclePhysics {
     }
 
     const hasFuel = this.fuel > 0.1;
-    this.nosActive = Boolean(controls.nos && this.nos > 1 && driveThrottle > 0.1 && this.gear >= 1 && hasFuel);
-    const nosMult = this.nosActive ? 1.48 : 1.0;
+    const canFireNos = Boolean(
+      controls.nos &&
+        this.nos > 1 &&
+        this.gear >= 1 &&
+        hasFuel &&
+        !controls.reverse &&
+        brakeInput < 0.15
+    );
+    if (canFireNos && driveThrottle < 0.85) {
+      driveThrottle = 1.0;
+    }
+    this.nosActive = canFireNos;
+    const nosMult = this.nosActive ? 1.56 : 1.0;
     const engineHealthMult = 0.78 + (this.engineHealth / 100) * 0.22;
     const overheatMult = 1.0; // Normal racing never triggers forced overheat limp/fire
 
@@ -974,30 +985,38 @@ export class VehiclePhysics {
       this.steerAngle * dirBlend;
     const rearSlip = Math.atan2(vLat + this.yawRate * (WHEELBASE * 0.52), speedReg);
 
-    const pacejka = (slipRad: number, stiffness: number, peakLoad: number, rearLock: boolean) => {
-      const gripScale = rearLock ? this.gripFactor * 0.48 : this.gripFactor;
-      const peak = peakLoad * gripScale * 1.14;
+    const pacejka = (
+      slipRad: number,
+      stiffness: number,
+      peakLoad: number,
+      rearLock: boolean,
+      shapeC: number,
+      peakMult = 1.18
+    ) => {
+      const gripScale = rearLock ? this.gripFactor * 0.46 : this.gripFactor;
+      const peak = peakLoad * gripScale * peakMult;
       const B = stiffness;
-      const C = 1.48;
+      const C = shapeC;
       return -peak * Math.sin(C * Math.atan(B * slipRad));
     };
 
     const suspStiffMult = Math.min(2.0, this.perfSuspMult * this.upgradeSuspMult);
     const frontStiff =
       this.surface === 'dirt'
-        ? 4.6
+        ? 3.8
         : this.surface === 'gravel'
-          ? 5.8
-          : 7.8 * suspStiffMult;
+          ? 4.6
+          : 5.4 * suspStiffMult;
     const rearStiff =
       this.surface === 'dirt'
-        ? 4.8
+        ? 4.2
         : this.surface === 'gravel'
-          ? 6.1
-          : 9.8 * suspStiffMult;
+          ? 5.0
+          : 6.4 * suspStiffMult;
 
-    const fLatFront = pacejka(frontSlip, frontStiff, frontLoad, false);
-    const fLatRear = pacejka(rearSlip, rearStiff, rearLoad, controls.handbrake);
+    // Front uses C=1.18 plateau so large steering angles build full cornering bite without falling off an understeer cliff
+    const fLatFront = pacejka(frontSlip, frontStiff, frontLoad, false, 1.18, 1.42);
+    const fLatRear = pacejka(rearSlip, rearStiff, rearLoad, controls.handbrake, 1.32, 1.22);
 
     const totalLongForce = driveForce + brakeForce + dragForce + rollingForce + slopeForce;
     const totalLatForce = fLatFront * Math.cos(this.steerAngle) + fLatRear + windForceLat;
@@ -1005,29 +1024,36 @@ export class VehiclePhysics {
     const aLong = totalLongForce / MASS_KG;
     const aLat = totalLatForce / MASS_KG;
 
-    const inertiaY = MASS_KG * 1.58;
+    const inertiaY = MASS_KG * 1.45;
     let yawTorque =
-      -fLatFront * Math.cos(this.steerAngle) * (WHEELBASE * 0.48) +
-      fLatRear * (WHEELBASE * 0.52);
-    // Smooth speed-adaptive yaw damping for planted cornering without spinouts
-    const lowSpdBlend = Math.exp(-Math.max(0, speed - 0.5) * 0.55);
-    const baseYawDamp = controls.handbrake ? 1450 : 2550 + speed * 58;
-    const yawDamp = baseYawDamp + lowSpdBlend * 7600;
+      -fLatFront * (0.45 + 0.55 * Math.cos(this.steerAngle)) * (WHEELBASE * 0.52) +
+      fLatRear * (WHEELBASE * 0.50);
+    // Smooth speed-adaptive yaw damping allowing crisp, generous turn-in without spinouts
+    const lowSpdBlend = Math.exp(-Math.max(0, speed - 0.5) * 0.75);
+    const baseYawDamp = controls.handbrake ? 850 : 1050 + speed * 20;
+    const yawDamp = baseYawDamp + lowSpdBlend * 2200;
     yawTorque -= this.yawRate * yawDamp;
 
     vLong += (aLong - vLat * this.yawRate) * dt;
     vLat += (aLat + vLong * this.yawRate) * dt;
     this.yawRate += (yawTorque / inertiaY) * dt;
 
-    // Anti-spin stability guard when not handbraking (keeps racing smooth while allowing handbrake drifts)
+    // Smooth low/mid-speed kinematic Ackerman alignment assist so cars always complete tight corners decisively
+    if (!controls.handbrake && !this.isAiDriver && Math.abs(this.steerAngle) > 0.01 && Math.abs(vLong) > 1.2) {
+      const ackermannRate = (vLong * Math.sin(this.steerAngle)) / WHEELBASE;
+      const assistWeight = Math.max(0.25, 1 - speed / 68);
+      this.yawRate += (ackermannRate - this.yawRate) * Math.min(1, dt * 6.5 * assistWeight);
+    }
+
+    // Anti-spin stability guard when not handbraking (allows wide smooth cornering while staying planted)
     if (!controls.handbrake && !this.isAiDriver) {
-      const maxStableYaw = (this.gripFactor * 12.5) / Math.max(8, speed) + 0.35;
+      const maxStableYaw = (this.gripFactor * 22.0) / Math.max(7.0, speed) + 0.72;
       if (Math.abs(this.yawRate) > maxStableYaw) {
-        this.yawRate += (Math.sign(this.yawRate) * maxStableYaw - this.yawRate) * Math.min(1, dt * 12);
+        this.yawRate += (Math.sign(this.yawRate) * maxStableYaw - this.yawRate) * Math.min(1, dt * 11);
       }
       // Subtle lateral scrub damping when steering is centered so car tracks straight out of corners
       if (Math.abs(steerIn) < 0.05 && Math.abs(vLong) > 6) {
-        vLat *= Math.exp(-dt * 4.5);
+        vLat *= Math.exp(-dt * 5.2);
       }
     }
 

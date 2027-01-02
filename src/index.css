@@ -22,7 +22,15 @@
     color: #f4f4f5;
   }
 
-  canvas,
+  canvas {
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    touch-action: none;
+    outline: none;
+  }
+
   button,
   button *,
   button svg,
@@ -31,7 +39,7 @@
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
-    touch-action: none;
+    touch-action: manipulation;
     outline: none;
   }
 
@@ -77,6 +85,7 @@
   outline: none;
   background-color: rgba(6, 16, 36, 0.88);
   contain: layout style paint;
+  transform: translate3d(0, 0, 0);
 }
 
 .touch-drive-btn:hover,
@@ -88,12 +97,14 @@
 
 .touch-drive-btn[data-pressed='true'] {
   border-color: #a5f3fc;
+  transform: translate3d(0, 0, 0) scale(0.94);
 }
 
 .hud-glass-blue {
   background-color: rgba(6, 16, 36, 0.88);
   border: 1.5px solid rgba(56, 189, 248, 0.82);
   contain: layout style;
+  touch-action: manipulation;
 }
 
 /* Landscape phone compact height adaptation (Android landscape 360px - 460px height) */
@@ -217,10 +228,75 @@ input[type='range'].apex-slider::-moz-range-thumb {
 }
 
 .btn-feedback {
-  transition: transform 95ms ease-out, border-color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+  transition: transform 90ms ease-out, border-color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+  touch-action: manipulation;
+  cursor: pointer;
 }
 
 .btn-feedback:active:not(:disabled) {
   transform: scale(0.96);
+}
+
+@keyframes dravyronWheelSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes dravyronStreakSweep {
+  0% {
+    transform: translate3d(-45%, 0, 0);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(135%, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes dravyronIndeterminateBar {
+  0% {
+    transform: translate3d(-100%, 0, 0) scaleX(0.45);
+  }
+  50% {
+    transform: translate3d(35%, 0, 0) scaleX(0.7);
+  }
+  100% {
+    transform: translate3d(135%, 0, 0) scaleX(0.45);
+  }
+}
+
+.animate-wheel-spin {
+  animation: dravyronWheelSpin 1.15s linear infinite;
+  will-change: transform;
+}
+
+.animate-streak-sweep {
+  animation: dravyronStreakSweep 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-indeterminate-bar {
+  animation: dravyronIndeterminateBar 1.35s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-wheel-spin,
+  .animate-streak-sweep,
+  .animate-indeterminate-bar,
+  .animate-screen-enter,
+  .animate-card-enter {
+    animation: none !important;
+  }
+  .btn-feedback:active:not(:disabled) {
+    transform: none;
+  }
 }
 

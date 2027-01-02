@@ -20,6 +20,9 @@ export class RacingAudioEngine {
   private rainGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private nosGain: GainNode | null = null;
+  private nosOsc: OscillatorNode | null = null;
+  private nosOscGain: GainNode | null = null;
+  private prevNosActive = false;
   private hornOsc1: OscillatorNode | null = null;
   private hornOsc2: OscillatorNode | null = null;
   private hornGain: GainNode | null = null;
@@ -37,6 +40,8 @@ export class RacingAudioEngine {
   private musicStep = 0;
   private musicAccum = 0;
   private lastCueMs = new Map<string, number>();
+  private loadingAmbienceGain: GainNode | null = null;
+  private loadingAmbienceOscs: OscillatorNode[] = [];
 
   private canPlayCue(key: string, minGapMs: number): boolean {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -200,14 +205,14 @@ export class RacingAudioEngine {
       windSource.start();
       this.windGain = windGain;
 
-      // NOS jet boost hiss
+      // NOS jet boost hiss + subtle turbine harmonic
       const nosSource = ctx.createBufferSource();
       nosSource.buffer = noiseBuf;
       nosSource.loop = true;
       const nosFilter = ctx.createBiquadFilter();
       nosFilter.type = 'bandpass';
-      nosFilter.frequency.value = 1600;
-      nosFilter.Q.value = 0.9;
+      nosFilter.frequency.value = 1750;
+      nosFilter.Q.value = 0.95;
       const nosGain = ctx.createGain();
       nosGain.gain.value = 0;
       nosSource.connect(nosFilter);
@@ -215,6 +220,22 @@ export class RacingAudioEngine {
       nosGain.connect(master);
       nosSource.start();
       this.nosGain = nosGain;
+
+      const nosOsc = ctx.createOscillator();
+      nosOsc.type = 'sawtooth';
+      nosOsc.frequency.value = 165;
+      const nosOscFilter = ctx.createBiquadFilter();
+      nosOscFilter.type = 'bandpass';
+      nosOscFilter.frequency.value = 620;
+      nosOscFilter.Q.value = 1.4;
+      const nosOscGain = ctx.createGain();
+      nosOscGain.gain.value = 0;
+      nosOsc.connect(nosOscFilter);
+      nosOscFilter.connect(nosOscGain);
+      nosOscGain.connect(master);
+      nosOsc.start();
+      this.nosOsc = nosOsc;
+      this.nosOscGain = nosOscGain;
 
       // Dual-tone automotive horn
       const h1 = ctx.createOscillator();
@@ -247,6 +268,9 @@ export class RacingAudioEngine {
   public setMuted(muted: boolean): void {
     this.enabled = !muted;
     Howler.mute(muted);
+    if (muted) {
+      this.stopLoadingAmbience();
+    }
     if (this.master && this.ctx) {
       this.master.gain.setTargetAtTime(this.enabled ? this.masterVolume : 0, this.ctx.currentTime, 0.05);
     }
@@ -403,12 +427,20 @@ export class RacingAudioEngine {
       this.sprayGain.gain.setTargetAtTime(sprayLevel, now, 0.08);
     }
 
+    const nosOn = Boolean(params.racing && params.nosActive);
+    if (nosOn && !this.prevNosActive) {
+      this.playNosActivate();
+    } else if (!nosOn && this.prevNosActive) {
+      this.playNosDeactivate();
+    }
+    this.prevNosActive = nosOn;
+
     if (this.nosGain) {
-      this.nosGain.gain.setTargetAtTime(
-        params.racing && params.nosActive ? 0.22 * this.sfxVolume : 0,
-        now,
-        0.04
-      );
+      this.nosGain.gain.setTargetAtTime(nosOn ? 0.24 * this.sfxVolume : 0, now, 0.04);
+    }
+    if (this.nosOsc && this.nosOscGain) {
+      this.nosOsc.frequency.setTargetAtTime(160 + ratio * 155, now, 0.06);
+      this.nosOscGain.gain.setTargetAtTime(nosOn ? 0.075 * this.sfxVolume : 0, now, 0.05);
     }
 
     if (this.hornGain && this.hornOsc1 && this.hornOsc2) {
@@ -767,7 +799,214 @@ export class RacingAudioEngine {
     }
   }
 
+  public playNosActivate(): void {
+    if (!this.ctx || !this.master || !this.enabled || !this.noiseBuf) return;
+    if (!this.canPlayCue('nos-on', 220)) return;
+    try {
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(520, now);
+      filter.frequency.exponentialRampToValueAtTime(2400, now + 0.16);
+      filter.Q.value = 1.6;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.28 * this.sfxVolume, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+      src.start(now);
+      src.stop(now + 0.28);
+
+      const punch = this.ctx.createOscillator();
+      const pg = this.ctx.createGain();
+      punch.type = 'sine';
+      punch.frequency.setValueAtTime(125, now);
+      punch.frequency.exponentialRampToValueAtTime(290, now + 0.14);
+      pg.gain.setValueAtTime(0.001, now);
+      pg.gain.linearRampToValueAtTime(0.14 * this.sfxVolume, now + 0.02);
+      pg.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+      punch.connect(pg);
+      pg.connect(this.master);
+      punch.start(now);
+      punch.stop(now + 0.21);
+    } catch {
+      // ignore
+    }
+  }
+
+  public playNosDeactivate(): void {
+    if (!this.ctx || !this.master || !this.enabled || !this.noiseBuf) return;
+    if (!this.canPlayCue('nos-off', 200)) return;
+    try {
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'highpass';
+      filter.frequency.setValueAtTime(1900, now);
+      filter.frequency.exponentialRampToValueAtTime(680, now + 0.22);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.18 * this.sfxVolume, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+      src.start(now);
+      src.stop(now + 0.26);
+    } catch {
+      // ignore
+    }
+  }
+
+  public playLoadingLogoIntro(fromUserGesture = false): void {
+    if (!this.enabled) return;
+    if (fromUserGesture && !this.started) this.start();
+    if (!this.ctx || !this.master || this.ctx.state !== 'running') return;
+    if (!this.canPlayCue('loading-logo', 900)) return;
+    try {
+      const now = this.ctx.currentTime;
+      const notes = [146.83, 220.0, 293.66];
+      notes.forEach((freq, idx) => {
+        const osc = this.ctx!.createOscillator();
+        const filter = this.ctx!.createBiquadFilter();
+        const gain = this.ctx!.createGain();
+        osc.type = idx === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.055);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(750, now);
+        filter.frequency.exponentialRampToValueAtTime(1650, now + 0.35);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.055);
+        gain.gain.linearRampToValueAtTime(0.055 * this.sfxVolume, now + idx * 0.055 + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.055 + 0.48);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.master!);
+        osc.start(now + idx * 0.055);
+        osc.stop(now + idx * 0.055 + 0.5);
+      });
+    } catch {
+      // Respect browser autoplay policies silently
+    }
+  }
+
+  public startLoadingAmbience(fromUserGesture = false): void {
+    if (!this.enabled) return;
+    if (fromUserGesture && !this.started) this.start();
+    if (!this.ctx || !this.master || this.ctx.state !== 'running') return;
+    if (this.loadingAmbienceGain) return; // Never overlap existing ambience
+    try {
+      const now = this.ctx.currentTime;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(240, now);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.042 * this.ambienceVolume, now + 0.35);
+
+      const oscLow = this.ctx.createOscillator();
+      oscLow.type = 'sine';
+      oscLow.frequency.setValueAtTime(55, now);
+
+      const oscFifth = this.ctx.createOscillator();
+      oscFifth.type = 'triangle';
+      oscFifth.frequency.setValueAtTime(82.41, now);
+
+      oscLow.connect(filter);
+      oscFifth.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+      oscLow.start(now);
+      oscFifth.start(now);
+
+      this.loadingAmbienceGain = gain;
+      this.loadingAmbienceOscs = [oscLow, oscFifth];
+    } catch {
+      this.stopLoadingAmbience();
+    }
+  }
+
+  public stopLoadingAmbience(): void {
+    const oscs = this.loadingAmbienceOscs;
+    const gain = this.loadingAmbienceGain;
+    this.loadingAmbienceOscs = [];
+    this.loadingAmbienceGain = null;
+    if (!gain && oscs.length === 0) return;
+    try {
+      const ctx = this.ctx;
+      const now = ctx ? ctx.currentTime : 0;
+      if (gain && ctx) {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setTargetAtTime(0.0001, now, 0.06);
+      }
+      for (const osc of oscs) {
+        try {
+          if (ctx) osc.stop(now + 0.14);
+          else osc.stop();
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  public playLoadingCompleteCue(): void {
+    this.stopLoadingAmbience();
+    if (!this.enabled || !this.ctx || !this.master || this.ctx.state !== 'running') return;
+    if (!this.canPlayCue('loading-done', 400)) return;
+    try {
+      const now = this.ctx.currentTime;
+      [523.25, 659.25].forEach((freq, idx) => {
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.065);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.065);
+        gain.gain.linearRampToValueAtTime(0.075 * this.sfxVolume, now + idx * 0.065 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.065 + 0.22);
+        osc.connect(gain);
+        gain.connect(this.master!);
+        osc.start(now + idx * 0.065);
+        osc.stop(now + idx * 0.065 + 0.24);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  public playRaceReadyChime(): void {
+    this.stopLoadingAmbience();
+    if (!this.enabled || !this.ctx || !this.master || this.ctx.state !== 'running') return;
+    if (!this.canPlayCue('race-ready', 500)) return;
+    try {
+      const now = this.ctx.currentTime;
+      [440, 587.33, 880].forEach((freq, idx) => {
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = idx === 2 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.055);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.055);
+        gain.gain.linearRampToValueAtTime(0.085 * this.sfxVolume, now + idx * 0.055 + 0.025);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.055 + 0.28);
+        osc.connect(gain);
+        gain.connect(this.master!);
+        osc.start(now + idx * 0.055);
+        osc.stop(now + idx * 0.055 + 0.3);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
   public dispose(): void {
+    this.stopLoadingAmbience();
     try {
       this.ctx?.close();
     } catch {

@@ -243,6 +243,16 @@ export class RacingSceneEngine {
   private hemiLight: THREE.HemisphereLight;
   private rimLight: THREE.DirectionalLight;
   private fog: THREE.FogExp2;
+  private nosFxGroup: THREE.Group;
+  private nosConeGeo: THREE.ConeGeometry;
+  private nosGlowMat: THREE.MeshBasicMaterial;
+  private nosCoreMat: THREE.MeshBasicMaterial;
+  private nosConeL: THREE.Mesh;
+  private nosConeR: THREE.Mesh;
+  private nosCoreL: THREE.Mesh;
+  private nosCoreR: THREE.Mesh;
+  private nosLight: THREE.PointLight;
+  private nosGlowLevel = 0;
 
   private trackGroup: THREE.Group;
   private textures: ProceduralTextureSet | null = null;
@@ -436,6 +446,11 @@ export class RacingSceneEngine {
   private allowDamage = true;
   private allowTraffic = true;
   private bvhAcceleratedMeshes = 0;
+  private uiScreenMode: 'racing' | 'menu_hero' | 'menu_occluded' = 'menu_hero';
+  private pauseRenderDirty = true;
+  private lastOccludedRenderMs = 0;
+  private lastPmremRebuildMs = 0;
+  private pmremDebounceTimer: number | null = null;
 
   constructor(
     container: HTMLElement,
@@ -489,12 +504,47 @@ export class RacingSceneEngine {
     canvasEl.addEventListener('touchcancel', this.handleCanvasPrevent, { passive: false });
     canvasEl.addEventListener('contextmenu', this.handleCanvasPrevent);
     canvasEl.addEventListener('selectstart', this.handleCanvasPrevent);
-    this.maxAnisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    this.maxAnisotropy = Math.max(1, this.renderer.capabilities.getMaxAnisotropy());
 
     this.scene = new THREE.Scene();
-    this.fog = new THREE.FogExp2(0x9ec0df, 0.0012);
+    this.fog = new THREE.FogExp2(0x9ec0df, 0.00032);
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color(0x79a8db);
+
+    // Universal dual exhaust Nitro flame cones + subtle cyan rear light (works for every car model)
+    this.nosFxGroup = new THREE.Group();
+    this.nosFxGroup.visible = false;
+    this.nosConeGeo = new THREE.ConeGeometry(0.16, 1.35, 10, 1, true);
+    this.nosConeGeo.rotateX(-Math.PI / 2);
+    this.nosConeGeo.translate(0, 0, -0.68);
+    this.nosGlowMat = new THREE.MeshBasicMaterial({
+      color: 0x0ea5e9,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.nosCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.nosConeL = new THREE.Mesh(this.nosConeGeo, this.nosGlowMat);
+    this.nosConeR = new THREE.Mesh(this.nosConeGeo, this.nosGlowMat);
+    this.nosCoreL = new THREE.Mesh(this.nosConeGeo, this.nosCoreMat);
+    this.nosCoreR = new THREE.Mesh(this.nosConeGeo, this.nosCoreMat);
+    this.nosCoreL.scale.set(0.48, 0.48, 0.72);
+    this.nosCoreR.scale.set(0.48, 0.48, 0.72);
+    this.nosLight = new THREE.PointLight(0x38bdf8, 0, 7.5, 2);
+    this.nosLight.position.set(0, 0.42, -2.6);
+    this.nosFxGroup.add(this.nosConeL, this.nosConeR, this.nosCoreL, this.nosCoreR, this.nosLight);
+    this.scene.add(this.nosFxGroup);
 
     // Studio RoomEnvironment PMREM fallback (replaced immediately by dynamic sky-matched PMREM in applyWeatherVisuals)
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -626,8 +676,24 @@ export class RacingSceneEngine {
   };
 
   public setTouchControl(patch: Partial<CarControls>): void {
+    if (!this.isRacing || this.paused) {
+      this.touchControls = {};
+      return;
+    }
     this.touchControls = { ...this.touchControls, ...patch };
-    if (this.isRacing) this.audio.start();
+    this.audio.start();
+  }
+
+  public setUiScreenMode(mode: 'racing' | 'menu_hero' | 'menu_occluded'): void {
+    if (this.uiScreenMode === mode) return;
+    this.uiScreenMode = mode;
+    this.lastTime = performance.now();
+    this.pauseRenderDirty = true;
+    this.lastOccludedRenderMs = 0;
+    if (mode !== 'racing') {
+      this.touchControls = {};
+      this.keys.clear();
+    }
   }
 
   public setMuted(muted: boolean): void {
@@ -641,6 +707,26 @@ export class RacingSceneEngine {
 
   public playCinematicStartup(): void {
     this.audio.playCinematicStartup();
+  }
+
+  public playLoadingLogoIntro(fromUserGesture = false): void {
+    this.audio.playLoadingLogoIntro(fromUserGesture);
+  }
+
+  public startLoadingAmbience(fromUserGesture = false): void {
+    this.audio.startLoadingAmbience(fromUserGesture);
+  }
+
+  public stopLoadingAmbience(): void {
+    this.audio.stopLoadingAmbience();
+  }
+
+  public playLoadingCompleteCue(): void {
+    this.audio.playLoadingCompleteCue();
+  }
+
+  public playRaceReadyChime(): void {
+    this.audio.playRaceReadyChime();
   }
 
   public playPurchaseSuccess(): void {
@@ -734,6 +820,8 @@ export class RacingSceneEngine {
     const trafficChanged =
       merged.trafficDensity !== this.graphics.trafficDensity || merged.quality !== this.graphics.quality;
     const prevQuality = this.graphics.quality;
+    const prevEnvDetail = this.graphics.environmentDetail ?? 'high';
+    const nextEnvDetail = merged.environmentDetail ?? 'high';
     this.graphics = { ...merged };
 
     this.playerPhysics.setSteeringSensitivity(next.steeringSensitivity ?? 1.0);
@@ -741,17 +829,25 @@ export class RacingSceneEngine {
     const isMobileUa = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
     const dprCap =
       next.quality === 'low'
-        ? 0.8
+        ? 1.0
         : next.quality === 'medium'
-          ? 1.0
+          ? (isMobileUa ? 1.15 : 1.25)
           : next.quality === 'high'
-            ? (isMobileUa ? 1.15 : 1.3)
-            : (isMobileUa ? 1.4 : 1.75);
+            ? (isMobileUa ? 1.5 : 1.75)
+            : 2.0;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, dprCap));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && next.shadows;
     this.sunLight.castShadow = !this.isSoftwareGl && next.shadows;
     if (next.shadows && !this.isSoftwareGl) {
-      const sz = next.quality === 'ultra' ? 1536 : next.quality === 'high' ? 1024 : 512;
+      const sq = next.shadowQuality ?? next.quality;
+      const sz =
+        sq === 'ultra'
+          ? (isMobileUa ? 2048 : 4096)
+          : sq === 'high'
+            ? 2048
+            : sq === 'medium'
+              ? 1024
+              : 512;
       if (this.sunLight.shadow.mapSize.width !== sz) {
         this.sunLight.shadow.mapSize.set(sz, sz);
         this.sunLight.shadow.map?.dispose();
@@ -759,30 +855,40 @@ export class RacingSceneEngine {
       }
     }
 
-    // Distance LOD / far clip plane scales smoothly by quality tier
-    const targetFar =
-      next.quality === 'low' ? 780 : next.quality === 'medium' ? 1150 : next.quality === 'high' ? 1550 : 2000;
+    // Distance LOD / far clip plane scales smoothly by quality tier & user View Distance control
+    const viewScale = Math.max(0.7, Math.min(1.4, next.viewDistance ?? 1.15));
+    const baseFar =
+      next.quality === 'low' ? 920 : next.quality === 'medium' ? 1300 : next.quality === 'high' ? 1700 : 2200;
+    const targetFar = Math.round(baseFar * viewScale);
     if (this.camera.far !== targetFar) {
       this.camera.far = targetFar;
       this.camera.updateProjectionMatrix();
     }
 
+    const reflTier = next.reflectionQuality ?? (next.quality === 'low' ? 'low' : next.quality === 'medium' ? 'medium' : 'high');
     this.scene.environmentIntensity = next.reflections
-      ? next.quality === 'ultra'
-        ? 1.2
-        : next.quality === 'high'
-          ? 1.05
-          : 0.85
-      : 0.25;
+      ? reflTier === 'high'
+        ? (next.quality === 'ultra' ? 1.4 : 1.26)
+        : reflTier === 'medium'
+          ? 1.02
+          : 0.72
+      : 0.3;
+
+    // Live anisotropic + trilinear mipmap filtering across all loaded tracks, roads, trees, and cars
+    const targetAniso = Math.max(
+      1,
+      Math.min(this.maxAnisotropy, next.anisotropyLevel ?? this.maxAnisotropy)
+    );
+    this.applySceneTextureFiltering(targetAniso);
 
     // Ambient Occlusion material intensity update
     const aoEnabled = next.ambientOcclusion ?? true;
-    if (this.terrainMat) this.terrainMat.aoMapIntensity = aoEnabled ? 0.75 : 0;
-    if (this.roadMat) this.roadMat.aoMapIntensity = aoEnabled ? 0.9 : 0;
-    if (this.metroBuildingMat) this.metroBuildingMat.aoMapIntensity = aoEnabled ? 0.85 : 0;
+    if (this.terrainMat) this.terrainMat.aoMapIntensity = aoEnabled ? 0.68 : 0;
+    if (this.roadMat) this.roadMat.aoMapIntensity = aoEnabled ? 0.85 : 0;
+    if (this.metroBuildingMat) this.metroBuildingMat.aoMapIntensity = aoEnabled ? 0.8 : 0;
     if (this.trackMountains) {
       const mMat = this.trackMountains.mesh.material as THREE.MeshStandardMaterial;
-      if ('aoMapIntensity' in mMat) mMat.aoMapIntensity = aoEnabled ? 0.68 : 0;
+      if ('aoMapIntensity' in mMat) mMat.aoMapIntensity = aoEnabled ? 0.62 : 0;
     }
 
     // Dynamic sky-matched PMREM environment handles paint/glass reflections + Reflector handles wet roads
@@ -805,12 +911,12 @@ export class RacingSceneEngine {
     this.postFx.setBloomEnabled(next.bloomEnabled ?? true);
     this.postFx.setAntiAliasing(next.antiAliasing ?? true);
     this.postFx.setAmbientOcclusion(aoEnabled);
-    this.postFx.setMotionBlur(next.motionBlur ?? true);
+    this.postFx.setMotionBlur(next.motionBlur ?? false);
     this.postFx.setQuality(next.quality);
     this.postFx.resize(hostW, hostH);
     this.applyWeatherVisuals();
 
-    if (prevQuality !== next.quality && this.publishedProps.length > 0) {
+    if ((prevQuality !== next.quality || prevEnvDetail !== nextEnvDetail) && this.publishedProps.length > 0) {
       this.rebuildWorldProps();
     }
 
@@ -826,6 +932,30 @@ export class RacingSceneEngine {
         next.quality
       );
     }
+  }
+
+  private applySceneTextureFiltering(aniso: number): void {
+    const texProps = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const;
+    const seen = new Set<THREE.Texture>();
+    this.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        const std = m as unknown as Record<string, THREE.Texture | null | undefined>;
+        for (const prop of texProps) {
+          const tex = std[prop];
+          if (!tex || seen.has(tex)) continue;
+          seen.add(tex);
+          if (tex.anisotropy !== aniso || tex.minFilter !== THREE.LinearMipmapLinearFilter) {
+            tex.anisotropy = aniso;
+            tex.minFilter = THREE.LinearMipmapLinearFilter;
+            tex.magFilter = THREE.LinearFilter;
+            tex.needsUpdate = true;
+          }
+        }
+      }
+    });
   }
 
   public setGameSettings(opts: { allowDamage: boolean; allowTraffic: boolean }): void {
@@ -871,14 +1001,20 @@ export class RacingSceneEngine {
     if (published.length === 0) return;
     const token = this.propBuildToken;
     const anchors = this.propAnchors;
-    const maxDrawDistance =
-      this.graphics.quality === 'low'
-        ? 320
+    const envDet = this.graphics.environmentDetail ?? 'high';
+    const detailMul = envDet === 'low' ? 0.72 : envDet === 'medium' ? 0.9 : 1.08;
+    const viewMul = Math.max(0.7, Math.min(1.4, this.graphics.viewDistance ?? 1.15));
+    const maxDrawDistance = Math.round(
+      (this.graphics.quality === 'low'
+        ? 340
         : this.graphics.quality === 'medium'
-          ? 520
+          ? 560
           : this.graphics.quality === 'high'
-            ? 820
-            : 1150;
+            ? 860
+            : 1200) *
+        detailMul *
+        viewMul
+    );
     void buildWorldPropsGroup(published, anchors, !this.isSoftwareGl && this.graphics.shadows, {
       maxDrawDistance,
       priorityOrigin: { x: this.playerPhysics.x, z: this.playerPhysics.z },
@@ -1010,6 +1146,126 @@ export class RacingSceneEngine {
     this.warmUpShaders();
   }
 
+  private yieldUiFrame(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException('Loading aborted', 'AbortError'));
+    }
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        if (signal?.aborted || this.disposed) {
+          reject(new DOMException('Loading aborted', 'AbortError'));
+        } else {
+          resolve();
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => window.setTimeout(done, 0));
+      } else {
+        setTimeout(done, 0);
+      }
+    });
+  }
+
+  public async loadOpenWorldAsync(
+    mode: GameMode,
+    targetValue = 0,
+    initialPose?: { x: number; y: number; z: number; yaw: number } | null,
+    options?: {
+      signal?: AbortSignal;
+      onStage?: (
+        stage: 'track' | 'environment' | 'prepare',
+        progress01: number,
+        label: string,
+        completed?: number,
+        total?: number
+      ) => void;
+    }
+  ): Promise<void> {
+    const signal = options?.signal;
+    const onStage = options?.onStage;
+    this.activeLoadToken++;
+    const loadToken = this.activeLoadToken;
+
+    onStage?.('track', 0.15, 'Clearing previous scene & preparing Open World...', 1, 5);
+    await this.yieldUiFrame(signal);
+    if (this.activeLoadToken !== loadToken) throw new DOMException('Loading aborted', 'AbortError');
+
+    this.clearTrackGroup();
+    this.clearAiCars();
+    this.customModelGroup = null;
+    this.inOpenWorld = true;
+    this.setGameMode(mode, targetValue);
+
+    if (this.openWorld) {
+      this.openWorld.dispose();
+      this.openWorld = null;
+    }
+
+    onStage?.('track', 0.55, 'Generating asphalt road network & PBR terrain...', 2, 5);
+    await this.yieldUiFrame(signal);
+    if (this.activeLoadToken !== loadToken) throw new DOMException('Loading aborted', 'AbortError');
+
+    this.textures = createProceduralTextures(
+      this.maxAnisotropy,
+      '#20242c',
+      '#3b5236',
+      '#2b3d28',
+      this.graphics.textureQuality === 'high'
+    );
+    const world = buildOpenWorld(this.isSoftwareGl, this.textures);
+    this.openWorld = world;
+    this.trackGroup.add(world.group);
+
+    onStage?.('environment', 0.45, 'Populating city traffic & scenic environment...', 3, 5);
+    await this.yieldUiFrame(signal);
+    if (this.activeLoadToken !== loadToken) {
+      this.clearTrackGroup();
+      throw new DOMException('Loading aborted', 'AbortError');
+    }
+
+    const shadowTex = this.textures?.contactShadow || this.getFallbackShadow();
+    this.traffic.populate(
+      world.trafficRoutes,
+      world.trafficLights,
+      this.allowTraffic ? this.graphics.trafficDensity : 'off',
+      this.importedTemplates,
+      shadowTex,
+      this.isSoftwareGl,
+      this.graphics.quality
+    );
+    this.trackGroup.add(this.traffic.group);
+
+    this.propAnchors = world.propAnchors;
+    this.rebuildWorldProps();
+
+    onStage?.('prepare', 0.5, 'Calibrating physics & warming up shaders...', 4, 5);
+    await this.yieldUiFrame(signal);
+    if (this.activeLoadToken !== loadToken) {
+      this.clearTrackGroup();
+      throw new DOMException('Loading aborted', 'AbortError');
+    }
+
+    this.sampler = buildTrackSampler(EMPTY_STAGE_TRACK);
+    const spawn =
+      initialPose && mode === 'free_drive'
+        ? initialPose
+        : mode === 'highway_racing'
+          ? world.highwayStart
+          : world.spawnPose;
+    this.playerPhysics.resetToPose(spawn.x, spawn.y, spawn.z, spawn.yaw);
+    this.syncRenderPoseFromPhysics();
+    this.playerPhysics.setUpgrades(
+      this.upgrades,
+      this.activeCarSpec?.topSpeed ?? 7,
+      this.activeCarSpec?.upgradeConfig ?? null,
+      this.upgradePolicy
+    );
+    this.applyWeatherVisuals();
+    this.warmUpShaders();
+    await this.yieldUiFrame(signal);
+    onStage?.('prepare', 1, 'Open World ready!', 5, 5);
+  }
+
   public setShowcaseCloseUp(close: boolean): void {
     this.showcaseCloseUp = close;
     const hideTrack = close && !this.isRacing;
@@ -1039,6 +1295,15 @@ export class RacingSceneEngine {
   }
 
   public async setPlayerCarModel(spec: CarModelSpec): Promise<void> {
+    if (
+      this.activeCarSpec &&
+      this.activeCarSpec.id === spec.id &&
+      this.activeCarSpec.url === spec.url &&
+      this.playerRig
+    ) {
+      this.callbacks.onCarLoadProgress?.(null);
+      return;
+    }
     this.carLoadToken++;
     const token = this.carLoadToken;
     const shadowTex = this.textures?.contactShadow || this.getFallbackShadow();
@@ -1114,8 +1379,35 @@ export class RacingSceneEngine {
       return;
     }
 
+    // Memory-aware lazy preload cap: NEVER download/parse all 20-100 GLB cars simultaneously.
+    // Prioritize the active player car + a small rotating subset for AI/traffic opponents,
+    // yielding back to the UI thread between each model so menus and garage stay instant.
+    const maxTemplates =
+      this.graphics.quality === 'low' ? 3 : this.graphics.quality === 'medium' ? 4 : 6;
+    const activeId = this.activeCarSpec?.id;
+    const prioritized = [...valid].sort((a, b) => {
+      if (a.id === activeId) return -1;
+      if (b.id === activeId) return 1;
+      return 0;
+    });
+    const toPreload = prioritized.slice(0, maxTemplates);
+
     const loaded: ImportedCarTemplate[] = [];
-    for (const spec of valid) {
+    for (let i = 0; i < toPreload.length; i++) {
+      const spec = toPreload[i];
+      // Yield generously to browser input/render loop between GLB decodes so menus & Night toggles never stall
+      await new Promise<void>((resolve) => setTimeout(resolve, i === 0 ? 45 : 140));
+      if (this.disposed || token !== this.importedCatalogToken) return;
+      // Pause preloading opponent GLBs while user is browsing full-screen menu panels or locked on grid
+      while (
+        !this.disposed &&
+        token === this.importedCatalogToken &&
+        this.uiScreenMode === 'menu_occluded' &&
+        !this.isRacing
+      ) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      }
+      if (this.disposed || token !== this.importedCatalogToken) return;
       try {
         const obj = await preloadCarTemplate(spec);
         if (this.disposed || token !== this.importedCatalogToken) return;
@@ -1219,8 +1511,15 @@ export class RacingSceneEngine {
     this.isRacing = options.racing;
     this.lockedOnGrid = options.lockedOnGrid;
     this.isMultiplayer = options.isMultiplayer;
+    this.pauseRenderDirty = true;
+
+    if (!options.racing) {
+      this.touchControls = {};
+      this.keys.clear();
+    }
 
     if (options.racing) {
+      this.uiScreenMode = 'racing';
       this.audio.start();
       if (startingNew) this.audio.playEngineStart();
     }
@@ -1267,10 +1566,10 @@ export class RacingSceneEngine {
   }
 
   private getChaseBaseDimensions(): { dist: number; height: number } {
-    if (this.cameraMode === 'close') return { dist: 5.8, height: 2.2 };
-    if (this.cameraMode === 'far') return { dist: 12.6, height: 4.15 };
-    const dist = Math.max(5.5, Math.min(13, this.graphics.chaseDistance || 8.6));
-    return { dist, height: 2.95 + (dist - 8.5) * 0.16 };
+    if (this.cameraMode === 'close') return { dist: 5.0, height: 1.98 };
+    if (this.cameraMode === 'far') return { dist: 10.8, height: 3.65 };
+    const dist = Math.max(4.8, Math.min(12.0, this.graphics.chaseDistance || 6.8));
+    return { dist, height: 2.28 + (dist - 6.8) * 0.16 };
   }
 
   private snapChaseCamera(): void {
@@ -1312,15 +1611,27 @@ export class RacingSceneEngine {
     this.physicsAcc = 0;
   }
 
+  private shaderWarmupPending = false;
   private warmUpShaders(): void {
-    if (!this.isSoftwareGl && !this.disposed) {
-      this.renderer.compile(this.scene, this.camera);
-    }
+    if (this.isSoftwareGl || this.disposed || this.shaderWarmupPending) return;
+    // Skip blocking compile of full track/world while browsing indoor garage showroom
+    if (!this.isRacing && this.showcaseCloseUp) return;
+    this.shaderWarmupPending = true;
+    requestAnimationFrame(() => {
+      this.shaderWarmupPending = false;
+      if (!this.disposed && !this.isSoftwareGl) {
+        this.renderer.compile(this.scene, this.camera);
+      }
+    });
   }
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
+    this.pauseRenderDirty = true;
+    this.lastTime = performance.now();
+    this.touchControls = {};
     if (paused) {
+      this.keys.clear();
       this.audio.update({
         racing: false,
         rpm: 1000,
@@ -1391,6 +1702,8 @@ export class RacingSceneEngine {
     this.prevWheelValid = false;
     this.prevGear = 1;
     this.pendingImpactSmoke = 0;
+    this.touchControls = {};
+    this.keys.clear();
     this.smoke.clear();
     this.vfx.clear();
     if (this.gameMode === 'drift_challenge') this.modeTimerSec = 90;
@@ -1582,6 +1895,8 @@ export class RacingSceneEngine {
   public loadTrack(track: TrackDefinition): void {
     this.sampler = buildTrackSampler(track);
     this.finishReported = false;
+    this.touchControls = {};
+    this.pauseRenderDirty = true;
     this.clearTrackGroup();
     this.activeLoadToken++;
     const loadToken = this.activeLoadToken;
@@ -1704,7 +2019,7 @@ export class RacingSceneEngine {
 
     for (let i = 0; i <= n; i++) {
       const sp = samples[i % n];
-      const uLen = (i === n ? s.totalLength : sp.dist) / 14;
+      const uLen = (i === n ? s.totalLength : sp.dist) / 8.5;
       const bankLift = Math.sin(sp.bank) * hw * 0.45;
 
       // Left / Right road edge
@@ -1792,6 +2107,24 @@ export class RacingSceneEngine {
     shMesh.receiveShadow = true;
     this.trackGroup.add(shMesh);
 
+    this.buildTrackHardwareAndStructures(track);
+    this.populateBiomeProps(track, this.trackTerrain.getHeightAt);
+
+    this.playerPhysics.resetToGrid(this.sampler, 0);
+    this.syncRenderPoseFromPhysics();
+    this.rebuildAiCars();
+    this.applyWeatherVisuals();
+    this.warmUpShaders();
+  }
+
+  private buildTrackHardwareAndStructures(track: TrackDefinition): void {
+    if (!this.textures || !this.trackTerrain) return;
+    const s = this.sampler;
+    const samples = s.samples;
+    const n = samples.length;
+    const hw = s.roadHalfWidth;
+    const railOff = s.barrierHalfWidth + 0.55;
+
     // 3. FIA Red/White Kerb Strips along corners
     const kerbPos: number[] = [];
     const kerbUv: number[] = [];
@@ -1846,7 +2179,6 @@ export class RacingSceneEngine {
     const railUv: number[] = [];
     const railIdx: number[] = [];
     let rvBase = 0;
-    const railOff = s.barrierHalfWidth + 0.55;
     for (const side of [-1, 1]) {
       const start = rvBase;
       for (let i = 0; i <= n; i++) {
@@ -1927,8 +2259,11 @@ export class RacingSceneEngine {
     if (bridgePiers.length > 0) {
       const pierGeo = new THREE.BoxGeometry(1.15, 1, 1.35);
       const pierMat = new THREE.MeshStandardMaterial({
-        color: 0x71717a,
-        roughness: 0.9,
+        color: 0x9ca3af,
+        map: this.textures.stoneTunnelMap,
+        normalMap: this.textures.terrainNormalMap,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: 0.88,
         metalness: 0.05,
       });
       const pierInst = new THREE.InstancedMesh(pierGeo, pierMat, bridgePiers.length);
@@ -2398,26 +2733,293 @@ export class RacingSceneEngine {
 
     this.trackLampBeams = createInstancedStreetlightCones(lampBeamCoords, 9.0, 5.2);
     this.trackGroup.add(this.trackLampBeams.mesh);
+  }
 
-    // 7. Instanced Biome Scenery (Multi-species Forests, Bushes, Grass, Craggy Rocks, Roadside Houses)
+  /**
+   * Non-blocking progressive track loader that yields between heavy geometry,
+   * environment, and AI stages so UI animations and Cancel controls stay responsive.
+   */
+  public async loadTrackAsync(
+    track: TrackDefinition,
+    options?: {
+      signal?: AbortSignal;
+      onStage?: (
+        stage: 'track' | 'environment' | 'prepare',
+        progress01: number,
+        label: string,
+        completed?: number,
+        total?: number
+      ) => void;
+    }
+  ): Promise<void> {
+    const signal = options?.signal;
+    const onStage = options?.onStage;
+    this.sampler = buildTrackSampler(track);
+    this.finishReported = false;
+    this.touchControls = {};
+    this.pauseRenderDirty = true;
+    this.inOpenWorld = false;
+    this.clearTrackGroup();
+    this.activeLoadToken++;
+    const loadToken = this.activeLoadToken;
+
+    onStage?.('track', 0.15, `Preparing ${track.name} textures & surface...`, 1, 6);
+    await this.yieldUiFrame(signal);
+    if (this.activeLoadToken !== loadToken) throw new DOMException('Loading aborted', 'AbortError');
+
+    const biome = BIOME_META[track.biome];
+    this.textures = createProceduralTextures(
+      this.maxAnisotropy,
+      biome.roadBase,
+      biome.groundHex,
+      biome.secondaryHex,
+      this.graphics.textureQuality === 'high'
+    );
+
+    if (track.modelUrl && track.modelFormat) {
+      onStage?.('track', 0.5, `Streaming 3D model for ${track.name}...`, 2, 6);
+      await this.loadCustom3dModelTrack(track, loadToken, true);
+      if (this.activeLoadToken !== loadToken || signal?.aborted) {
+        this.clearTrackGroup();
+        throw new DOMException('Loading aborted', 'AbortError');
+      }
+      onStage?.('environment', 1, 'Custom 3D environment mounted', 5, 6);
+      onStage?.('prepare', 1, 'Track ready!', 6, 6);
+      await this.yieldUiFrame(signal);
+      return;
+    }
+
+    const s = this.sampler;
+    const samples = s.samples;
+    const n = samples.length;
+    const hw = s.roadHalfWidth;
+    const shoulderW = s.shoulderWidth;
+
+    const pts = track.points;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const pt of pts) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.z < minZ) minZ = pt.z;
+      if (pt.z > maxZ) maxZ = pt.z;
+    }
+    const bw = Math.max(1, maxX - minX);
+    const bh = Math.max(1, maxZ - minZ);
+    const pad = 7;
+    const viewW = 100 - pad * 2;
+    const viewH = 64 - pad * 2;
+    const mScale = Math.min(viewW / bw, viewH / bh);
+    this.cachedMapBounds = {
+      minX,
+      minZ,
+      scale: mScale,
+      ox: pad + (viewW - bw * mScale) * 0.5,
+      oz: pad + (viewH - bh * mScale) * 0.5,
+    };
+
+    onStage?.('track', 0.45, `Sculpting ${biome.label} terrain & horizon...`, 2, 6);
+    await this.yieldUiFrame(signal);
+    if (this.activeLoadToken !== loadToken) {
+      this.clearTrackGroup();
+      throw new DOMException('Loading aborted', 'AbortError');
+    }
+
+    const terrainSize = Math.max(2400, s.bounds.radius * 4.8);
+    const aoEnabled = this.graphics.ambientOcclusion ?? true;
+    const terrainSegs =
+      this.graphics.quality === 'low'
+        ? 64
+        : this.graphics.quality === 'medium'
+          ? 80
+          : this.graphics.quality === 'high'
+            ? 104
+            : 128;
+    let terSeed = 42;
+    for (let ci = 0; ci < track.name.length; ci++) {
+      terSeed = (terSeed * 31 + track.name.charCodeAt(ci)) % 9973;
+    }
+    this.trackTerrain = buildProceduralTrackTerrain({
+      samples,
+      bounds: s.bounds,
+      barrierHalfWidth: s.barrierHalfWidth,
+      biome: track.biome,
+      textures: this.textures,
+      aoEnabled,
+      segments: terrainSegs,
+      seed: terSeed,
+    });
+    this.terrainMat = this.trackTerrain.material;
+    this.trackGroup.add(this.trackTerrain.mesh);
+    this.vfx.setBiome(track.biome);
+
+    const mtnSegs = this.graphics.quality === 'low' ? 64 : this.graphics.quality === 'medium' ? 96 : 128;
+    this.trackMountains = createDistantMountainRing(
+      Math.max(540, s.bounds.radius * 1.38),
+      Math.max(920, s.bounds.radius * 2.18),
+      track.biome === 'alpine' ? 245 : track.biome === 'desert' ? 148 : 168,
+      track.biome,
+      this.textures,
+      mtnSegs
+    );
+    const mtnMat = this.trackMountains.mesh.material as THREE.MeshStandardMaterial;
+    if ('aoMapIntensity' in mtnMat) mtnMat.aoMapIntensity = aoEnabled ? 0.62 : 0;
+    this.trackMountains.mesh.position.set(s.bounds.centerX, 0, s.bounds.centerZ);
+    this.trackGroup.add(this.trackMountains.mesh);
+
+    if (track.biome === 'coastal' && biome.waterColor) {
+      this.trackOcean = createAnimatedWaterSurface(
+        terrainSize * 1.35,
+        terrainSize * 1.35,
+        0.95,
+        0x1d88b8,
+        new THREE.Color(biome.waterColor).getHex()
+      );
+      this.trackOcean.mesh.position.set(s.bounds.centerX + s.bounds.radius * 0.95, -0.16, s.bounds.centerZ);
+      this.trackGroup.add(this.trackOcean.mesh);
+    }
+    if (this.trackTerrain.riverCenter) {
+      const rc = this.trackTerrain.riverCenter;
+      this.trackRiver = createAnimatedWaterSurface(rc.width, rc.length, 0.72, 0x269de6, 0x0b5299);
+      this.trackRiver.mesh.position.set(rc.x, rc.waterY, rc.z);
+      this.trackRiver.mesh.rotation.y = rc.angle;
+      this.trackGroup.add(this.trackRiver.mesh);
+    }
+
+    onStage?.('track', 0.8, 'Constructing asphalt ribbon, kerbs & guardrails...', 3, 6);
+    await this.yieldUiFrame(signal);
+    if (this.activeLoadToken !== loadToken) {
+      this.clearTrackGroup();
+      throw new DOMException('Loading aborted', 'AbortError');
+    }
+
+    // Build road, kerbs, guardrails, bridge piers, tunnels, gantry, and floodlights using existing faithful builders
+    const roadPos: number[] = [];
+    const roadUv: number[] = [];
+    const roadIdx: number[] = [];
+    const shPos: number[] = [];
+    const shIdx: number[] = [];
+
+    for (let i = 0; i <= n; i++) {
+      const sp = samples[i % n];
+      const uLen = (i === n ? s.totalLength : sp.dist) / 8.5;
+      const bankLift = Math.sin(sp.bank) * hw * 0.45;
+      roadPos.push(
+        sp.x - sp.rx * hw,
+        sp.y - bankLift + 0.05,
+        sp.z - sp.rz * hw,
+        sp.x + sp.rx * hw,
+        sp.y + bankLift + 0.05,
+        sp.z + sp.rz * hw
+      );
+      roadUv.push(0, uLen, 1, uLen);
+      const outer = hw + shoulderW + 2.2;
+      shPos.push(
+        sp.x - sp.rx * outer,
+        sp.y - 0.55,
+        sp.z - sp.rz * outer,
+        sp.x - sp.rx * (hw + 0.2),
+        sp.y - bankLift - 0.04,
+        sp.z - sp.rz * (hw + 0.2),
+        sp.x + sp.rx * (hw + 0.2),
+        sp.y + bankLift - 0.04,
+        sp.z + sp.rz * (hw + 0.2),
+        sp.x + sp.rx * outer,
+        sp.y - 0.55,
+        sp.z + sp.rz * outer
+      );
+      if (i < n) {
+        const b = i * 2;
+        roadIdx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+        const sb = i * 4;
+        shIdx.push(sb, sb + 1, sb + 4, sb + 1, sb + 5, sb + 4);
+        shIdx.push(sb + 1, sb + 2, sb + 5, sb + 2, sb + 6, sb + 5);
+        shIdx.push(sb + 2, sb + 3, sb + 6, sb + 3, sb + 7, sb + 6);
+      }
+    }
+
+    const roadGeo = new THREE.BufferGeometry();
+    roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadPos, 3));
+    roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(roadUv, 2));
+    roadGeo.setIndex(roadIdx);
+    roadGeo.computeVertexNormals();
+    this.roadMat = new THREE.MeshPhysicalMaterial({
+      map: this.textures.asphaltMap,
+      normalMap: this.textures.asphaltNormalMap,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      roughnessMap: this.textures.asphaltRoughness,
+      aoMap: this.textures.asphaltAoMap,
+      aoMapIntensity: (this.graphics.ambientOcclusion ?? true) ? 0.95 : 0,
+      roughness: 0.78,
+      metalness: 0.08,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.2,
+      envMapIntensity: 1.15,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const roadUniforms = createWetRoadUniforms();
+    this.roadShaderUniforms = roadUniforms;
+    attachWetRoadShader(this.roadMat, roadUniforms);
+    const roadMesh = new THREE.Mesh(roadGeo, this.roadMat);
+    roadMesh.receiveShadow = true;
+    this.trackGroup.add(roadMesh);
+
+    const shGeo = new THREE.BufferGeometry();
+    shGeo.setAttribute('position', new THREE.Float32BufferAttribute(shPos, 3));
+    shGeo.setIndex(shIdx);
+    shGeo.computeVertexNormals();
+    const shMesh = new THREE.Mesh(
+      shGeo,
+      new THREE.MeshStandardMaterial({
+        color: track.biome === 'desert' ? 0x9c6d49 : track.biome === 'metro' ? 0x3b4048 : 0x5d5a52,
+        roughness: 0.94,
+        metalness: 0.02,
+      })
+    );
+    shMesh.receiveShadow = true;
+    this.trackGroup.add(shMesh);
+
+    this.buildTrackHardwareAndStructures(track);
+
+    onStage?.('environment', 0.45, `Planting ${biome.label} forests, buildings & roadside details...`, 4, 6);
+    await this.yieldUiFrame(signal);
+    if (this.activeLoadToken !== loadToken) {
+      this.clearTrackGroup();
+      throw new DOMException('Loading aborted', 'AbortError');
+    }
+
     this.populateBiomeProps(track, this.trackTerrain.getHeightAt);
+
+    onStage?.('prepare', 0.5, 'Positioning grid, AI rivals & warming shaders...', 5, 6);
+    await this.yieldUiFrame(signal);
+    if (this.activeLoadToken !== loadToken) {
+      this.clearTrackGroup();
+      throw new DOMException('Loading aborted', 'AbortError');
+    }
 
     this.playerPhysics.resetToGrid(this.sampler, 0);
     this.syncRenderPoseFromPhysics();
     this.rebuildAiCars();
     this.applyWeatherVisuals();
     this.warmUpShaders();
+    await this.yieldUiFrame(signal);
+    onStage?.('prepare', 1, 'Track and racers ready!', 6, 6);
   }
 
-  private async loadCustom3dModelTrack(track: TrackDefinition, loadToken: number): Promise<void> {
+  private async loadCustom3dModelTrack(track: TrackDefinition, loadToken: number, throwOnError = false): Promise<void> {
     const biome = BIOME_META[track.biome];
     const terrainSize = 2600;
     const terGeo = new THREE.PlaneGeometry(terrainSize, terrainSize);
     terGeo.rotateX(-Math.PI / 2);
     this.terrainMat = new THREE.MeshStandardMaterial({
       map: this.textures?.terrainMap || null,
+      normalMap: this.textures?.terrainNormalMap || null,
+      roughnessMap: this.textures?.terrainRoughnessMap || null,
+      aoMap: this.textures?.terrainAoMap || null,
       color: new THREE.Color(biome.groundHex),
-      roughness: 0.94,
+      roughness: 0.92,
     });
     const terrain = new THREE.Mesh(terGeo, this.terrainMat);
     terrain.position.y = -0.35;
@@ -2444,6 +3046,10 @@ export class RacingSceneEngine {
         rawObj.position.z - scaledCenter.z
       );
 
+      const trackAniso = Math.max(
+        1,
+        Math.min(this.maxAnisotropy, this.graphics.anisotropyLevel ?? this.maxAnisotropy)
+      );
       environmentRealismManager.enhanceEnvironmentObject(
         {
           id: track.id,
@@ -2459,7 +3065,7 @@ export class RacingSceneEngine {
           persistReport: true,
           castShadow: !this.isSoftwareGl,
           receiveShadow: true,
-          maxAnisotropy: Math.min(8, this.renderer.capabilities.getMaxAnisotropy()),
+          maxAnisotropy: trackAniso,
         }
       );
 
@@ -2544,6 +3150,9 @@ export class RacingSceneEngine {
         err instanceof Error ? err.message : 'Failed to mount 3D track model.'
       );
       console.error('Failed to mount 3D track model:', err);
+      if (throwOnError) {
+        throw err instanceof Error ? err : new Error('Failed to load 3D track model.');
+      }
     }
     this.applyWeatherVisuals();
   }
@@ -2576,13 +3185,16 @@ export class RacingSceneEngine {
       return seed / 4294967296;
     };
 
-    const treeCap =
-      q === 'low' ? 95 : q === 'medium' ? 180 : q === 'high' ? 280 : 390;
+    const envDet = this.graphics.environmentDetail ?? 'high';
+    const envScale = envDet === 'low' ? 0.58 : envDet === 'medium' ? 0.82 : 1.08;
+    const baseTreeCap =
+      q === 'low' ? 95 : q === 'medium' ? 180 : q === 'high' ? 290 : 410;
+    const treeCap = Math.max(48, Math.round(baseTreeCap * envScale));
     const count = isMetro
-      ? (q === 'low' ? 65 : 105)
+      ? (q === 'low' ? 65 : Math.round(108 * envScale))
       : isForest
         ? treeCap
-        : Math.round(treeCap * 0.78);
+        : Math.round(treeCap * 0.8);
     const minClear = s.barrierHalfWidth + 11.5;
     const river = this.trackTerrain?.riverCenter || null;
 
@@ -2933,7 +3545,10 @@ export class RacingSceneEngine {
 
     (this.scene.background as THREE.Color).copy(_colorA);
     this.fog.color.copy(_colorA);
-    this.fog.density = 0.00075 + Math.pow(w.fog, 1.4) * 0.0115 + w.rain * 0.0022 + w.snow * 0.0028;
+    const viewScale = Math.max(0.7, Math.min(1.4, this.graphics.viewDistance ?? 1.15));
+    const baseClearFog = 0.00028 / viewScale;
+    this.fog.density =
+      baseClearFog + Math.pow(w.fog, 1.45) * 0.0095 + w.rain * 0.0016 + w.snow * 0.0021;
 
     // Sun position & intensity
     const sunAz = w.timeOfDay * 0.26;
@@ -2995,24 +3610,46 @@ export class RacingSceneEngine {
       this.terrainMat.roughness = THREE.MathUtils.lerp(0.96, 0.65, w.snow * 0.7);
     }
 
-    // Dynamic sky-matched PMREM environment reflections (rebuilt cleanly on time/weather changes)
+    // Dynamic sky-matched PMREM environment reflections (throttled so Night/slider switches never freeze)
     const envKey = `${this.sampler.track.biome}:${Math.round(w.timeOfDay * 2)}:${Math.round(w.rain * 4)}:${Math.round(w.cloudCover * 4)}:${Math.round(w.fog * 4)}`;
     if (envKey !== this.lastEnvKey) {
       this.lastEnvKey = envKey;
-      _colorB.copy(_colorA).offsetHSL(0, 0.04, dayAmount > 0.2 ? -0.14 : -0.02);
-      const sunDir = _vecA.set(Math.cos(sunAz) * 140, sunY, Math.sin(sunAz) * 140);
-      const nextEnv = buildProceduralSkyEnvTexture(
-        this.pmrem,
-        _colorB,
-        _colorA,
-        this.sunLight.color,
-        sunDir,
-        nightAmount
-      );
-      this.dynamicEnvRt?.dispose();
-      this.dynamicEnvRt = nextEnv;
-      this.scene.environment = nextEnv.texture;
+      const rebuildPmrem = () => {
+        if (this.disposed) return;
+        this.lastPmremRebuildMs = performance.now();
+        _colorB.copy(_colorA).offsetHSL(0, 0.04, dayAmount > 0.2 ? -0.14 : -0.02);
+        const sunDir = _vecA.set(Math.cos(sunAz) * 140, sunY, Math.sin(sunAz) * 140);
+        const nextEnv = buildProceduralSkyEnvTexture(
+          this.pmrem,
+          _colorB,
+          _colorA,
+          this.sunLight.color,
+          sunDir,
+          nightAmount
+        );
+        this.dynamicEnvRt?.dispose();
+        this.dynamicEnvRt = nextEnv;
+        this.scene.environment = nextEnv.texture;
+        this.pauseRenderDirty = true;
+      };
+      const sinceLast = performance.now() - this.lastPmremRebuildMs;
+      if (sinceLast >= 140) {
+        if (this.pmremDebounceTimer !== null) {
+          window.clearTimeout(this.pmremDebounceTimer);
+          this.pmremDebounceTimer = null;
+        }
+        rebuildPmrem();
+      } else {
+        if (this.pmremDebounceTimer !== null) {
+          window.clearTimeout(this.pmremDebounceTimer);
+        }
+        this.pmremDebounceTimer = window.setTimeout(() => {
+          this.pmremDebounceTimer = null;
+          rebuildPmrem();
+        }, 145);
+      }
     }
+    this.pauseRenderDirty = true;
 
     // Professional Color Grading & Controlled HDR Emissive Bloom mood sync
     const mood = computeColorGradingMood({
@@ -3122,6 +3759,20 @@ export class RacingSceneEngine {
   }
 
   private gatherControls(): CarControls {
+    if (!this.isRacing || this.paused) {
+      return {
+        throttle: 0,
+        brake: 0,
+        reverse: false,
+        steer: 0,
+        handbrake: false,
+        nos: false,
+        horn: false,
+        shiftUp: false,
+        shiftDown: false,
+        reset: false,
+      };
+    }
     const k = this.keys;
     const t = this.touchControls;
     const kbThrottle = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
@@ -3165,6 +3816,18 @@ export class RacingSceneEngine {
   private loop = () => {
     if (this.disposed) return;
     const now = performance.now();
+
+    // When full-screen menus/modals/startup occlude the 3D viewport, pace rendering lightly so UI clicks respond at 60-120fps
+    if (!this.isRacing && this.uiScreenMode === 'menu_occluded') {
+      if (this.pauseRenderDirty || now - this.lastOccludedRenderMs >= 180) {
+        this.pauseRenderDirty = false;
+        this.lastOccludedRenderMs = now;
+        this.postFx.render(this.scene, this.camera);
+      }
+      if (this.isSoftwareGl) this.afterDraw(this.loop);
+      else this.frameId = requestAnimationFrame(this.loop);
+      return;
+    }
 
     // Respect optional 30/60 FPS target frame pacing
     if (!this.isSoftwareGl && this.graphics.fpsTarget === 30 && now - this.lastFrameRenderMs < 31) {
@@ -3234,9 +3897,13 @@ export class RacingSceneEngine {
       this.headlightOverride === 'on' ? 1 : this.headlightOverride === 'off' ? 0 : autoLightVal;
     this.headlightsOn = activeHeadlightStrength > 0.35;
 
-    // Real PAUSE: freeze simulation, timers, traffic & particles cleanly
+    // Real PAUSE: freeze simulation, timers, traffic & particles cleanly and avoid re-rendering 60fps static scene
     if (this.paused && this.isRacing) {
-      this.postFx.render(this.scene, this.camera);
+      if (this.pauseRenderDirty || now - this.lastOccludedRenderMs >= 200) {
+        this.pauseRenderDirty = false;
+        this.lastOccludedRenderMs = now;
+        this.postFx.render(this.scene, this.camera);
+      }
       if (this.isSoftwareGl) this.afterDraw(this.loop);
       else this.frameId = requestAnimationFrame(this.loop);
       return;
@@ -3659,8 +4326,9 @@ export class RacingSceneEngine {
         stepsRun++;
       }
 
-      if (this.modeComplete && !this.modeCompleteReported) {
+      if (this.modeComplete && !this.modeCompleteReported && !this.finishReported) {
         this.modeCompleteReported = true;
+        this.finishReported = true;
         const sc =
           this.gameMode === 'drift_challenge'
             ? p.driftScore
@@ -3670,8 +4338,9 @@ export class RacingSceneEngine {
         this.callbacks.onModeComplete?.(this.gameMode, sc);
       }
 
-      if (p.finished && !this.finishReported) {
+      if (p.finished && !this.finishReported && !this.modeCompleteReported) {
         this.finishReported = true;
+        this.modeCompleteReported = true;
         this.callbacks.onAutoFinish?.(p.finishTimeMs ?? p.totalTimeMs, p.bestLapMs);
       }
 
@@ -3855,14 +4524,39 @@ export class RacingSceneEngine {
       }
       this.prevGear = p.gear;
 
+      // Smooth dual exhaust Nitro energy cones + subtle cyan rear light (works for every car!)
+      const nosTarget = p.nosActive && this.isRacing ? 1 : 0;
+      this.nosGlowLevel += (nosTarget - this.nosGlowLevel) * (1 - Math.exp(-dt * (nosTarget > 0 ? 18 : 11)));
+      if (this.nosGlowLevel > 0.02) {
+        this.nosFxGroup.visible = true;
+        this.nosFxGroup.position.set(p.x, p.y, p.z);
+        this.nosFxGroup.rotation.y = p.yaw;
+        const flicker = 0.88 + Math.sin(this.elapsed * 58) * 0.14 + Math.random() * 0.1;
+        const lenScale = this.nosGlowLevel * (0.95 + Math.min(0.65, speedKmh / 240)) * flicker;
+        this.nosConeL.position.set(0.54, 0.34, -2.18);
+        this.nosConeR.position.set(-0.54, 0.34, -2.18);
+        this.nosCoreL.position.set(0.54, 0.34, -2.16);
+        this.nosCoreR.position.set(-0.54, 0.34, -2.16);
+        this.nosConeL.scale.set(0.95 * this.nosGlowLevel, 0.95 * this.nosGlowLevel, lenScale);
+        this.nosConeR.scale.set(0.95 * this.nosGlowLevel, 0.95 * this.nosGlowLevel, lenScale);
+        this.nosCoreL.scale.set(0.45 * this.nosGlowLevel, 0.45 * this.nosGlowLevel, lenScale * 0.68);
+        this.nosCoreR.scale.set(0.45 * this.nosGlowLevel, 0.45 * this.nosGlowLevel, lenScale * 0.68);
+        this.nosGlowMat.opacity = Math.min(0.78, this.nosGlowLevel * 0.72 * flicker);
+        this.nosCoreMat.opacity = Math.min(0.95, this.nosGlowLevel * 0.92 * flicker);
+        this.nosLight.intensity = this.nosGlowLevel * 7.5 * flicker;
+      } else if (this.nosFxGroup.visible) {
+        this.nosFxGroup.visible = false;
+        this.nosLight.intensity = 0;
+      }
+
       if (p.nosActive) {
-        this.exhaustAcc += 34 * emitScale * dt;
+        this.exhaustAcc += 42 * emitScale * dt;
         const nNos = Math.floor(this.exhaustAcc);
         if (nNos > 0) {
           this.exhaustAcc -= nNos;
           for (let k = 0; k < nNos; k++) {
-            this.smoke.spawn('nos', exX1, exY, exZ1, p.vx * 0.25 - fx * 7.5, 0.25, p.vz * 0.25 - fz * 7.5, 1.15);
-            this.smoke.spawn('nos', exX2, exY, exZ2, p.vx * 0.25 - fx * 7.5, 0.25, p.vz * 0.25 - fz * 7.5, 1.15);
+            this.smoke.spawn('nos', exX1, exY, exZ1, p.vx * 0.25 - fx * 9.0, 0.18, p.vz * 0.25 - fz * 9.0, 1.25);
+            this.smoke.spawn('nos', exX2, exY, exZ2, p.vx * 0.25 - fx * 9.0, 0.18, p.vz * 0.25 - fz * 9.0, 1.25);
           }
         }
       } else {
@@ -4485,21 +5179,21 @@ export class RacingSceneEngine {
         grp.add(sideStripL, sideStripR);
 
         if (!this.isSoftwareGl) {
-          const topArea = new THREE.RectAreaLight(0xfffaf2, 4.2, 6.2, 4.2);
+          const topArea = new THREE.RectAreaLight(0xfffaf2, 5.2, 6.6, 4.4);
           topArea.position.set(0, 6.75, 0);
           topArea.lookAt(0, 0, 0);
-          const sideAreaL = new THREE.RectAreaLight(0xdbeafe, 2.8, 5.2, 1.4);
+          const sideAreaL = new THREE.RectAreaLight(0xdbeafe, 3.6, 5.4, 1.5);
           sideAreaL.position.set(-7.2, 2.4, 1.2);
           sideAreaL.lookAt(0, 0.7, 0);
-          const sideAreaR = new THREE.RectAreaLight(0xffedd5, 2.5, 5.2, 1.4);
+          const sideAreaR = new THREE.RectAreaLight(0xffedd5, 3.2, 5.4, 1.5);
           sideAreaR.position.set(7.2, 2.4, -1.2);
           sideAreaR.lookAt(0, 0.7, 0);
           grp.add(topArea, sideAreaL, sideAreaR);
         }
 
-        const keySpot = new THREE.PointLight(0xfff6e8, 2.6, 24, 1.4);
+        const keySpot = new THREE.PointLight(0xfff6e8, 3.0, 24, 1.4);
         keySpot.position.set(3.2, 5.4, 3.6);
-        const rimFill = new THREE.PointLight(0xc7dcff, 1.55, 22, 1.5);
+        const rimFill = new THREE.PointLight(0xc7dcff, 1.85, 22, 1.5);
         rimFill.position.set(-4.2, 3.4, -3.8);
 
         grp.add(floorMesh, aoDisc, base, bevelRing, coveRing, wallMesh, ceilingMesh, keySpot, rimFill);
@@ -4576,7 +5270,7 @@ export class RacingSceneEngine {
     const brakePullIn = p.braking ? Math.min(1, Math.max(0.2, -p.longitudinalG * 0.85)) : 0;
     const speedFovBoost =
       (speedNorm * 11 + speedNorm * speedNorm * 6) * (1 - brakePullIn * 0.65);
-    const nosFovBoost = p.nosActive ? 4.5 : 0;
+    const nosFovBoost = p.nosActive ? 3.2 : 0;
     let targetFov = baseFov + speedFovBoost + nosFovBoost;
 
     if (this.cameraMode === 'cockpit') {
@@ -4637,29 +5331,29 @@ export class RacingSceneEngine {
       // Professional racing chase camera ('chase' | 'close' | 'far')
       const dims = this.getChaseBaseDimensions();
 
-      // Dynamic speed-based pullback: close at low speed, pulled back at medium/high speed, gentle tuck when braking
+      // Tighter dynamic speed-based pullback: keeps car full-frame & slightly closer with clear road ahead
       let speedDistOffset = 0;
       if (speedKmh < 40) {
-        speedDistOffset = -0.65 * (1 - speedKmh / 40);
+        speedDistOffset = -0.35 * (1 - speedKmh / 40);
       } else if (speedKmh < 140) {
-        speedDistOffset = ((speedKmh - 40) / 100) * 1.45;
+        speedDistOffset = ((speedKmh - 40) / 100) * 0.65;
       } else {
-        speedDistOffset = 1.45 + Math.min(1, (speedKmh - 140) / 140) * 1.85;
+        speedDistOffset = 0.65 + Math.min(1, (speedKmh - 140) / 150) * 0.7;
       }
       const accelLagTarget =
-        Math.max(-0.55, Math.min(0.68, p.longitudinalG * 0.58)) + (p.nosActive ? 0.55 : 0);
-      this.camAccelLag += (accelLagTarget - this.camAccelLag) * (1 - Math.exp(-dt * 5.8));
+        Math.max(-0.35, Math.min(0.45, p.longitudinalG * 0.42)) + (p.nosActive ? 0.28 : 0);
+      this.camAccelLag += (accelLagTarget - this.camAccelLag) * (1 - Math.exp(-dt * 6.2));
       const targetDist = Math.max(
-        4.4,
-        dims.dist + speedDistOffset + this.camAccelLag - brakePullIn * 0.45
+        4.3,
+        dims.dist + speedDistOffset + this.camAccelLag - brakePullIn * 0.28
       );
-      this.camDist += (targetDist - this.camDist) * (1 - Math.exp(-dt * 5.2));
+      this.camDist += (targetDist - this.camDist) * (1 - Math.exp(-dt * 5.8));
 
       const targetHeight =
         dims.height +
-        Math.min(0.55, speedNorm * 0.42) +
-        (p.braking ? -0.14 : 0);
-      this.camHeight += (targetHeight - this.camHeight) * (1 - Math.exp(-dt * 5.5));
+        Math.min(0.35, speedNorm * 0.24) +
+        (p.braking ? -0.1 : 0);
+      this.camHeight += (targetHeight - this.camHeight) * (1 - Math.exp(-dt * 6.0));
 
       // Blend vehicle yaw with velocity heading during forward driving so drifts stay cinematic & legible
       let desiredYaw = rYaw;
@@ -4928,6 +5622,10 @@ export class RacingSceneEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
+    if (this.pmremDebounceTimer !== null) {
+      window.clearTimeout(this.pmremDebounceTimer);
+      this.pmremDebounceTimer = null;
+    }
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
@@ -4989,6 +5687,10 @@ export class RacingSceneEngine {
       this.wetReflector.dispose();
       this.wetReflector = null;
     }
+    this.scene.remove(this.nosFxGroup);
+    this.nosConeGeo.dispose();
+    this.nosGlowMat.dispose();
+    this.nosCoreMat.dispose();
     this.dynamicEnvRt?.dispose();
     this.audio.dispose();
     this.pmrem.dispose();

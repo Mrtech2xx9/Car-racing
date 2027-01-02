@@ -6,6 +6,7 @@ import {
   CloudRain,
   Diamond,
   Headphones,
+  Loader2,
   Lock,
   Newspaper,
   Play,
@@ -40,6 +41,7 @@ interface DravyronModalsProps {
   onClaimAchievement?: (id: string, coins: number, diamonds: number) => void;
   onClaimDaily: () => void;
   onMarkNotificationsRead: () => void;
+  launchingPlay?: boolean;
 }
 
 export const NOTIFICATIONS_LIST = [
@@ -59,6 +61,7 @@ export function DravyronModals({
   onClaimAchievement,
   onClaimDaily,
   onMarkNotificationsRead,
+  launchingPlay = false,
 }: DravyronModalsProps) {
   const [tierIdx, setTierIdx] = useState(() => {
     const done = profile.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length;
@@ -100,6 +103,15 @@ export function DravyronModals({
 
   const activeWorld = CAREER_WORLDS[tierIdx] ?? CAREER_WORLDS[0];
 
+  useEffect(() => {
+    if (!modal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modal, onClose]);
+
   if (!modal) return null;
 
   const totalCareerDone = profile.completedCareerIds.filter((id) => id.startsWith('career-lv-')).length;
@@ -109,8 +121,13 @@ export function DravyronModals({
   );
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/78 p-3 sm:p-5">
-      <div className="relative flex max-h-[calc(100dvh-2.5rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-400/35 bg-zinc-950/96 shadow-2xl">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/78 p-3 sm:p-5"
+    >
+      <div className="animate-screen-enter relative flex max-h-[calc(100dvh-2.5rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-400/35 bg-zinc-950/96 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
           <div className="flex items-center gap-2 font-display text-base font-black italic tracking-wider text-amber-300 sm:text-lg">
             {modal === 'career100' && <><Trophy className="h-5 w-5" /> CAREER MODE — 100 LEVELS</>}
@@ -122,8 +139,10 @@ export function DravyronModals({
             {modal === 'currency' && <><Wallet className="h-5 w-5 text-sky-400" /> SHARED WALLET & ECONOMY</>}
           </div>
           <button
+            type="button"
+            aria-label="Close modal"
             onClick={onClose}
-            className="rounded-lg border border-white/15 bg-zinc-900 p-1.5 text-zinc-300 hover:text-white"
+            className="btn-feedback rounded-lg border border-white/15 bg-zinc-900 p-1.5 text-zinc-300 hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
@@ -240,18 +259,24 @@ export function DravyronModals({
                         )}
                       </div>
                       <button
-                        disabled={!unlocked}
+                        type="button"
+                        disabled={!unlocked || launchingPlay}
                         onClick={() => {
                           onClose();
                           onLaunchCareerEvent(ev);
                         }}
-                        className={`flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-display text-[11px] font-bold transition ${
+                        className={`btn-feedback flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-display text-[11px] font-bold transition ${
                           unlocked
                             ? 'bg-gradient-to-r from-red-600 to-amber-500 text-white hover:brightness-110'
                             : 'cursor-not-allowed border border-white/10 bg-zinc-900 text-zinc-500'
                         }`}
                       >
-                        {unlocked ? (
+                        {launchingPlay && unlocked ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            LOADING...
+                          </>
+                        ) : unlocked ? (
                           <>
                             <Play className="h-3 w-3 fill-current" />
                             {completed ? 'REPLAY' : 'RACE'}

@@ -1,43 +1,223 @@
 /**
- * Smart task-based LoadingManager for DRAVYRON RACING.
- * Computes genuine weighted progress across measurable loading tasks (never fakes 100%),
- * deduplicates concurrent asset requests, supports retry after failures, and tracks
- * loaded asset cache entries with bounded LRU metadata.
+ * Genuine Loading, 7-Stage Race Launch & Anti-Freeze Navigation Manager.
+ *
+ * Tracks authentic task completion, completed/total asset counts, honest
+ * indeterminate states, abortable async operations, retry recovery, and
+ * TTL-protected action guards so UI controls never freeze or double-fire.
  */
 
-import pLimit from 'p-limit';
+export type LoadTaskStatus = 'pending' | 'loading' | 'completed' | 'error' | 'cancelled';
 
-export type LoadingTaskStatus = 'pending' | 'loading' | 'done' | 'error';
-
-export interface LoadingTaskState {
+export interface LoadTask {
   id: string;
   label: string;
   weight: number;
-  progress: number; // 0..1
-  status: LoadingTaskStatus;
-  error: string | null;
-  startedAt: number | null;
-  finishedAt: number | null;
+  status: LoadTaskStatus;
+  progress: number; // 0..1 within this task
+  completedItems?: number;
+  totalItems?: number;
+  indeterminate?: boolean;
+  error?: string;
 }
 
 export interface LoadingSnapshot {
-  percent: number; // 0..100 integer
+  percent: number;
+  completedWeight: number;
+  totalWeight: number;
+  completedItems: number;
+  totalItems: number;
+  indeterminate: boolean;
   activeLabel: string;
+  activeTaskId: string | null;
   ready: boolean;
-  hasErrors: boolean;
+  hasError: boolean;
   errorMessage: string | null;
-  tasks: LoadingTaskState[];
+  errorStageId: string | null;
+  cancelled: boolean;
+  tasks: LoadTask[];
 }
 
-export class LoadingManager {
-  private tasks = new Map<string, LoadingTaskState>();
-  private inFlight = new Map<string, Promise<unknown>>();
-  private cacheTimestamps = new Map<string, number>();
-  private maxCacheEntries = 64;
-  private queueLimit = pLimit(2);
-  private listeners = new Set<(snap: LoadingSnapshot) => void>();
+export type RaceLaunchStageId =
+  | 'init'
+  | 'profile'
+  | 'vehicles'
+  | 'track'
+  | 'environment'
+  | 'prepare'
+  | 'ready';
 
-  public subscribe(listener: (snap: LoadingSnapshot) => void): () => void {
+export const RACE_LAUNCH_STAGES: Array<{
+  id: RaceLaunchStageId;
+  label: string;
+  weight: number;
+}> = [
+  { id: 'init', label: '1. INITIALIZING GAME...', weight: 1 },
+  { id: 'profile', label: '2. LOADING PLAYER PROFILE...', weight: 1 },
+  { id: 'vehicles', label: '3. LOADING VEHICLES...', weight: 2 },
+  { id: 'track', label: '4. LOADING RACING TRACK...', weight: 3 },
+  { id: 'environment', label: '5. LOADING ENVIRONMENT...', weight: 3 },
+  { id: 'prepare', label: '6. PREPARING RACE...', weight: 2 },
+  { id: 'ready', label: '7. RACE READY!', weight: 1 },
+];
+
+export type ScreenKind =
+  | 'startup'
+  | 'drive'
+  | 'cars'
+  | 'dealership'
+  | 'multiplayer'
+  | 'career'
+  | 'profile'
+  | 'settings'
+  | 'tracks'
+  | 'modes'
+  | 'daily'
+  | 'admin'
+  | 'collection'
+  | 'weather'
+  | 'prerace'
+  | 'track-import'
+  | 'race';
+
+export interface NavigationGuardState {
+  activeScreen: ScreenKind;
+  transitioningTo: ScreenKind | null;
+  launchingRace: boolean;
+  launchSource: string | null;
+  pendingActions: string[];
+}
+
+type Listener = (snapshot: LoadingSnapshot) => void;
+type NavListener = (state: NavigationGuardState) => void;
+
+export class LoadingManager {
+  private tasks = new Map<string, LoadTask>();
+  private listeners = new Set<Listener>();
+  private readyDelayTimer: ReturnType<typeof setTimeout> | null = null;
+  private delayedReady = false;
+  private cancelled = false;
+  private inflight = new Map<string, Promise<unknown>>();
+  private cachedKeys = new Set<string>();
+
+  public registerTasks(defs: Array<{ id: string; label: string; weight?: number; indeterminate?: boolean }>): void {
+    this.clearTimers();
+    this.delayedReady = false;
+    this.cancelled = false;
+    this.tasks.clear();
+    for (const def of defs) {
+      this.tasks.set(def.id, {
+        id: def.id,
+        label: def.label,
+        weight: Math.max(1, def.weight ?? 1),
+        status: 'pending',
+        progress: 0,
+        indeterminate: def.indeterminate ?? false,
+      });
+    }
+    this.emit();
+  }
+
+  public startTask(
+    id: string,
+    label?: string,
+    options?: { completedItems?: number; totalItems?: number; indeterminate?: boolean }
+  ): void {
+    const task = this.tasks.get(id);
+    if (!task) return;
+    task.status = 'loading';
+    if (label) task.label = label;
+    if (options?.completedItems !== undefined) task.completedItems = options.completedItems;
+    if (options?.totalItems !== undefined) task.totalItems = options.totalItems;
+    if (options?.indeterminate !== undefined) task.indeterminate = options.indeterminate;
+    this.emit();
+  }
+
+  public updateTaskProgress(
+    id: string,
+    progress01: number,
+    label?: string,
+    counts?: { completedItems?: number; totalItems?: number; indeterminate?: boolean }
+  ): void {
+    const task = this.tasks.get(id);
+    if (!task || task.status === 'completed' || task.status === 'cancelled') return;
+    task.status = 'loading';
+    const nextProgress = Number.isFinite(progress01) ? Math.max(0, Math.min(1, progress01)) : 0;
+    task.progress = Math.max(task.progress, nextProgress);
+    if (label) task.label = label;
+    if (counts?.completedItems !== undefined) task.completedItems = counts.completedItems;
+    if (counts?.totalItems !== undefined) task.totalItems = counts.totalItems;
+    if (counts?.indeterminate !== undefined) task.indeterminate = counts.indeterminate;
+    this.emit();
+  }
+
+  public completeTask(id: string, label?: string): void {
+    const task = this.tasks.get(id);
+    if (!task) return;
+    task.status = 'completed';
+    task.progress = 1;
+    task.indeterminate = false;
+    task.error = undefined;
+    if (task.totalItems !== undefined) {
+      task.completedItems = task.totalItems;
+    }
+    if (label) task.label = label;
+    this.checkAllDone();
+    this.emit();
+  }
+
+  public failTask(id: string, error: string): void {
+    this.clearTimers();
+    this.delayedReady = false;
+    const task = this.tasks.get(id);
+    if (!task) return;
+    task.status = 'error';
+    task.indeterminate = false;
+    task.error = error;
+    this.emit();
+  }
+
+  public cancelAll(reason = 'Loading cancelled.'): void {
+    this.clearTimers();
+    this.delayedReady = false;
+    this.cancelled = true;
+    for (const t of this.tasks.values()) {
+      if (t.status === 'pending' || t.status === 'loading') {
+        t.status = 'cancelled';
+        t.indeterminate = false;
+        t.label = reason;
+      }
+    }
+    this.emit();
+  }
+
+  public async runDeduped<T>(key: string, loader: () => Promise<T>): Promise<T> {
+    const existing = this.inflight.get(key) as Promise<T> | undefined;
+    if (existing) return existing;
+    const p = loader()
+      .then((val) => {
+        this.cachedKeys.add(key);
+        return val;
+      })
+      .finally(() => {
+        this.inflight.delete(key);
+      });
+    this.inflight.set(key, p);
+    return p;
+  }
+
+  public getCachedKeys(): string[] {
+    return Array.from(this.cachedKeys);
+  }
+
+  public resetAll(): void {
+    this.clearTimers();
+    this.delayedReady = false;
+    this.cancelled = false;
+    this.tasks.clear();
+    this.emit();
+  }
+
+  public subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     listener(this.getSnapshot());
     return () => {
@@ -45,233 +225,235 @@ export class LoadingManager {
     };
   }
 
-  private emit(): void {
-    const snap = this.getSnapshot();
-    this.listeners.forEach((fn) => {
-      try {
-        fn(snap);
-      } catch {
-        // isolate subscriber errors
-      }
-    });
-  }
-
-  public registerTasks(defs: Array<{ id: string; label: string; weight?: number }>): void {
-    for (const def of defs) {
-      if (!this.tasks.has(def.id)) {
-        this.tasks.set(def.id, {
-          id: def.id,
-          label: def.label,
-          weight: Math.max(0.1, def.weight ?? 1),
-          progress: 0,
-          status: 'pending',
-          error: null,
-          startedAt: null,
-          finishedAt: null,
-        });
-      }
-    }
-    this.emit();
-  }
-
-  public startTask(id: string, label?: string): void {
-    const task = this.tasks.get(id);
-    if (!task) {
-      this.tasks.set(id, {
-        id,
-        label: label ?? id,
-        weight: 1,
-        progress: 0.05,
-        status: 'loading',
-        error: null,
-        startedAt: Date.now(),
-        finishedAt: null,
-      });
-    } else {
-      if (label) task.label = label;
-      task.status = 'loading';
-      task.progress = Math.max(task.progress, 0.05);
-      task.error = null;
-      task.startedAt = task.startedAt ?? Date.now();
-    }
-    this.emit();
-  }
-
-  public setTaskProgress(id: string, fraction01: number, label?: string): void {
-    const task = this.tasks.get(id);
-    if (!task) return;
-    if (label) task.label = label;
-    task.status = fraction01 >= 1 ? 'done' : 'loading';
-    task.progress = Math.max(0, Math.min(1, fraction01));
-    if (fraction01 >= 1) task.finishedAt = Date.now();
-    this.emit();
-  }
-
-  public completeTask(id: string, label?: string): void {
-    const task = this.tasks.get(id);
-    if (!task) {
-      this.tasks.set(id, {
-        id,
-        label: label ?? id,
-        weight: 1,
-        progress: 1,
-        status: 'done',
-        error: null,
-        startedAt: Date.now(),
-        finishedAt: Date.now(),
-      });
-    } else {
-      if (label) task.label = label;
-      task.progress = 1;
-      task.status = 'done';
-      task.error = null;
-      task.finishedAt = Date.now();
-    }
-    this.emit();
-  }
-
-  public failTask(id: string, errorMessage: string): void {
-    const task = this.tasks.get(id);
-    if (!task) {
-      this.tasks.set(id, {
-        id,
-        label: id,
-        weight: 1,
-        progress: 0,
-        status: 'error',
-        error: errorMessage,
-        startedAt: Date.now(),
-        finishedAt: Date.now(),
-      });
-    } else {
-      task.status = 'error';
-      task.error = errorMessage;
-      task.finishedAt = Date.now();
-    }
-    this.emit();
-  }
-
-  public resetTask(id: string): void {
-    const task = this.tasks.get(id);
-    if (!task) return;
-    task.status = 'pending';
-    task.progress = 0;
-    task.error = null;
-    task.startedAt = null;
-    task.finishedAt = null;
-    this.emit();
-  }
-
-  public resetAll(): void {
-    this.tasks.clear();
-    this.emit();
-  }
-
-  /** Deduplicated queued loader: concurrent calls for the same key share one promise. */
-  public async runDeduped<T>(
-    key: string,
-    loader: () => Promise<T>,
-    options?: { queue?: boolean; taskId?: string; label?: string }
-  ): Promise<T> {
-    const existing = this.inFlight.get(key) as Promise<T> | undefined;
-    if (existing) return existing;
-
-    if (options?.taskId) this.startTask(options.taskId, options.label);
-
-    const exec = async (): Promise<T> => {
-      try {
-        const result = await loader();
-        this.markCached(key);
-        if (options?.taskId) this.completeTask(options.taskId);
-        return result;
-      } catch (err) {
-        if (options?.taskId) {
-          this.failTask(
-            options.taskId,
-            err instanceof Error ? err.message : `Failed to load ${options.label ?? key}`
-          );
-        }
-        throw err;
-      } finally {
-        this.inFlight.delete(key);
-      }
-    };
-
-    const promise = options?.queue ? this.queueLimit(exec) : exec();
-    this.inFlight.set(key, promise);
-    return promise;
-  }
-
-  public isInFlight(key: string): boolean {
-    return this.inFlight.has(key);
-  }
-
-  public markCached(key: string): void {
-    this.cacheTimestamps.set(key, Date.now());
-    if (this.cacheTimestamps.size > this.maxCacheEntries) {
-      let oldestKey: string | null = null;
-      let oldestTime = Infinity;
-      this.cacheTimestamps.forEach((ts, k) => {
-        if (ts < oldestTime) {
-          oldestTime = ts;
-          oldestKey = k;
-        }
-      });
-      if (oldestKey) this.cacheTimestamps.delete(oldestKey);
-    }
-  }
-
-  public getCachedKeys(): string[] {
-    return Array.from(this.cacheTimestamps.keys());
-  }
-
   public getSnapshot(): LoadingSnapshot {
     const list = Array.from(this.tasks.values());
-    if (list.length === 0) {
-      return {
-        percent: 0,
-        activeLabel: 'Initializing...',
-        ready: false,
-        hasErrors: false,
-        errorMessage: null,
-        tasks: [],
-      };
-    }
-
     let totalWeight = 0;
-    let doneWeight = 0;
-    let activeTask: LoadingTaskState | null = null;
-    let errorTask: LoadingTaskState | null = null;
-    let allDone = true;
+    let completedWeight = 0;
+    let completedItems = 0;
+    let totalItems = 0;
+    let hasError = false;
+    let errorMessage: string | null = null;
+    let errorStageId: string | null = null;
+    let activeTask: LoadTask | undefined;
+    let allCompleted = list.length > 0;
+    let anyIndeterminate = false;
 
     for (const t of list) {
       totalWeight += t.weight;
-      doneWeight += t.weight * t.progress;
-      if (t.status !== 'done') allDone = false;
-      if (!activeTask && t.status === 'loading') activeTask = t;
-      if (!errorTask && t.status === 'error') errorTask = t;
+      if (t.status === 'completed') {
+        completedWeight += t.weight;
+      } else {
+        allCompleted = false;
+        if (t.status === 'loading') {
+          completedWeight += t.weight * t.progress;
+          if (t.indeterminate) anyIndeterminate = true;
+          if (!activeTask) activeTask = t;
+        }
+      }
+      if (t.totalItems !== undefined && t.totalItems > 0) {
+        totalItems += t.totalItems;
+        completedItems += Math.min(t.totalItems, t.completedItems ?? (t.status === 'completed' ? t.totalItems : 0));
+      }
+      if (t.status === 'error') {
+        hasError = true;
+        if (!errorMessage) {
+          errorMessage = t.error || `${t.label} failed`;
+          errorStageId = t.id;
+        }
+      }
     }
 
-    const rawPct = totalWeight > 0 ? Math.floor((doneWeight / totalWeight) * 100) : 0;
-    // Never report fake 100% while any task is still pending, loading, or failed
-    const percent = allDone ? 100 : Math.min(99, rawPct);
-    const activeLabel = errorTask
-      ? errorTask.error || `Failed: ${errorTask.label}`
-      : activeTask
-        ? activeTask.label
-        : allDone
-          ? 'Ready to race'
-          : list.find((t) => t.status === 'pending')?.label ?? 'Preparing...';
+    if (!activeTask) {
+      activeTask = list.find((t) => t.status === 'pending') ?? list[list.length - 1];
+    }
+
+    const percent =
+      totalWeight > 0 ? Math.min(100, Math.round((completedWeight / totalWeight) * 100)) : 0;
 
     return {
-      percent,
-      activeLabel,
-      ready: allDone && !errorTask,
-      hasErrors: Boolean(errorTask),
-      errorMessage: errorTask?.error ?? null,
+      percent: allCompleted ? 100 : Math.min(99, percent),
+      completedWeight,
+      totalWeight,
+      completedItems,
+      totalItems,
+      indeterminate: anyIndeterminate && !allCompleted && !hasError && !this.cancelled,
+      activeLabel:
+        errorMessage ??
+        activeTask?.label ??
+        (allCompleted ? 'All systems ready' : 'Preparing DRAVYRON RACING...'),
+      activeTaskId: activeTask?.id ?? null,
+      ready: allCompleted && !hasError && !this.cancelled && this.delayedReady,
+      hasError,
+      errorMessage,
+      errorStageId,
+      cancelled: this.cancelled,
       tasks: list.map((t) => ({ ...t })),
     };
+  }
+
+  private checkAllDone(): void {
+    const list = Array.from(this.tasks.values());
+    if (list.length === 0) return;
+    const allCompleted = list.every((t) => t.status === 'completed');
+    if (allCompleted && !this.delayedReady && !this.readyDelayTimer) {
+      this.readyDelayTimer = setTimeout(() => {
+        this.readyDelayTimer = null;
+        this.delayedReady = true;
+        this.emit();
+      }, 120);
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.readyDelayTimer) {
+      clearTimeout(this.readyDelayTimer);
+      this.readyDelayTimer = null;
+    }
+  }
+
+  private emit(): void {
+    const snap = this.getSnapshot();
+    for (const listener of this.listeners) {
+      listener(snap);
+    }
+  }
+}
+
+/**
+ * Coordinates screen navigation, single-flight race launching, cancellation,
+ * and automatic TTL-safe button action guards so UI controls can never freeze.
+ */
+export class NavigationManager {
+  private activeScreen: ScreenKind = 'startup';
+  private transitioningTo: ScreenKind | null = null;
+  private launchingRace = false;
+  private launchSource: string | null = null;
+  private actionLocks = new Map<string, number>();
+  private activeAbortController: AbortController | null = null;
+  private listeners = new Set<NavListener>();
+  private navSequence = 0;
+
+  private now(): number {
+    return typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
+
+  private cleanupExpiredLocks(): void {
+    const t = this.now();
+    for (const [k, exp] of this.actionLocks.entries()) {
+      if (t >= exp) {
+        this.actionLocks.delete(k);
+      }
+    }
+  }
+
+  public getState(): NavigationGuardState {
+    this.cleanupExpiredLocks();
+    return {
+      activeScreen: this.activeScreen,
+      transitioningTo: this.transitioningTo,
+      launchingRace: this.launchingRace,
+      launchSource: this.launchSource,
+      pendingActions: Array.from(this.actionLocks.keys()),
+    };
+  }
+
+  public subscribe(listener: NavListener): () => void {
+    this.listeners.add(listener);
+    listener(this.getState());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    const state = this.getState();
+    for (const fn of this.listeners) {
+      fn(state);
+    }
+  }
+
+  /**
+   * Acquires a keyed action guard with automatic TTL failsafe (default 15s)
+   * so an error or dropped promise can NEVER leave a button permanently dead.
+   */
+  public beginAction(key: string, maxMs = 15000): boolean {
+    this.cleanupExpiredLocks();
+    if (this.actionLocks.has(key)) return false;
+    this.actionLocks.set(key, this.now() + Math.max(200, maxMs));
+    this.emit();
+    return true;
+  }
+
+  public finishAction(key: string): void {
+    if (this.actionLocks.delete(key)) {
+      this.emit();
+    }
+  }
+
+  public isActionPending(key: string): boolean {
+    this.cleanupExpiredLocks();
+    return this.actionLocks.has(key);
+  }
+
+  /**
+   * Safely switch between screens without overlapping or locking out future clicks.
+   * Returns a sequence token for async follow-up work.
+   */
+  public navigateTo(target: ScreenKind): number {
+    this.navSequence++;
+    if (this.activeScreen === target) {
+      this.transitioningTo = null;
+      this.emit();
+      return this.navSequence;
+    }
+    this.activeScreen = target;
+    this.transitioningTo = null;
+    this.emit();
+    return this.navSequence;
+  }
+
+  public beginRaceLaunch(source: string): AbortController | null {
+    this.cleanupExpiredLocks();
+    if (this.launchingRace || this.actionLocks.has('race-launch')) {
+      return null;
+    }
+    const ctrl = new AbortController();
+    this.activeAbortController = ctrl;
+    this.launchingRace = true;
+    this.launchSource = source;
+    this.actionLocks.set('race-launch', this.now() + 45000);
+    this.emit();
+    return ctrl;
+  }
+
+  public cancelRaceLaunch(): void {
+    if (this.activeAbortController && !this.activeAbortController.signal.aborted) {
+      this.activeAbortController.abort();
+    }
+    this.activeAbortController = null;
+    this.launchingRace = false;
+    this.launchSource = null;
+    this.actionLocks.delete('race-launch');
+    this.emit();
+  }
+
+  public finishRaceLaunch(): void {
+    this.activeAbortController = null;
+    this.launchingRace = false;
+    this.launchSource = null;
+    this.actionLocks.delete('race-launch');
+    this.emit();
+  }
+
+  /** Emergency reset used on error recovery or manual exit to ensure zero stuck locks. */
+  public resetAll(): void {
+    this.cancelRaceLaunch();
+    this.actionLocks.clear();
+    this.transitioningTo = null;
+    this.emit();
   }
 }
 
 export const loadingManager = new LoadingManager();
+export const raceLoadingManager = new LoadingManager();
+export const navigationManager = new NavigationManager();
