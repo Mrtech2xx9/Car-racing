@@ -1992,19 +1992,19 @@ async function startServer() {
     );
     if (!hasAnyEnv) return undefined;
 
-    const androidTestMode = process.env.ADMOB_TEST_MODE !== 'false';
-    const bannerUnit = process.env.ADMOB_BANNER_UNIT_ID || '';
-    const adaptiveUnit = process.env.ADMOB_ADAPTIVE_BANNER_UNIT_ID || bannerUnit;
-    const nativeUnit = process.env.ADMOB_NATIVE_UNIT_ID || '';
-    const interstitialUnit = process.env.ADMOB_INTERSTITIAL_UNIT_ID || '';
-    const rewardedUnit = process.env.ADMOB_REWARDED_UNIT_ID || '';
-    const appOpenUnit = process.env.ADMOB_APP_OPEN_UNIT_ID || '';
+    const androidTestMode = (process.env.ADMOB_TEST_MODE || '').trim().toLowerCase() !== 'false';
+    const bannerUnit = (process.env.ADMOB_BANNER_UNIT_ID || '').trim();
+    const adaptiveUnit = (process.env.ADMOB_ADAPTIVE_BANNER_UNIT_ID || '').trim() || bannerUnit;
+    const nativeUnit = (process.env.ADMOB_NATIVE_UNIT_ID || '').trim();
+    const interstitialUnit = (process.env.ADMOB_INTERSTITIAL_UNIT_ID || '').trim();
+    const rewardedUnit = (process.env.ADMOB_REWARDED_UNIT_ID || '').trim();
+    const appOpenUnit = (process.env.ADMOB_APP_OPEN_UNIT_ID || '').trim();
 
     return {
       android: {
-        enabled: process.env.ADMOB_ENABLED === 'true',
+        enabled: (process.env.ADMOB_ENABLED || '').trim().toLowerCase() === 'true',
         testMode: androidTestMode,
-        appId: process.env.ADMOB_APP_ID || 'ca-app-pub-3940256099942547~3347511713',
+        appId: (process.env.ADMOB_APP_ID || '').trim() || 'ca-app-pub-3940256099942547~3347511713',
         maxAdContentRating: 'PG',
         tagForChildDirectedTreatment: false,
         tagForUnderAgeOfConsent: false,
