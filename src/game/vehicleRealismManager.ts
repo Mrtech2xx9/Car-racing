@@ -841,12 +841,12 @@ class VehicleRealismEnhancementManager {
           targetMat.envMapIntensity = Math.min(targetMat.envMapIntensity || 1.15, 1.3);
         } else if (role === 'glass') {
           // Preserve original glass tint & transparency; enhance automotive glazing reflection & IOR
-          targetMat.roughness = Math.min(snap.roughness ?? 0.05, 0.03);
-          targetMat.metalness = Math.max(snap.metalness ?? 0.12, 0.18);
-          targetMat.envMapIntensity = 2.45;
+          targetMat.roughness = Math.min(snap.roughness ?? 0.04, 0.02);
+          targetMat.metalness = Math.max(snap.metalness ?? 0.14, 0.22);
+          targetMat.envMapIntensity = 2.95;
           if (phys) {
             phys.clearcoat = 1.0;
-            phys.clearcoatRoughness = 0.015;
+            phys.clearcoatRoughness = 0.009;
             phys.ior = 1.52;
             phys.reflectivity = 1.0;
           }
@@ -856,22 +856,22 @@ class VehicleRealismEnhancementManager {
           if (!reflectiveMaterials.includes(targetMat)) reflectiveMaterials.push(targetMat);
         } else if (role === 'headlight') {
           // Preserve original headlight design & emissive maps; crisp polycarbonate lens gloss
-          targetMat.roughness = Math.min(snap.roughness ?? 0.12, 0.06);
-          targetMat.envMapIntensity = 2.0;
+          targetMat.roughness = Math.min(snap.roughness ?? 0.1, 0.04);
+          targetMat.envMapIntensity = 2.45;
           if (phys) {
             phys.clearcoat = 1.0;
-            phys.clearcoatRoughness = 0.03;
+            phys.clearcoatRoughness = 0.018;
             phys.ior = 1.56;
           }
           if (!headlightMaterials.includes(targetMat)) headlightMaterials.push(targetMat);
           if (!reflectiveMaterials.includes(targetMat)) reflectiveMaterials.push(targetMat);
         } else if (role === 'taillight') {
           // Preserve original taillight shape & red/amber lens tint
-          targetMat.roughness = Math.min(snap.roughness ?? 0.14, 0.08);
-          targetMat.envMapIntensity = 1.85;
+          targetMat.roughness = Math.min(snap.roughness ?? 0.12, 0.06);
+          targetMat.envMapIntensity = 2.2;
           if (phys) {
             phys.clearcoat = 1.0;
-            phys.clearcoatRoughness = 0.035;
+            phys.clearcoatRoughness = 0.022;
           }
           if (!taillightMaterials.includes(targetMat)) taillightMaterials.push(targetMat);
           if (!reflectiveMaterials.includes(targetMat)) reflectiveMaterials.push(targetMat);
@@ -895,15 +895,15 @@ class VehicleRealismEnhancementManager {
           }
           if (!reflectiveMaterials.includes(targetMat)) reflectiveMaterials.push(targetMat);
         } else if (role === 'chrome_metal') {
-          targetMat.metalness = Math.max(snap.metalness ?? 0.9, 0.98);
-          targetMat.roughness = Math.min(snap.roughness ?? 0.1, 0.04);
-          targetMat.envMapIntensity = 2.65;
+          targetMat.metalness = Math.max(snap.metalness ?? 0.92, 0.98);
+          targetMat.roughness = Math.min(snap.roughness ?? 0.08, 0.025);
+          targetMat.envMapIntensity = 3.2;
           if (!reflectiveMaterials.includes(targetMat)) reflectiveMaterials.push(targetMat);
         } else if (role === 'brushed_metal') {
           // Preserve original rim design & color (silver, gold, black, bronze!)
-          targetMat.metalness = Math.max(snap.metalness ?? 0.78, 0.9);
-          targetMat.roughness = Math.max(0.1, Math.min(snap.roughness ?? 0.22, 0.22));
-          targetMat.envMapIntensity = 2.25;
+          targetMat.metalness = Math.max(snap.metalness ?? 0.82, 0.94);
+          targetMat.roughness = Math.max(0.08, Math.min(snap.roughness ?? 0.18, 0.16));
+          targetMat.envMapIntensity = 2.75;
           if (!reflectiveMaterials.includes(targetMat)) reflectiveMaterials.push(targetMat);
         } else if (role === 'carbon_fiber') {
           targetMat.metalness = Math.max(snap.metalness ?? 0.25, 0.32);
@@ -958,42 +958,42 @@ class VehicleRealismEnhancementManager {
               phys.iridescence = 0;
             }
           } else if (finish === 'pearl') {
-            targetMat.roughness = Math.min(snap.roughness ?? 0.16, 0.11);
-            targetMat.metalness = Math.max(snap.metalness ?? 0.44, 0.48);
-            targetMat.envMapIntensity = 2.58;
+            targetMat.roughness = Math.min(snap.roughness ?? 0.14, 0.08);
+            targetMat.metalness = Math.max(snap.metalness ?? 0.46, 0.52);
+            targetMat.envMapIntensity = 3.2;
             if (phys) {
               phys.clearcoat = 1.0;
-              phys.clearcoatRoughness = 0.014;
-              phys.ior = 1.54;
+              phys.clearcoatRoughness = 0.008;
+              phys.ior = 1.56;
               phys.reflectivity = 1.0;
               phys.specularIntensity = 1.0;
               phys.specularColor.setHex(0xffffff);
-              phys.iridescence = Math.max(snap.iridescence ?? 0, 0.28);
-              phys.iridescenceIOR = 1.4;
-              phys.iridescenceThicknessRange = [160, 390];
+              phys.iridescence = Math.max(snap.iridescence ?? 0, 0.34);
+              phys.iridescenceIOR = 1.42;
+              phys.iridescenceThicknessRange = [160, 410];
             }
           } else if (finish === 'metallic') {
-            // Preserve exact metallic level & shade while enriching clearcoat reflection depth
-            targetMat.roughness = Math.min(snap.roughness ?? 0.18, 0.12);
-            targetMat.metalness = Math.max(snap.metalness ?? 0.65, 0.68);
-            targetMat.envMapIntensity = 2.6;
+            // Preserve exact metallic level & shade while enriching mirror clearcoat depth
+            targetMat.roughness = Math.min(snap.roughness ?? 0.16, 0.09);
+            targetMat.metalness = Math.max(snap.metalness ?? 0.68, 0.72);
+            targetMat.envMapIntensity = 3.25;
             if (phys) {
               phys.clearcoat = 1.0;
-              phys.clearcoatRoughness = Math.min(snap.clearcoatRoughness ?? 0.025, 0.016);
-              phys.ior = 1.54;
+              phys.clearcoatRoughness = Math.min(snap.clearcoatRoughness ?? 0.02, 0.009);
+              phys.ior = 1.56;
               phys.reflectivity = 1.0;
               phys.specularIntensity = 1.0;
               phys.specularColor.setHex(0xffffff);
             }
           } else {
-            // Gloss automotive basecoat + mirror clearcoat
-            targetMat.roughness = Math.min(snap.roughness ?? 0.15, 0.09);
-            targetMat.metalness = Math.max(snap.metalness ?? 0.24, 0.26);
-            targetMat.envMapIntensity = 2.5;
+            // Gloss automotive basecoat + deep wet-look showroom clearcoat
+            targetMat.roughness = Math.min(snap.roughness ?? 0.13, 0.07);
+            targetMat.metalness = Math.max(snap.metalness ?? 0.28, 0.3);
+            targetMat.envMapIntensity = 3.15;
             if (phys) {
               phys.clearcoat = 1.0;
-              phys.clearcoatRoughness = Math.min(snap.clearcoatRoughness ?? 0.025, 0.016);
-              phys.ior = 1.54;
+              phys.clearcoatRoughness = Math.min(snap.clearcoatRoughness ?? 0.02, 0.009);
+              phys.ior = 1.56;
               phys.reflectivity = 1.0;
               phys.specularIntensity = 1.0;
               phys.specularColor.setHex(0xffffff);

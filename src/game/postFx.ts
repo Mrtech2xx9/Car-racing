@@ -308,18 +308,18 @@ export function buildProceduralSkyEnvTexture(
         sky += mix(uSunColor * 0.58, vec3(0.48, 0.54, 0.7), uNight) * band;
 
         // Sharp horizon specular ribbon for realistic curved body-panel reflections
-        float horizonLine = exp(-abs(d.y - 0.012) * 34.0);
-        sky += mix(uHorizon * 0.82 + uSunColor * 0.35, vec3(0.32, 0.38, 0.52), uNight) * horizonLine;
+        float horizonLine = exp(-abs(d.y - 0.012) * 30.0);
+        sky += mix(uHorizon * 0.95 + uSunColor * 0.42, vec3(0.38, 0.45, 0.62), uNight) * horizonLine;
 
         float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-        float sunDisc = smoothstep(0.9945, 0.9992, sunDot) * 11.0 * (1.0 - uNight * 0.85);
-        float sunGlow = pow(sunDot, 22.0) * 1.35 * (1.0 - uNight * 0.7);
+        float sunDisc = smoothstep(0.994, 0.9992, sunDot) * 14.5 * (1.0 - uNight * 0.85);
+        float sunGlow = pow(sunDot, 18.0) * 1.75 * (1.0 - uNight * 0.7);
         sky += uSunColor * (sunDisc + sunGlow);
 
         if (uNight > 0.1) {
           float az = atan(d.z, d.x);
           float lamps = pow(max(0.0, sin(az * 6.0)), 14.0) * exp(-abs(d.y - 0.12) * 16.0);
-          sky += vec3(1.35, 1.05, 0.65) * lamps * uNight * 2.25;
+          sky += vec3(1.5, 1.15, 0.72) * lamps * uNight * 2.55;
         }
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -328,33 +328,41 @@ export function buildProceduralSkyEnvTexture(
   const dome = new THREE.Mesh(domeGeo, domeMat);
   envScene.add(dome);
 
-  // Overhead twin architectural HDR reflection strips + angled side bounce ribs for showroom/track clearcoat sweep
-  const stripGeo = new THREE.PlaneGeometry(22, 3.2);
+  // Overhead twin architectural HDR reflection strips + 4-sided flank bounce ribs
+  // so curved hoods, roofs, rear haunches, AND side doors catch crisp liquid reflections
+  const stripGeo = new THREE.PlaneGeometry(24, 3.6);
   const stripMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1, 0.99, 0.96).multiplyScalar(2.25 - nightAmount * 1.05),
+    color: new THREE.Color(1, 0.995, 0.97).multiplyScalar(3.0 - nightAmount * 1.25),
     side: THREE.DoubleSide,
   });
   const stripL = new THREE.Mesh(stripGeo, stripMat);
-  stripL.position.set(-7.5, 17, 0);
+  stripL.position.set(-7.5, 16.5, 0);
   stripL.rotation.x = Math.PI / 2;
   stripL.rotation.y = 0.22;
   const stripR = new THREE.Mesh(stripGeo, stripMat);
-  stripR.position.set(7.5, 17, 0);
+  stripR.position.set(7.5, 16.5, 0);
   stripR.rotation.x = Math.PI / 2;
   stripR.rotation.y = -0.22;
 
-  const horizonBounceGeo = new THREE.PlaneGeometry(34, 2.2);
+  const horizonBounceGeo = new THREE.PlaneGeometry(36, 2.5);
   const horizonBounceMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(0.85, 0.92, 1.0).multiplyScalar(1.35 - nightAmount * 0.6),
+    color: new THREE.Color(0.9, 0.95, 1.0).multiplyScalar(1.85 - nightAmount * 0.75),
     side: THREE.DoubleSide,
   });
   const sideBounceA = new THREE.Mesh(horizonBounceGeo, horizonBounceMat);
-  sideBounceA.position.set(0, 6.5, 22);
+  sideBounceA.position.set(0, 6.2, 22);
   const sideBounceB = new THREE.Mesh(horizonBounceGeo, horizonBounceMat);
-  sideBounceB.position.set(0, 6.5, -22);
-  envScene.add(stripL, stripR, sideBounceA, sideBounceB);
+  sideBounceB.position.set(0, 6.2, -22);
+  // Lateral flank reflection ribbons (+X / -X) for side doors & rear fenders during racing
+  const flankBounceL = new THREE.Mesh(horizonBounceGeo, horizonBounceMat);
+  flankBounceL.position.set(-22, 5.2, 0);
+  flankBounceL.rotation.y = Math.PI / 2;
+  const flankBounceR = new THREE.Mesh(horizonBounceGeo, horizonBounceMat);
+  flankBounceR.position.set(22, 5.2, 0);
+  flankBounceR.rotation.y = -Math.PI / 2;
+  envScene.add(stripL, stripR, sideBounceA, sideBounceB, flankBounceL, flankBounceR);
 
-  const rt = pmrem.fromScene(envScene, 0.015);
+  const rt = pmrem.fromScene(envScene, 0.012);
   domeGeo.dispose();
   domeMat.dispose();
   stripGeo.dispose();

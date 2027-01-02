@@ -17,6 +17,12 @@ import {
 } from './vehicleRealismManager';
 import { getCachedAssetBlobUrl } from './globalAssetCache';
 
+/**
+ * Uniform real-life visual scale multiplier applied to both procedural and GLB cars
+ * (4.55m -> ~5.64m) for bold, authentic road presence without proportion distortion.
+ */
+export const REAL_CAR_VISUAL_SCALE = 1.24;
+
 export interface CarRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
@@ -174,22 +180,22 @@ export function createGtCarRig(
     return m;
   };
 
-  // Mirror-gloss automotive basecoat + clearcoat with metallic flake depth
+  // Mirror-gloss automotive basecoat + deep wet-look showroom clearcoat with metallic flake depth
   const paintMaterial = trackMat(
     new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(colorHex),
-      metalness: 0.32,
-      roughness: 0.11,
+      metalness: 0.36,
+      roughness: 0.08,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.016,
-      ior: 1.54,
+      clearcoatRoughness: 0.009,
+      ior: 1.56,
       specularIntensity: 1.0,
       specularColor: new THREE.Color(0xffffff),
-      iridescence: 0.1,
-      iridescenceIOR: 1.36,
-      iridescenceThicknessRange: [120, 320],
+      iridescence: 0.14,
+      iridescenceIOR: 1.38,
+      iridescenceThicknessRange: [140, 360],
       reflectivity: 1.0,
-      envMapIntensity: 2.55,
+      envMapIntensity: 3.15,
     })
   );
 
@@ -214,14 +220,14 @@ export function createGtCarRig(
 
   const glassMat = trackMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0x0b172a,
-      metalness: 0.22,
-      roughness: 0.028,
+      color: 0x091526,
+      metalness: 0.24,
+      roughness: 0.02,
       ior: 1.52,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.015,
+      clearcoatRoughness: 0.009,
       reflectivity: 1.0,
-      envMapIntensity: 2.5,
+      envMapIntensity: 2.95,
     })
   );
 
@@ -239,10 +245,10 @@ export function createGtCarRig(
 
   const rimMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      metalness: 0.96,
-      roughness: 0.11,
-      envMapIntensity: 2.3,
+      color: 0xe8eef6,
+      metalness: 0.98,
+      roughness: 0.08,
+      envMapIntensity: 2.8,
     })
   );
 
@@ -312,7 +318,9 @@ export function createGtCarRig(
   const shadowPlane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.95, 5.45)), shadowMat);
   shadowPlane.rotation.x = -Math.PI / 2;
   shadowPlane.position.y = 0.035;
+  shadowPlane.scale.setScalar(REAL_CAR_VISUAL_SCALE);
   root.add(shadowPlane);
+  bodyGroup.scale.setScalar(REAL_CAR_VISUAL_SCALE);
 
   const floor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.08, 0.14, 4.46)), carbonMat);
   floor.position.set(0, 0.24, 0.02);
@@ -497,7 +505,8 @@ export function createGtCarRig(
   const rimHubs: THREE.Mesh[] = [];
   const makeWheel = (x: number, z: number, front: boolean) => {
     const pivot = new THREE.Group();
-    pivot.position.set(x, 0.35, z);
+    pivot.position.set(x * REAL_CAR_VISUAL_SCALE, 0.35 * REAL_CAR_VISUAL_SCALE, z * REAL_CAR_VISUAL_SCALE);
+    pivot.scale.setScalar(REAL_CAR_VISUAL_SCALE);
     root.add(pivot);
 
     const spinMesh = new THREE.Mesh(tireGeo, tireMat);
@@ -566,10 +575,10 @@ export function createGtCarRig(
       wRL.spinMesh.rotation.x = wheelSpin;
       wRR.spinMesh.rotation.x = wheelSpin;
       if (wheelTravel) {
-        wFL.pivot.position.y = 0.35 + wheelTravel[0];
-        wFR.pivot.position.y = 0.35 + wheelTravel[1];
-        wRL.pivot.position.y = 0.35 + wheelTravel[2];
-        wRR.pivot.position.y = 0.35 + wheelTravel[3];
+        wFL.pivot.position.y = (0.35 + wheelTravel[0]) * REAL_CAR_VISUAL_SCALE;
+        wFR.pivot.position.y = (0.35 + wheelTravel[1]) * REAL_CAR_VISUAL_SCALE;
+        wRL.pivot.position.y = (0.35 + wheelTravel[2]) * REAL_CAR_VISUAL_SCALE;
+        wRR.pivot.position.y = (0.35 + wheelTravel[3]) * REAL_CAR_VISUAL_SCALE;
       }
       if (tireLoad) {
         const s0 = Math.max(0.94, Math.min(1.06, 1 - (tireLoad[0] - 1) * 0.08));
@@ -938,7 +947,7 @@ function buildRigFromObject(
   const rawBox = new THREE.Box3().setFromObject(loadedObj);
   const rawSize = rawBox.getSize(new THREE.Vector3());
   const maxHoriz = Math.max(rawSize.x, rawSize.z, 0.001);
-  const baseNormalizeScale = 4.55 / maxHoriz;
+  const baseNormalizeScale = (4.55 * REAL_CAR_VISUAL_SCALE) / maxHoriz;
 
   const nodeMap = new Map<string, THREE.Object3D>();
   const availableNodeNames: string[] = [];
@@ -1025,18 +1034,20 @@ function buildRigFromObject(
   const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
   shadowPlane.rotation.x = -Math.PI / 2;
   shadowPlane.position.y = 0.04;
+  shadowPlane.scale.setScalar(REAL_CAR_VISUAL_SCALE);
   root.add(shadowPlane);
 
   const brakeBarGeo = new THREE.BoxGeometry(1.4, 0.06, 0.05);
   const brakeBar = new THREE.Mesh(brakeBarGeo, brakeLightMat);
-  brakeBar.position.set(0, 0.68, -2.2);
+  brakeBar.position.set(0, 0.68 * REAL_CAR_VISUAL_SCALE, -2.2 * REAL_CAR_VISUAL_SCALE);
+  brakeBar.scale.setScalar(REAL_CAR_VISUAL_SCALE);
   bodyGroup.add(brakeBar);
 
   let headlightBeam: THREE.SpotLight | null = null;
   let volumetricHeadlights: HeadlightVolumetricRig | null = null;
   if (isPlayer) {
     headlightBeam = new THREE.SpotLight(0xfff7e6, 0, 120, Math.PI / 5.2, 0.55, 1.25);
-    headlightBeam.position.set(0, 0.82, 2.1);
+    headlightBeam.position.set(0, 0.82 * REAL_CAR_VISUAL_SCALE, 2.1 * REAL_CAR_VISUAL_SCALE);
     const target = new THREE.Object3D();
     target.position.set(0, 0.1, 24);
     bodyGroup.add(target);
@@ -1063,6 +1074,7 @@ function buildRigFromObject(
   const neonStrip = new THREE.Mesh(neonGeo, neonMat);
   neonStrip.rotation.x = -Math.PI / 2;
   neonStrip.position.y = 0.08;
+  neonStrip.scale.setScalar(REAL_CAR_VISUAL_SCALE);
   neonStrip.visible = false;
   if (isPlayer) root.add(neonStrip);
 
@@ -1236,50 +1248,50 @@ function buildRigFromObject(
           mat.iridescence = 0;
         }
       } else if (finish === 'metallic') {
-        mat.roughness = 0.14;
-        mat.metalness = 0.82;
-        mat.envMapIntensity = 2.6;
+        mat.roughness = 0.1;
+        mat.metalness = 0.84;
+        mat.envMapIntensity = 3.25;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
           mat.clearcoat = 1.0;
-          mat.clearcoatRoughness = 0.016;
-          mat.ior = 1.54;
-          mat.specularIntensity = 1.0;
-          mat.iridescence = 0.14;
-          mat.iridescenceIOR = 1.34;
-        }
-      } else if (finish === 'premium') {
-        mat.roughness = 0.08;
-        mat.metalness = 0.9;
-        mat.envMapIntensity = 2.75;
-        if (mat instanceof THREE.MeshPhysicalMaterial) {
-          mat.clearcoat = 1.0;
-          mat.clearcoatRoughness = 0.012;
+          mat.clearcoatRoughness = 0.009;
           mat.ior = 1.56;
           mat.specularIntensity = 1.0;
-          mat.iridescence = 0.35;
-          mat.iridescenceIOR = 1.4;
+          mat.iridescence = 0.18;
+          mat.iridescenceIOR = 1.36;
+        }
+      } else if (finish === 'premium') {
+        mat.roughness = 0.06;
+        mat.metalness = 0.92;
+        mat.envMapIntensity = 3.35;
+        if (mat instanceof THREE.MeshPhysicalMaterial) {
+          mat.clearcoat = 1.0;
+          mat.clearcoatRoughness = 0.008;
+          mat.ior = 1.58;
+          mat.specularIntensity = 1.0;
+          mat.iridescence = 0.38;
+          mat.iridescenceIOR = 1.42;
           mat.iridescenceThicknessRange = [180, 420];
         }
       } else if (finish === 'standard') {
-        mat.roughness = 0.34;
-        mat.metalness = 0.18;
-        mat.envMapIntensity = 1.5;
+        mat.roughness = 0.3;
+        mat.metalness = 0.2;
+        mat.envMapIntensity = 1.75;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
-          mat.clearcoat = 0.65;
-          mat.clearcoatRoughness = 0.08;
+          mat.clearcoat = 0.72;
+          mat.clearcoatRoughness = 0.06;
           mat.iridescence = 0;
         }
       } else {
-        // gloss default
-        mat.roughness = 0.1;
-        mat.metalness = 0.32;
-        mat.envMapIntensity = 2.55;
+        // gloss default — deep wet-look showroom clearcoat
+        mat.roughness = 0.075;
+        mat.metalness = 0.34;
+        mat.envMapIntensity = 3.15;
         if (mat instanceof THREE.MeshPhysicalMaterial) {
           mat.clearcoat = 1.0;
-          mat.clearcoatRoughness = 0.016;
-          mat.ior = 1.54;
+          mat.clearcoatRoughness = 0.009;
+          mat.ior = 1.56;
           mat.specularIntensity = 1.0;
-          mat.iridescence = 0.08;
+          mat.iridescence = 0.12;
         }
       }
       mat.needsUpdate = true;

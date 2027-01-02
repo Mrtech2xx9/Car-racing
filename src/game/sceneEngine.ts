@@ -25,6 +25,7 @@ import {
 } from './graphicsManager';
 import {
   CarRig,
+  REAL_CAR_VISUAL_SCALE,
   disposeCarTemplateCache,
   getCarTemplateCacheStats,
   instantiateCarRigFromTemplate,
@@ -1788,10 +1789,11 @@ export class RacingSceneEngine {
   }
 
   private getChaseBaseDimensions(): { dist: number; height: number } {
-    if (this.cameraMode === 'close') return { dist: 5.0, height: 1.98 };
-    if (this.cameraMode === 'far') return { dist: 10.8, height: 3.65 };
-    const dist = Math.max(4.8, Math.min(12.0, this.graphics.chaseDistance || 6.8));
-    return { dist, height: 2.28 + (dist - 6.8) * 0.16 };
+    if (this.cameraMode === 'close') return { dist: 5.75, height: 2.22 };
+    if (this.cameraMode === 'far') return { dist: 11.6, height: 3.95 };
+    const userDist = Math.max(4.8, Math.min(12.0, this.graphics.chaseDistance || 6.8));
+    // Add slight breathing room matched to the 1.24x real-car scale so the full car gleams heroically
+    return { dist: userDist + 0.65, height: 2.52 + (userDist - 6.8) * 0.16 };
   }
 
   private snapChaseCamera(): void {
@@ -4711,12 +4713,15 @@ export class RacingSceneEngine {
     const emitScale = this.smoke.getEmissionScale() * smokeMul;
     const isWet = this.weather.rain > 0.22;
 
-    const rlX = p.x - fx * 1.52 + rx * 0.92;
-    const rlY = p.y + 0.24;
-    const rlZ = p.z - fz * 1.52 + rz * 0.92;
-    const rrX = p.x - fx * 1.52 - rx * 0.92;
-    const rrY = p.y + 0.24;
-    const rrZ = p.z - fz * 1.52 - rz * 0.92;
+    const rearBack = 1.52 * REAL_CAR_VISUAL_SCALE;
+    const rearSide = 0.92 * REAL_CAR_VISUAL_SCALE;
+    const rearY = p.y + 0.24 * REAL_CAR_VISUAL_SCALE;
+    const rlX = p.x - fx * rearBack + rx * rearSide;
+    const rlY = rearY;
+    const rlZ = p.z - fz * rearBack + rz * rearSide;
+    const rrX = p.x - fx * rearBack - rx * rearSide;
+    const rrY = rearY;
+    const rrZ = p.z - fz * rearBack - rz * rearSide;
     const jumpDist = this.prevWheelValid ? Math.hypot(rlX - this.prevRearL.x, rlZ - this.prevRearL.z) : 99;
     const validTrail = this.prevWheelValid && jumpDist < 12;
 
@@ -4789,11 +4794,13 @@ export class RacingSceneEngine {
       }
 
       // 3) Dual rear exhaust gas, upshift carbon pop, and icy cyan NOS vapor
-      const exX1 = p.x - fx * 2.15 + rx * 0.56;
-      const exZ1 = p.z - fz * 2.15 + rz * 0.56;
-      const exX2 = p.x - fx * 2.15 - rx * 0.56;
-      const exZ2 = p.z - fz * 2.15 - rz * 0.56;
-      const exY = p.y + 0.34;
+      const exBack = 2.15 * REAL_CAR_VISUAL_SCALE;
+      const exSide = 0.56 * REAL_CAR_VISUAL_SCALE;
+      const exX1 = p.x - fx * exBack + rx * exSide;
+      const exZ1 = p.z - fz * exBack + rz * exSide;
+      const exX2 = p.x - fx * exBack - rx * exSide;
+      const exZ2 = p.z - fz * exBack - rz * exSide;
+      const exY = p.y + 0.34 * REAL_CAR_VISUAL_SCALE;
       if (p.gear !== this.prevGear && p.gear > this.prevGear && speedKmh > 25 && controls.throttle > 0.3) {
         this.smoke.spawn('shift', exX1, exY, exZ1, p.vx * 0.2 - fx * 5.2, 0.35, p.vz * 0.2 - fz * 5.2, 1.0);
         this.smoke.spawn('shift', exX2, exY, exZ2, p.vx * 0.2 - fx * 5.2, 0.35, p.vz * 0.2 - fz * 5.2, 1.0);
@@ -4810,21 +4817,25 @@ export class RacingSceneEngine {
         const rFx = Math.sin(this.renderPlayerYaw);
         const rFz = Math.cos(this.renderPlayerYaw);
         const flicker = 0.88 + Math.sin(this.elapsed * 58) * 0.14 + Math.random() * 0.08;
-        const lenScale = this.nosGlowLevel * (0.95 + Math.min(0.65, speedKmh / 240)) * flicker;
-        this.nosConeL.position.set(0.54, 0.34, -2.18);
-        this.nosConeR.position.set(-0.54, 0.34, -2.18);
-        this.nosCoreL.position.set(0.54, 0.34, -2.16);
-        this.nosCoreR.position.set(-0.54, 0.34, -2.16);
-        this.nosConeL.scale.set(0.95 * this.nosGlowLevel, 0.95 * this.nosGlowLevel, lenScale);
-        this.nosConeR.scale.set(0.95 * this.nosGlowLevel, 0.95 * this.nosGlowLevel, lenScale);
-        this.nosCoreL.scale.set(0.45 * this.nosGlowLevel, 0.45 * this.nosGlowLevel, lenScale * 0.68);
-        this.nosCoreR.scale.set(0.45 * this.nosGlowLevel, 0.45 * this.nosGlowLevel, lenScale * 0.68);
+        const flameSize = 1.08 * this.nosGlowLevel;
+        const lenScale = this.nosGlowLevel * (1.08 + Math.min(0.7, speedKmh / 240)) * flicker;
+        const coneX = 0.54 * REAL_CAR_VISUAL_SCALE;
+        const coneY = 0.34 * REAL_CAR_VISUAL_SCALE;
+        const coneZ = -2.18 * REAL_CAR_VISUAL_SCALE;
+        this.nosConeL.position.set(coneX, coneY, coneZ);
+        this.nosConeR.position.set(-coneX, coneY, coneZ);
+        this.nosCoreL.position.set(coneX, coneY, coneZ + 0.02);
+        this.nosCoreR.position.set(-coneX, coneY, coneZ + 0.02);
+        this.nosConeL.scale.set(flameSize, flameSize, lenScale);
+        this.nosConeR.scale.set(flameSize, flameSize, lenScale);
+        this.nosCoreL.scale.set(0.5 * flameSize, 0.5 * flameSize, lenScale * 0.68);
+        this.nosCoreR.scale.set(0.5 * flameSize, 0.5 * flameSize, lenScale * 0.68);
         this.nosGlowMat.opacity = Math.min(0.78, this.nosGlowLevel * 0.72 * flicker);
         this.nosCoreMat.opacity = Math.min(0.95, this.nosGlowLevel * 0.92 * flicker);
         this.nosLight.position.set(
-          this.renderPlayerX - rFx * 2.6,
-          this.renderPlayerY + 0.42,
-          this.renderPlayerZ - rFz * 2.6
+          this.renderPlayerX - rFx * (2.6 * REAL_CAR_VISUAL_SCALE),
+          this.renderPlayerY + 0.42 * REAL_CAR_VISUAL_SCALE,
+          this.renderPlayerZ - rFz * (2.6 * REAL_CAR_VISUAL_SCALE)
         );
         this.nosLight.intensity = this.nosGlowLevel * 7.5 * flicker;
       } else {
@@ -5515,22 +5526,22 @@ export class RacingSceneEngine {
         grp.add(sideStripL, sideStripR);
 
         if (!this.isSoftwareGl) {
-          const topArea = new THREE.RectAreaLight(0xfffaf2, 5.2, 6.6, 4.4);
+          const topArea = new THREE.RectAreaLight(0xfffaf2, 6.2, 7.2, 4.8);
           topArea.position.set(0, 6.75, 0);
           topArea.lookAt(0, 0, 0);
-          const sideAreaL = new THREE.RectAreaLight(0xdbeafe, 3.6, 5.4, 1.5);
-          sideAreaL.position.set(-7.2, 2.4, 1.2);
-          sideAreaL.lookAt(0, 0.7, 0);
-          const sideAreaR = new THREE.RectAreaLight(0xffedd5, 3.2, 5.4, 1.5);
-          sideAreaR.position.set(7.2, 2.4, -1.2);
-          sideAreaR.lookAt(0, 0.7, 0);
+          const sideAreaL = new THREE.RectAreaLight(0xdbeafe, 4.4, 6.0, 1.8);
+          sideAreaL.position.set(-7.2, 2.5, 1.2);
+          sideAreaL.lookAt(0, 0.85, 0);
+          const sideAreaR = new THREE.RectAreaLight(0xffedd5, 3.9, 6.0, 1.8);
+          sideAreaR.position.set(7.2, 2.5, -1.2);
+          sideAreaR.lookAt(0, 0.85, 0);
           grp.add(topArea, sideAreaL, sideAreaR);
         }
 
-        const keySpot = new THREE.PointLight(0xfff6e8, 3.0, 24, 1.4);
-        keySpot.position.set(3.2, 5.4, 3.6);
-        const rimFill = new THREE.PointLight(0xc7dcff, 1.85, 22, 1.5);
-        rimFill.position.set(-4.2, 3.4, -3.8);
+        const keySpot = new THREE.PointLight(0xfff6e8, 3.6, 26, 1.35);
+        keySpot.position.set(3.4, 5.6, 3.8);
+        const rimFill = new THREE.PointLight(0xc7dcff, 2.35, 24, 1.45);
+        rimFill.position.set(-4.4, 3.6, -4.0);
 
         grp.add(floorMesh, aoDisc, base, bevelRing, coveRing, wallMesh, ceilingMesh, keySpot, rimFill);
         this.scene.add(grp);
@@ -5611,13 +5622,13 @@ export class RacingSceneEngine {
 
     if (this.cameraMode === 'cockpit') {
       _vecA.set(
-        rxPos + fx * 0.12 + rx * 0.34,
-        ryPos + 1.15 + shake * 0.2,
-        rzPos + fz * 0.12 + rz * 0.34
+        rxPos + fx * 0.15 + rx * 0.42,
+        ryPos + 1.38 + shake * 0.2,
+        rzPos + fz * 0.15 + rz * 0.42
       );
       _vecB.set(
         rxPos + fx * 34 + rx * 0.1 + p.steerAngle * rx * 5.5,
-        ryPos + 1.02 + rPitch * 3.2,
+        ryPos + 1.22 + rPitch * 3.2,
         rzPos + fz * 34 + rz * 0.1 + p.steerAngle * rz * 5.5
       );
       this.camera.position.copy(_vecA);
@@ -5626,33 +5637,33 @@ export class RacingSceneEngine {
       targetFov = baseFov + 8 + speedFovBoost * 0.65 + nosFovBoost * 0.7;
     } else if (this.cameraMode === 'hood') {
       _vecA.set(
-        rxPos + fx * 0.68,
-        ryPos + 1.24 + shake * 0.2,
-        rzPos + fz * 0.68
+        rxPos + fx * 0.85,
+        ryPos + 1.48 + shake * 0.2,
+        rzPos + fz * 0.85
       );
       _vecB.set(
         rxPos + fx * 34 + p.steerAngle * rx * 4.5,
-        ryPos + 0.92 + rPitch * 2.5,
+        ryPos + 1.1 + rPitch * 2.5,
         rzPos + fz * 34 + p.steerAngle * rz * 4.5
       );
       this.camera.position.copy(_vecA);
       this.camera.lookAt(_vecB);
       targetFov = baseFov + 3 + speedFovBoost * 0.8 + nosFovBoost * 0.8;
     } else if (this.cameraMode === 'front') {
-      _vecA.set(rxPos + fx * 2.25, ryPos + 0.74 + shake * 0.25, rzPos + fz * 2.25);
-      _vecB.set(rxPos + fx * 36, ryPos + 0.68, rzPos + fz * 36);
+      _vecA.set(rxPos + fx * 2.85, ryPos + 0.88 + shake * 0.25, rzPos + fz * 2.85);
+      _vecB.set(rxPos + fx * 36, ryPos + 0.78, rzPos + fz * 36);
       this.camera.position.copy(_vecA);
       this.camera.lookAt(_vecB);
     } else if (this.cameraMode === 'side') {
-      _vecA.set(rxPos + rx * 6.5 - fx * 0.8, camBaseY + 1.65, rzPos + rz * 6.5 - fz * 0.8);
-      _vecB.set(rxPos + fx * 1.6, camBaseY + 0.85, rzPos + fz * 1.6);
+      _vecA.set(rxPos + rx * 7.4 - fx * 0.9, camBaseY + 1.85, rzPos + rz * 7.4 - fz * 0.9);
+      _vecB.set(rxPos + fx * 1.6, camBaseY + 0.98, rzPos + fz * 1.6);
       this.camPos.lerp(_vecA, 1 - Math.exp(-dt * 10));
       this.camLook.lerp(_vecB, 1 - Math.exp(-dt * 12));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
     } else if (this.cameraMode === 'rear') {
-      _vecA.set(rxPos - fx * 2.2, ryPos + 1.32, rzPos - fz * 2.2);
-      _vecB.set(rxPos - fx * 34, ryPos + 1.0, rzPos - fz * 34);
+      _vecA.set(rxPos - fx * 2.85, ryPos + 1.56, rzPos - fz * 2.85);
+      _vecB.set(rxPos - fx * 34, ryPos + 1.18, rzPos - fz * 34);
       this.camera.position.copy(_vecA);
       this.camera.lookAt(_vecB);
     } else if (this.cameraMode === 'orbit') {
