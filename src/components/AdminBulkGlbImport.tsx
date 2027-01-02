@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import {
   checkBulkCarHashes,
+  publishAdminGlobal,
+  repairMissingPublishAssets,
   uploadBulkCarItem,
 } from '../game/catalogClient';
 import {
@@ -164,6 +166,7 @@ export function AdminBulkGlbImport({
 }: AdminBulkGlbImportProps) {
   const [rows, setRows] = useState<BulkPreviewRow[]>([]);
   const [startAtOne, setStartAtOne] = useState<boolean>(existingCarCount === 0);
+  const [startAtOneTouched, setStartAtOneTouched] = useState<boolean>(false);
   const [serverNextPos, setServerNextPos] = useState<number>(existingCarCount + 1);
   const [perfScale, setPerfScale] = useState<number>(1.0);
   const [pricePctInput, setPricePctInput] = useState<string>('10');
@@ -172,8 +175,16 @@ export function AdminBulkGlbImport({
   const [uploading, setUploading] = useState<boolean>(false);
   const [progress, setProgress] = useState<{ current: number; total: number; label: string } | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
+  const [publishFailure, setPublishFailure] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setServerNextPos(existingCarCount + 1);
+    if (!startAtOneTouched) {
+      setStartAtOne(existingCarCount === 0);
+    }
+  }, [existingCarCount, startAtOneTouched]);
 
   const basePosition = startAtOne ? 1 : Math.max(1, serverNextPos);
 
@@ -437,18 +448,50 @@ export function AdminBulkGlbImport({
   };
 
   const handleToggleStartAtOne = (next: boolean) => {
+    setStartAtOneTouched(true);
     setStartAtOne(next);
     const startPos = next ? 1 : Math.max(1, serverNextPos);
     setRows((prev) => recalcRowList(prev, startPos, perfScale, false));
   };
 
   const counts = useMemo(() => {
-    const ready = rows.filter((r) => r.include && (r.status === 'ready' || (r.status === 'dup_server' && r.replaceExisting))).length;
+    const ready = rows.filter(
+      (r) => r.include && (r.status === 'ready' || r.status === 'error' || (r.status === 'dup_server' && r.replaceExisting && Boolean(r.existingId)))
+    ).length;
     const dups = rows.filter((r) => r.status === 'dup_batch' || r.status === 'dup_server').length;
     const invalid = rows.filter((r) => r.status === 'invalid').length;
+    const errors = rows.filter((r) => r.status === 'error').length;
     const done = rows.filter((r) => r.status === 'done' || r.status === 'replaced').length;
-    return { ready, dups, invalid, done };
+    return { ready, dups, invalid, errors, done };
   }, [rows]);
+
+  const handleRepairAndPublish = async () => {
+    setUploading(true);
+    setPublishFailure(null);
+    setProgress({ current: 1, total: 2, label: 'Repairing missing files & restoring from backup...' });
+    try {
+      const repairRes = await repairMissingPublishAssets(token, true);
+      setProgress({ current: 2, total: 2, label: 'Publishing live catalog to all players...' });
+      const pubRes = await publishAdminGlobal(
+        token,
+        `Bulk GLB publish (repaired ${repairRes.restored.length} restored, ${repairRes.unpublished.length} moved to draft)`
+      );
+      await onRefresh();
+      const extra = repairRes.unpublished.length > 0
+        ? ` (${repairRes.unpublished.length} missing asset(s) moved to Draft so valid cars could go live.)`
+        : '';
+      const msg = `Published ${pubRes.publishedVersion.versionTag} globally to all players!${extra}`;
+      setSummary(msg);
+      onSuccess(msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Auto-repair & publish failed.';
+      setPublishFailure(msg);
+      onError(msg);
+    } finally {
+      setUploading(false);
+      setProgress(null);
+    }
+  };
 
   const handlePublishBatch = async () => {
     const targets = rows.filter(
@@ -463,67 +506,116 @@ export function AdminBulkGlbImport({
 
     setUploading(true);
     setSummary(null);
+    setPublishFailure(null);
     let okCount = 0;
     let replacedCount = 0;
     let errCount = 0;
+    let firstErrMsg = '';
+    const batchTotal = targets.length + (publishNow ? 1 : 0);
 
     for (let i = 0; i < targets.length; i++) {
       const target = targets[i];
-      setProgress({ current: i + 1, total: targets.length, label: `${formatVehicleNumber(target.vehicleNumber)} · ${target.name}` });
+      setProgress({ current: i + 1, total: batchTotal, label: `${formatVehicleNumber(target.vehicleNumber)} · ${target.name}` });
       setRows((prev) => prev.map((r) => (r.uid === target.uid ? { ...r, status: 'uploading', errorMsg: undefined } : r)));
 
       try {
-        const res = await uploadBulkCarItem(token, target.file, {
-          vehicleNumber: target.vehicleNumber,
-          name: target.name,
-          category: target.category,
-          defaultColor: target.defaultColor,
-          topSpeed: target.topSpeed,
-          acceleration: target.acceleration,
-          handling: target.handling,
-          braking: target.braking,
-          tireGrip: target.tireGrip,
-          suspension: target.suspension,
-          gearbox: target.gearbox,
-          baseTopSpeedKmh: target.baseTopSpeedKmh,
-          maxSpeedKmh: target.maxSpeedKmh,
-          powerHp: target.powerHp,
-          torqueNm: target.torqueNm,
-          weightKg: target.weightKg,
-          engineSpec: target.engineSpec,
-          performanceRating: target.performanceRating,
-          price: target.price,
-          rarity: target.rarity,
-          stars: target.stars,
-          ownershipMode: target.ownershipMode,
-          published: publishNow,
-          manualOverride: target.manualOverride,
-          upgradeLimit: target.upgradeLimit,
-          upgradePriceMultiplier: target.upgradePriceMultiplier,
-          replaceExistingId: target.replaceExisting ? target.existingId : undefined,
-        });
+        const res = await uploadBulkCarItem(
+          token,
+          target.file,
+          {
+            vehicleNumber: target.vehicleNumber,
+            name: target.name,
+            category: target.category,
+            defaultColor: target.defaultColor,
+            topSpeed: target.topSpeed,
+            acceleration: target.acceleration,
+            handling: target.handling,
+            braking: target.braking,
+            tireGrip: target.tireGrip,
+            suspension: target.suspension,
+            gearbox: target.gearbox,
+            baseTopSpeedKmh: target.baseTopSpeedKmh,
+            maxSpeedKmh: target.maxSpeedKmh,
+            powerHp: target.powerHp,
+            torqueNm: target.torqueNm,
+            weightKg: target.weightKg,
+            engineSpec: target.engineSpec,
+            performanceRating: target.performanceRating,
+            price: target.price,
+            rarity: target.rarity,
+            stars: target.stars,
+            ownershipMode: target.ownershipMode,
+            published: publishNow,
+            manualOverride: target.manualOverride,
+            upgradeLimit: target.upgradeLimit,
+            upgradePriceMultiplier: target.upgradePriceMultiplier,
+            replaceExistingId: target.replaceExisting ? target.existingId : undefined,
+          },
+          { deferAutoSync: true, retries: 1 }
+        );
         if (res.replaced) replacedCount++;
         else okCount++;
         setRows((prev) =>
           prev.map((r) =>
-            r.uid === target.uid ? { ...r, status: res.replaced ? 'replaced' : 'done', include: false } : r
+            r.uid === target.uid ? { ...r, status: res.replaced ? 'replaced' : 'done', include: false, errorMsg: undefined } : r
           )
         );
       } catch (err) {
         errCount++;
         const msg = err instanceof Error ? err.message : 'Upload failed';
+        if (!firstErrMsg) firstErrMsg = `${target.name}: ${msg}`;
         setRows((prev) => prev.map((r) => (r.uid === target.uid ? { ...r, status: 'error', errorMsg: msg } : r)));
+      }
+    }
+
+    const totalUploaded = okCount + replacedCount;
+    let publishedTag: string | null = null;
+    let globalPublishWarning: string | null = null;
+
+    if (publishNow && totalUploaded > 0) {
+      setProgress({
+        current: batchTotal,
+        total: batchTotal,
+        label: `Publishing ${totalUploaded} vehicle(s) live to all players...`,
+      });
+      try {
+        const pubRes = await publishAdminGlobal(
+          token,
+          `Bulk GLB import: ${okCount} added, ${replacedCount} replaced`
+        );
+        publishedTag = pubRes.publishedVersion.versionTag;
+        const gh = pubRes.githubSync;
+        if (gh && !gh.enabled) {
+          globalPublishWarning = 'Published live, but GITHUB_TOKEN is not set — set it on Render so cars survive restarts.';
+        } else if (gh && !gh.ok) {
+          globalPublishWarning = `Published live, but GitHub backup reported: ${gh.error || 'check token permissions.'}`;
+        }
+      } catch (err) {
+        const pMsg = err instanceof Error ? err.message : 'Global publish failed.';
+        setPublishFailure(pMsg);
+        globalPublishWarning = `Cars uploaded to Draft, but Global Publish failed: ${pMsg}`;
       }
     }
 
     setUploading(false);
     setProgress(null);
     await onRefresh();
-    const skipped = rows.length - targets.length;
-    const msg = `Bulk import complete: ${okCount} added, ${replacedCount} replaced, ${skipped} skipped, ${errCount} errors.`;
-    setSummary(msg);
-    if (errCount > 0) onError(msg);
-    else onSuccess(msg);
+    const skipped = Math.max(0, rows.length - targets.length);
+    const baseMsg = `Bulk import complete: ${okCount} added, ${replacedCount} replaced, ${skipped} skipped, ${errCount} error(s).`;
+    const fullMsg = publishedTag
+      ? `${baseMsg} Live globally as ${publishedTag}!`
+      : publishNow && totalUploaded > 0
+        ? `${baseMsg} (Saved as Draft — not live yet.)`
+        : baseMsg;
+    setSummary(globalPublishWarning ? `${fullMsg} ${globalPublishWarning}` : fullMsg);
+
+    if (errCount > 0 || globalPublishWarning) {
+      onError(firstErrMsg ? `${fullMsg} First error: ${firstErrMsg}` : (globalPublishWarning || fullMsg));
+    } else if (totalUploaded === 0) {
+      onError('No vehicles were uploaded.');
+    } else {
+      onSuccess(fullMsg);
+    }
   };
 
   return (
@@ -739,8 +831,33 @@ export function AdminBulkGlbImport({
         </div>
       )}
       {summary && (
-        <div className="rounded-xl border border-emerald-400/40 bg-emerald-950/60 px-3 py-2 text-xs text-emerald-200">
+        <div
+          className={`rounded-xl border px-3 py-2 text-xs ${
+            publishFailure || counts.errors > 0
+              ? 'border-amber-400/50 bg-amber-950/50 text-amber-100'
+              : 'border-emerald-400/40 bg-emerald-950/60 text-emerald-200'
+          }`}
+        >
           {summary}
+        </div>
+      )}
+      {publishFailure && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/45 bg-red-950/45 px-3 py-2.5 text-xs text-red-100">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+            <div>
+              <div className="font-bold text-red-200">Global Publish Failed</div>
+              <div className="mt-0.5 text-[11px] text-red-100/90">{publishFailure}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => void handleRepairAndPublish()}
+            className="rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+          >
+            Auto-Repair &amp; Publish
+          </button>
         </div>
       )}
 
@@ -950,8 +1067,16 @@ export function AdminBulkGlbImport({
                       <div className="mt-0.5 text-[9px]">
                         {row.status === 'ready' && <span className="text-emerald-400">Ready</span>}
                         {row.status === 'uploading' && <span className="text-amber-300">Uploading...</span>}
-                        {row.status === 'done' && <span className="text-sky-400">Published</span>}
-                        {row.status === 'replaced' && <span className="text-sky-400">GLB Replaced</span>}
+                        {row.status === 'done' && (
+                          <span className={publishNow && !publishFailure ? 'text-sky-400' : 'text-amber-300'}>
+                            {publishNow && !publishFailure ? 'Published Live' : 'Saved (Draft)'}
+                          </span>
+                        )}
+                        {row.status === 'replaced' && (
+                          <span className={publishNow && !publishFailure ? 'text-sky-400' : 'text-amber-300'}>
+                            {publishNow && !publishFailure ? 'GLB Replaced & Live' : 'GLB Replaced (Draft)'}
+                          </span>
+                        )}
                         {row.status === 'invalid' && (
                           <span className="inline-flex items-center gap-0.5 text-red-400">
                             <AlertTriangle className="h-2.5 w-2.5" /> {row.errorMsg || 'Invalid'}

@@ -76,9 +76,18 @@ function isSafeSegment(name: string): boolean {
 
 function writeFileAtomic(targetPath: string, buf: Buffer): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const tmp = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, buf);
-  fs.renameSync(tmp, targetPath);
+  const tmp = `${targetPath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
 }
 
 export function getRepoSyncStatus(): RepoSyncStatus {
@@ -257,8 +266,43 @@ async function fetchRepoFileRaw(repoPath: string, timeoutMs = 20_000): Promise<B
 }
 
 /**
- * Lazily fetches a single missing uploaded asset from GitHub `repo-data/uploads/<kind>/<fileName>`
- * into `dataRoot/uploads/<kind>/<fileName>`. Deduplicates concurrent requests.
+ * Copies a single missing asset from local `repo-data/uploads/<kind>/<fileName>`
+ * into `dataRoot/uploads/<kind>/<fileName>` if present and non-empty.
+ */
+export function copyAssetFromLocalRepoData(
+  dataRoot: string,
+  kind: UploadKind,
+  fileName: string
+): boolean {
+  const cleanName = path.basename(fileName || '');
+  if (!UPLOAD_SUBDIRS.includes(kind) || !isSafeSegment(cleanName)) return false;
+  const targetPath = path.join(dataRoot, 'uploads', kind, cleanName);
+  try {
+    const st = fs.statSync(targetPath);
+    if (st.isFile() && st.size > 0) return true;
+  } catch {
+    // not on disk yet
+  }
+  const repoPath = path.join(REPO_DATA_ROOT, 'uploads', kind, cleanName);
+  try {
+    const st = fs.statSync(repoPath);
+    if (st.isFile() && st.size > 0) {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      const tmp = `${targetPath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+      fs.copyFileSync(repoPath, tmp);
+      fs.renameSync(tmp, targetPath);
+      return true;
+    }
+  } catch {
+    // missing in local repo-data
+  }
+  return false;
+}
+
+/**
+ * Lazily fetches a single missing uploaded asset from local `repo-data/` or
+ * GitHub `repo-data/uploads/<kind>/<fileName>` into `dataRoot/uploads/<kind>/<fileName>`.
+ * Deduplicates concurrent requests.
  */
 export async function fetchAssetFromGitHub(
   dataRoot: string,
@@ -268,13 +312,11 @@ export async function fetchAssetFromGitHub(
   const cleanName = path.basename(fileName || '');
   if (!UPLOAD_SUBDIRS.includes(kind) || !isSafeSegment(cleanName)) return false;
 
-  const targetPath = path.join(dataRoot, 'uploads', kind, cleanName);
-  try {
-    const st = fs.statSync(targetPath);
-    if (st.isFile() && st.size > 0) return true;
-  } catch {
-    // not on disk yet
+  if (copyAssetFromLocalRepoData(dataRoot, kind, cleanName)) {
+    return true;
   }
+
+  const targetPath = path.join(dataRoot, 'uploads', kind, cleanName);
 
   const key = `${kind}/${cleanName}`;
   const existing = inflightDownloads.get(key);
@@ -382,7 +424,12 @@ export async function restoreFromGitHubIfNeeded(dataRoot: string): Promise<{
       const remoteTotal =
         (parsed.cars?.length || 0) + (parsed.maps?.length || 0) + (parsed.props?.length || 0);
       const localTotal = localDraftStats.cars + localDraftStats.maps + localDraftStats.props;
-      if (!fs.existsSync(localCatalogPath) || (localTotal === 0 && remoteTotal > 0)) {
+      // Restore if local draft is missing, empty while remote has data, OR remote holds more bulk-uploaded cars/assets
+      if (
+        !fs.existsSync(localCatalogPath) ||
+        (localTotal === 0 && remoteTotal > 0) ||
+        remoteTotal > localTotal
+      ) {
         writeFileAtomic(localCatalogPath, remoteCatalogBuf);
         filesRestored++;
       }
@@ -413,6 +460,7 @@ export async function restoreFromGitHubIfNeeded(dataRoot: string): Promise<{
       if (
         !fs.existsSync(localPubPath) ||
         remoteVersion > localPubStats.version ||
+        (remoteVersion === localPubStats.version && remoteTotal > localPubTotal) ||
         (localPubTotal === 0 && remoteTotal > 0)
       ) {
         writeFileAtomic(localPubPath, remotePubBuf);
@@ -608,8 +656,19 @@ async function commitTreeAtomic(params: {
 }
 
 let activeSyncPromise: Promise<GitHubSyncResult> | null = null;
-let queuedSyncOpts: GitHubSyncOptions | null = null;
+let queuedSyncEntry: {
+  opts: GitHubSyncOptions;
+  resolve: (res: GitHubSyncResult) => void;
+  reject: (err: unknown) => void;
+}[] = [];
 let draftSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function cancelScheduledDraftSync(): void {
+  if (draftSyncTimer) {
+    clearTimeout(draftSyncTimer);
+    draftSyncTimer = null;
+  }
+}
 
 async function runSingleSync(opts: GitHubSyncOptions): Promise<GitHubSyncResult> {
   const { token, repo, branch, configured } = readGitHubEnv();
@@ -781,27 +840,39 @@ async function runSingleSync(opts: GitHubSyncOptions): Promise<GitHubSyncResult>
 /**
  * Atomically commits catalog JSON and ALL referenced uploaded GLB/image assets
  * into `repo-data/` in GitHub in a SINGLE commit (`[skip ci]`).
- * Serialized so concurrent uploads/publishes never race each other.
+ * Serialized so concurrent uploads/publishes never race each other, AND each caller
+ * awaits the sync that actually includes its requested snapshot.
  */
 export async function syncPublishedDataToGitHub(opts: GitHubSyncOptions): Promise<GitHubSyncResult> {
+  // Cancel any pending debounced draft sync since this explicit sync supersedes it
+  cancelScheduledDraftSync();
+
   if (activeSyncPromise) {
-    queuedSyncOpts = opts;
-    return activeSyncPromise;
+    return new Promise<GitHubSyncResult>((resolve, reject) => {
+      // Keep only the latest queued snapshot while resolving all waiting callers with its outcome
+      queuedSyncEntry.push({ opts, resolve, reject });
+    });
   }
 
-  activeSyncPromise = (async () => {
-    try {
-      let result = await runSingleSync(opts);
-      while (queuedSyncOpts) {
-        const next = queuedSyncOpts;
-        queuedSyncOpts = null;
-        result = await runSingleSync(next);
+  const runQueue = async (initialOpts: GitHubSyncOptions): Promise<GitHubSyncResult> => {
+    const firstResult = await runSingleSync(initialOpts);
+    while (queuedSyncEntry.length > 0) {
+      const batch = queuedSyncEntry;
+      queuedSyncEntry = [];
+      const latest = batch[batch.length - 1];
+      try {
+        const res = await runSingleSync(latest.opts);
+        for (const waiter of batch) waiter.resolve(res);
+      } catch (err) {
+        for (const waiter of batch) waiter.reject(err);
       }
-      return result;
-    } finally {
-      activeSyncPromise = null;
     }
-  })();
+    return firstResult;
+  };
+
+  activeSyncPromise = runQueue(opts).finally(() => {
+    activeSyncPromise = null;
+  });
 
   return activeSyncPromise;
 }

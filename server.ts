@@ -72,6 +72,7 @@ import {
 import {
   type UploadKind,
   checkGitHubStorageAccess,
+  copyAssetFromLocalRepoData,
   fetchAssetFromGitHub,
   getRepoSyncStatus,
   restoreFromGitHubIfNeeded,
@@ -1085,12 +1086,44 @@ function buildVersionStats(catalog: ServerCatalog): ServerPublishedVersionMeta['
   };
 }
 
+function buildEmptyCatalogSnapshot(): ServerCatalog {
+  return {
+    cars: [],
+    maps: [],
+    props: [],
+    banners: [],
+    shopItems: [],
+    careerOverrides: {},
+    weatherOverrides: { ...DEFAULT_WEATHER_OVERRIDE },
+    economyConfig: {
+      ...DEFAULT_ECONOMY_CONFIG,
+      dailyRewards7Day: [...DEFAULT_ECONOMY_CONFIG.dailyRewards7Day],
+      mpPositionRewards: { ...DEFAULT_ECONOMY_CONFIG.mpPositionRewards },
+      upgradePrices: { ...DEFAULT_ECONOMY_CONFIG.upgradePrices },
+      customizationPrices: { ...DEFAULT_ECONOMY_CONFIG.customizationPrices },
+      history: [],
+    },
+    upgradePolicy: sanitizeUpgradePolicy(DEFAULT_UPGRADE_POLICY),
+    news: [],
+    settings: { ...DEFAULT_SETTINGS },
+  };
+}
+
 function writePublishedReleaseAtomic(release: ServerPublishedRelease): number {
   fs.mkdirSync(PUBLISH_VERSIONS_DIR, { recursive: true });
   const raw = JSON.stringify(release, null, 2);
-  const tmp = `${PUBLISHED_CATALOG_FILE}.tmp`;
-  fs.writeFileSync(tmp, raw, 'utf8');
-  fs.renameSync(tmp, PUBLISHED_CATALOG_FILE);
+  const tmp = `${PUBLISHED_CATALOG_FILE}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmp, raw, 'utf8');
+    fs.renameSync(tmp, PUBLISHED_CATALOG_FILE);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
   return Buffer.byteLength(raw, 'utf8');
 }
 
@@ -1101,11 +1134,29 @@ function readPublishedRelease(): ServerPublishedRelease {
     if (fs.existsSync(PUBLISHED_CATALOG_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(PUBLISHED_CATALOG_FILE, 'utf8')) as Partial<ServerPublishedRelease>;
       if (parsed.meta && parsed.catalog && typeof parsed.catalog === 'object') {
+        // Merge onto a clean empty baseline — NEVER bleed unpublished draft fields from catalog.json!
+        const base = buildEmptyCatalogSnapshot();
+        const cat = parsed.catalog as Partial<ServerCatalog>;
         return {
           meta: parsed.meta,
           catalog: {
-            ...readCatalog(),
-            ...parsed.catalog,
+            ...base,
+            ...cat,
+            cars: Array.isArray(cat.cars) ? cat.cars : [],
+            maps: Array.isArray(cat.maps) ? cat.maps : [],
+            props: Array.isArray(cat.props) ? cat.props : [],
+            banners: Array.isArray(cat.banners) ? cat.banners : [],
+            shopItems: Array.isArray(cat.shopItems) ? cat.shopItems : [],
+            news: Array.isArray(cat.news) ? cat.news : [],
+            settings: {
+              ...base.settings,
+              ...(cat.settings && typeof cat.settings === 'object' ? cat.settings : {}),
+            },
+            weatherOverrides: {
+              ...base.weatherOverrides,
+              ...(cat.weatherOverrides && typeof cat.weatherOverrides === 'object' ? cat.weatherOverrides : {}),
+            },
+            upgradePolicy: sanitizeUpgradePolicy(cat.upgradePolicy),
           },
         };
       }
@@ -1161,16 +1212,55 @@ function buildPublishStatusSummary(draft: ServerCatalog, liveRelease: ServerPubl
   };
 }
 
-function checkConfinedAssetExists(baseDir: string, fileName: string): boolean {
+function checkConfinedAssetExists(baseDir: string, fileName: string, kind?: UploadKind): boolean {
   if (!fileName || fileName.includes('..') || fileName.includes('/') || fileName.includes('\\')) return false;
   const resolved = path.resolve(baseDir, fileName);
   if (!resolved.startsWith(`${baseDir}${path.sep}`)) return false;
   try {
     const st = fs.statSync(resolved);
-    return st.isFile() && st.size > 0;
+    if (st.isFile() && st.size > 0) return true;
   } catch {
-    return false;
+    // fall through to local repo-data recovery
   }
+  if (kind && copyAssetFromLocalRepoData(DATA_ROOT, kind, fileName)) {
+    try {
+      const st = fs.statSync(resolved);
+      return st.isFile() && st.size > 0;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function ensurePublishedAssetsOnDiskAsync(draft: ServerCatalog): Promise<{ restored: string[]; stillMissing: Array<{ kind: UploadKind; id: string; name: string; fileName: string }> }> {
+  const restored: string[] = [];
+  const stillMissing: Array<{ kind: UploadKind; id: string; name: string; fileName: string }> = [];
+
+  const targets: Array<{ kind: UploadKind; baseDir: string; id: string; name: string; fileName: string }> = [
+    ...draft.cars.filter((c) => c.published).map((c) => ({ kind: 'cars' as const, baseDir: UPLOADS_CARS_DIR, id: c.id, name: c.name, fileName: c.fileName })),
+    ...draft.maps.filter((m) => m.published).map((m) => ({ kind: 'maps' as const, baseDir: UPLOADS_MAPS_DIR, id: m.id, name: m.name, fileName: m.fileName })),
+    ...draft.props.filter((p) => p.published).map((p) => ({ kind: 'props' as const, baseDir: UPLOADS_PROPS_DIR, id: p.id, name: p.name, fileName: p.fileName })),
+  ];
+
+  const activeOwId = draft.openWorldState?.activeMapId || 'builtin';
+  if (activeOwId !== 'builtin') {
+    const found = draft.maps.find((m) => m.id === activeOwId);
+    if (found && !targets.some((t) => t.kind === 'maps' && t.id === found.id)) {
+      targets.push({ kind: 'maps', baseDir: UPLOADS_MAPS_DIR, id: found.id, name: found.name, fileName: found.fileName });
+    }
+  }
+
+  for (const t of targets) {
+    if (checkConfinedAssetExists(t.baseDir, t.fileName, t.kind)) continue;
+    const ok = await fetchAssetFromGitHub(DATA_ROOT, t.kind, t.fileName);
+    if (ok && checkConfinedAssetExists(t.baseDir, t.fileName)) {
+      restored.push(`${t.kind}/${t.name}`);
+    } else {
+      stillMissing.push({ kind: t.kind, id: t.id, name: t.name, fileName: t.fileName });
+    }
+  }
+  return { restored, stillMissing };
 }
 
 function validateDraftForPublish(draft: ServerCatalog, liveCatalog: ServerCatalog) {
@@ -1187,28 +1277,29 @@ function validateDraftForPublish(draft: ServerCatalog, liveCatalog: ServerCatalo
     checks.push({ id: 'settings', label: 'Game Settings', status: 'pass', detail: `Title "${draft.settings.title}" valid.` });
   }
 
-  // 2. Cars binary integrity
-  const missingCars = draft.cars.filter((c) => c.published && !checkConfinedAssetExists(UPLOADS_CARS_DIR, c.fileName));
+  // 2. Cars binary integrity (auto-checks local repo-data/ if missing on ephemeral disk)
+  const missingCars = draft.cars.filter((c) => c.published && !checkConfinedAssetExists(UPLOADS_CARS_DIR, c.fileName, 'cars'));
   if (missingCars.length > 0) {
-    errors.push(`${missingCars.length} published car model file(s) are missing or empty: ${missingCars.map((c) => c.name).slice(0, 3).join(', ')}`);
-    checks.push({ id: 'cars', label: 'Vehicle Assets', status: 'fail', detail: `${missingCars.length} missing/empty car file(s).` });
+    const sample = missingCars.map((c) => `${c.name} (${c.fileName || 'no file'})`).slice(0, 8).join(', ');
+    errors.push(`${missingCars.length} published car model file(s) are missing or empty: ${sample}${missingCars.length > 8 ? ` (+${missingCars.length - 8} more)` : ''}`);
+    checks.push({ id: 'cars', label: 'Vehicle Assets', status: 'fail', detail: `${missingCars.length} missing/empty car file(s) — use Repair Missing Files.` });
   } else {
     checks.push({ id: 'cars', label: 'Vehicle Assets', status: 'pass', detail: `${draft.cars.filter((c) => c.published).length} published vehicle(s) verified on disk.` });
   }
 
   // 3. Maps binary integrity
-  const missingMaps = draft.maps.filter((m) => m.published && !checkConfinedAssetExists(UPLOADS_MAPS_DIR, m.fileName));
+  const missingMaps = draft.maps.filter((m) => m.published && !checkConfinedAssetExists(UPLOADS_MAPS_DIR, m.fileName, 'maps'));
   if (missingMaps.length > 0) {
-    errors.push(`${missingMaps.length} published track/map file(s) are missing or empty: ${missingMaps.map((m) => m.name).slice(0, 3).join(', ')}`);
+    errors.push(`${missingMaps.length} published track/map file(s) are missing or empty: ${missingMaps.map((m) => m.name).slice(0, 5).join(', ')}`);
     checks.push({ id: 'maps', label: 'Map & Track Assets', status: 'fail', detail: `${missingMaps.length} missing/empty map file(s).` });
   } else {
     checks.push({ id: 'maps', label: 'Map & Track Assets', status: 'pass', detail: `${draft.maps.filter((m) => m.published).length} published map(s) verified on disk.` });
   }
 
   // 4. Environment props binary integrity
-  const missingProps = draft.props.filter((p) => p.published && !checkConfinedAssetExists(UPLOADS_PROPS_DIR, p.fileName));
+  const missingProps = draft.props.filter((p) => p.published && !checkConfinedAssetExists(UPLOADS_PROPS_DIR, p.fileName, 'props'));
   if (missingProps.length > 0) {
-    errors.push(`${missingProps.length} published environment prop file(s) are missing or empty: ${missingProps.map((p) => p.name).slice(0, 3).join(', ')}`);
+    errors.push(`${missingProps.length} published environment prop file(s) are missing or empty: ${missingProps.map((p) => p.name).slice(0, 5).join(', ')}`);
     checks.push({ id: 'props', label: 'Environment Props', status: 'fail', detail: `${missingProps.length} missing/empty prop file(s).` });
   } else {
     checks.push({ id: 'props', label: 'Environment Props', status: 'pass', detail: `${draft.props.filter((p) => p.published).length} published prop(s) verified on disk.` });
@@ -1218,7 +1309,7 @@ function validateDraftForPublish(draft: ServerCatalog, liveCatalog: ServerCatalo
   const activeOwId = draft.openWorldState?.activeMapId || 'builtin';
   if (activeOwId !== 'builtin') {
     const found = draft.maps.find((m) => m.id === activeOwId);
-    if (!found || !checkConfinedAssetExists(UPLOADS_MAPS_DIR, found.fileName)) {
+    if (!found || !checkConfinedAssetExists(UPLOADS_MAPS_DIR, found.fileName, 'maps')) {
       errors.push(`Active Open World map "${activeOwId}" is missing from catalog or disk.`);
       checks.push({ id: 'open_world', label: 'Open World Map', status: 'fail', detail: 'Active custom map file missing.' });
     } else if (draft.openWorldState?.roadDetectionConfidence === 'low') {
@@ -1654,7 +1745,7 @@ function collectSyncAssetsFromCatalog(catalog: ServerCatalog): Array<{ kind: Upl
   ];
 }
 
-function writeCatalog(catalog: ServerCatalog): void {
+function writeCatalog(catalog: ServerCatalog, opts?: { deferAutoSync?: boolean }): void {
   ensureDataDirs();
   const raw = JSON.stringify(catalog, null, 2);
   try {
@@ -1664,10 +1755,19 @@ function writeCatalog(catalog: ServerCatalog): void {
   } catch {
     // ignore backup copy errors
   }
-  const tmpFile = `${CATALOG_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, raw, 'utf8');
-  fs.renameSync(tmpFile, CATALOG_FILE);
-  if (serverReadyForAutoSync) {
+  const tmpFile = `${CATALOG_FILE}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, raw, 'utf8');
+    fs.renameSync(tmpFile, CATALOG_FILE);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+  if (serverReadyForAutoSync && !opts?.deferAutoSync) {
     scheduleDraftSyncToGitHub(() => {
       const latest = readCatalog();
       return {
@@ -1910,7 +2010,7 @@ function guessModelMime(fileName: string): string {
 function getNextCarUploadPosition(cars: StoredCarCatalogItem[]): number {
   let maxPos = 0;
   for (const c of cars) {
-    const pos = c.upgradeConfig?.uploadPosition ?? 0;
+    const pos = Math.max(c.vehicleNumber ?? 0, c.upgradeConfig?.uploadPosition ?? 0);
     if (pos > maxPos) maxPos = pos;
   }
   return Math.max(maxPos, cars.length) + 1;
@@ -2919,6 +3019,8 @@ async function startServer() {
       const replaceExistingId = typeof meta.replaceExistingId === 'string' ? meta.replaceExistingId.trim() : '';
       const catalog = readCatalog();
 
+      const deferAutoSync = req.headers['x-bulk-defer-sync'] === '1';
+
       // Replace existing car GLB binary while preserving ID, ownership, manual edits & player upgrades
       if (replaceExistingId) {
         const existing = catalog.cars.find((c) => c.id === replaceExistingId);
@@ -2933,13 +3035,27 @@ async function startServer() {
           return;
         }
         fs.writeFileSync(dest, bodyBuf);
+        const writtenStat = fs.statSync(dest);
+        if (!writtenStat.isFile() || writtenStat.size !== bodyBuf.byteLength) {
+          removeConfinedFile(UPLOADS_CARS_DIR, newFileName);
+          res.status(500).json({ error: 'Failed to verify written GLB file on disk.' });
+          return;
+        }
         const oldFile = existing.fileName;
         existing.fileName = newFileName;
         existing.format = 'glb';
         existing.fileSize = bodyBuf.byteLength;
         existing.fileHash = fileHash;
-        writeCatalog(catalog);
-        removeConfinedFile(UPLOADS_CARS_DIR, oldFile);
+        try {
+          writeCatalog(catalog, { deferAutoSync });
+        } catch (err) {
+          removeConfinedFile(UPLOADS_CARS_DIR, newFileName);
+          res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save catalog after replacing GLB.' });
+          return;
+        }
+        if (oldFile && oldFile !== newFileName) {
+          removeConfinedFile(UPLOADS_CARS_DIR, oldFile);
+        }
         const actor = getRequestAdmin(req);
         if (actor) {
           appendAuditLog({
@@ -2967,7 +3083,8 @@ async function startServer() {
       }
 
       const fallbackPos = getNextCarUploadPosition(catalog.cars);
-      const vehicleNumber = Math.max(1, Math.min(500, Math.round(clampNum(meta.vehicleNumber, 1, 500, fallbackPos))));
+      const requestedNum = Math.max(1, Math.min(500, Math.round(clampNum(meta.vehicleNumber, 1, 500, fallbackPos))));
+      const vehicleNumber = catalog.cars.some((c) => c.vehicleNumber === requestedNum) ? fallbackPos : requestedNum;
       const name = sanitizeString(meta.name, `Vehicle ${String(vehicleNumber).padStart(3, '0')}`, 64);
       const category = sanitizeString(meta.category, 'Supercars', 32);
       const defaultColor = sanitizeColor(meta.defaultColor);
@@ -3011,6 +3128,12 @@ async function startServer() {
         return;
       }
       fs.writeFileSync(dest, bodyBuf);
+      const writtenStat = fs.statSync(dest);
+      if (!writtenStat.isFile() || writtenStat.size !== bodyBuf.byteLength) {
+        removeConfinedFile(UPLOADS_CARS_DIR, fileName);
+        res.status(500).json({ error: 'Uploaded GLB failed disk write verification.' });
+        return;
+      }
 
       const defaultCfg = buildDefaultCarUpgradeConfig(vehicleNumber, topSpeed, catalog.upgradePolicy, rarity);
       const upgradeConfig: CarUpgradeConfig = {
@@ -3061,7 +3184,13 @@ async function startServer() {
 
       catalog.cars.push(item);
       catalog.cars.sort((a, b) => (a.vehicleNumber ?? a.upgradeConfig?.uploadPosition ?? 9999) - (b.vehicleNumber ?? b.upgradeConfig?.uploadPosition ?? 9999));
-      writeCatalog(catalog);
+      try {
+        writeCatalog(catalog, { deferAutoSync });
+      } catch (err) {
+        removeConfinedFile(UPLOADS_CARS_DIR, fileName);
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save catalog after uploading GLB.' });
+        return;
+      }
       const actor = getRequestAdmin(req);
       if (actor) {
         appendAuditLog({
@@ -5096,10 +5225,73 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/publish/validate', requireAdmin, (_req, res) => {
+  app.post('/api/admin/publish/validate', requireAdmin, async (_req, res) => {
     const draft = readCatalog();
     const live = readPublishedRelease();
+    await ensurePublishedAssetsOnDiskAsync(draft);
     res.json(validateDraftForPublish(draft, live.catalog));
+  });
+
+  app.post('/api/admin/publish/repair-missing', requirePerm('settings'), async (req, res) => {
+    const actor = getRequestAdmin(req)!;
+    const draft = readCatalog();
+    const unpublishBroken = req.body?.unpublishMissing !== false;
+    const recovery = await ensurePublishedAssetsOnDiskAsync(draft);
+    const unpublished: string[] = [];
+
+    if (unpublishBroken && recovery.stillMissing.length > 0) {
+      const missingCars = new Set(recovery.stillMissing.filter((m) => m.kind === 'cars').map((m) => m.id));
+      const missingMaps = new Set(recovery.stillMissing.filter((m) => m.kind === 'maps').map((m) => m.id));
+      const missingProps = new Set(recovery.stillMissing.filter((m) => m.kind === 'props').map((m) => m.id));
+
+      for (const c of draft.cars) {
+        if (missingCars.has(c.id) && c.published) {
+          c.published = false;
+          unpublished.push(`car:${c.name}`);
+        }
+      }
+      for (const m of draft.maps) {
+        if (missingMaps.has(m.id) && m.published) {
+          m.published = false;
+          unpublished.push(`map:${m.name}`);
+        }
+      }
+      for (const p of draft.props) {
+        if (missingProps.has(p.id) && p.published) {
+          p.published = false;
+          unpublished.push(`prop:${p.name}`);
+        }
+      }
+      if (draft.openWorldState?.activeMapId && draft.openWorldState.activeMapId !== 'builtin' && missingMaps.has(draft.openWorldState.activeMapId)) {
+        draft.openWorldState = {
+          ...draft.openWorldState,
+          activeMapId: 'builtin',
+          activeMapName: 'Built-in Dravyron Open World',
+          roadDetectionConfidence: 'high',
+        };
+      }
+      if (unpublished.length > 0) {
+        writeCatalog(draft);
+      }
+    }
+
+    const live = readPublishedRelease();
+    const validation = validateDraftForPublish(draft, live.catalog);
+    appendAuditLog({
+      actor: actor.username,
+      role: actor.role,
+      action: 'publish.repair_missing',
+      target: 'catalog',
+      details: `Restored ${recovery.restored.length} file(s), moved ${unpublished.length} missing item(s) to Draft.`,
+    });
+    res.json({
+      ok: true,
+      restored: recovery.restored,
+      unpublished,
+      stillMissing: recovery.stillMissing,
+      validation,
+      publishStatus: buildPublishStatusSummary(draft, live),
+    });
   });
 
   app.get('/api/admin/publish/preview', requireAdmin, (_req, res) => {
@@ -5165,11 +5357,18 @@ async function startServer() {
       return;
     }
 
+    // Auto-restore any missing published GLBs from local repo-data/ or GitHub before failing validation
+    const recovery = await ensurePublishedAssetsOnDiskAsync(draft);
     const validation = validateDraftForPublish(draft, live.catalog);
+    if (recovery.restored.length > 0) {
+      validation.warnings.push(`Auto-restored ${recovery.restored.length} missing file(s) from backup storage before publishing.`);
+    }
     if (!validation.ok) {
       res.status(400).json({
         ok: false,
-        error: `Validation failed (${validation.errors.length} error(s)). Fix issues before publishing.`,
+        error: validation.errors[0]
+          ? `Validation failed (${validation.errors.length}): ${validation.errors[0]}`
+          : `Validation failed (${validation.errors.length} error(s)). Fix issues before publishing.`,
         validation,
       });
       return;

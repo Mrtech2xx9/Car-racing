@@ -173,9 +173,18 @@ export function readJsonSafe<T>(filePath: string, fallback: T): T {
 export function writeJsonAtomic(filePath: string, data: unknown): void {
   ensurePart3Dirs();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+  const tmp = `${filePath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
 }
 
 export function readAdminAccounts(): AdminAccountRecord[] {
@@ -300,10 +309,18 @@ export function validateImageMagic(buf: Buffer): 'png' | 'jpg' | 'webp' | null {
 }
 
 export function validateModelMagic(buf: Buffer, format: 'glb' | 'gltf' | 'obj' | 'stl'): boolean {
-  if (buf.byteLength < 16) return false;
+  if (buf.byteLength < 12) return false;
   if (format === 'glb') {
-    return buf.subarray(0, 4).toString('ascii') === 'glTF';
+    if (buf.byteLength < 12) return false;
+    const magic = buf.readUInt32LE(0);
+    if (magic !== 0x46546c67) return false; // "glTF"
+    const version = buf.readUInt32LE(4);
+    if (version !== 2 && version !== 1) return false;
+    const declaredLen = buf.readUInt32LE(8);
+    if (declaredLen < 12 || declaredLen > buf.byteLength + 16) return false;
+    return true;
   }
+  if (buf.byteLength < 16) return false;
   if (format === 'gltf') {
     const head = buf.subarray(0, 512).toString('utf8').trimStart();
     return head.startsWith('{');

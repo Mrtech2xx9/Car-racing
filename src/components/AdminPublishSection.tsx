@@ -22,6 +22,7 @@ import {
   fetchAdminStorageStatus,
   fetchPublicCatalog,
   publishAdminGlobal,
+  repairMissingPublishAssets,
   rollbackAdminPublish,
   triggerAdminStorageSync,
   validateAdminDraft,
@@ -272,9 +273,33 @@ export function AdminPublishSection({
       const res = await validateAdminDraft(token);
       setValidation(res);
       if (res.ok) onSuccess('All draft checks passed — ready to publish globally.');
-      else onError(`Validation found ${res.errors.length} blocking error(s).`);
+      else onError(`Validation found ${res.errors.length} blocking error(s): ${res.errors[0] || ''}`);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Validation failed.');
+    } finally {
+      setStage(null);
+    }
+  };
+
+  const handleRepairMissing = async () => {
+    setStage('Restoring missing files from backup & cleaning broken drafts...');
+    try {
+      const res = await repairMissingPublishAssets(token, true);
+      setValidation(res.validation);
+      setStatus(res.publishStatus);
+      await onRefresh();
+      await loadAll();
+      const summaryParts: string[] = [];
+      if (res.restored.length > 0) summaryParts.push(`restored ${res.restored.length} file(s)`);
+      if (res.unpublished.length > 0) summaryParts.push(`moved ${res.unpublished.length} missing item(s) to Draft`);
+      if (summaryParts.length === 0) summaryParts.push('all published assets verified');
+      if (res.validation.ok) {
+        onSuccess(`Repair complete (${summaryParts.join(', ')}). Ready to publish!`);
+      } else {
+        onError(`Repair ran (${summaryParts.join(', ')}), but ${res.validation.errors.length} error(s) remain.`);
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Auto-repair failed.');
     } finally {
       setStage(null);
     }
@@ -521,15 +546,44 @@ export function AdminPublishSection({
                   key={c.id}
                   className="flex items-center justify-between gap-2 rounded border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px]"
                 >
-                  <span className="flex items-center gap-1.5 text-white">
+                  <span className="flex items-center gap-1.5 text-white shrink-0">
                     {c.status === 'pass' && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
                     {c.status === 'warn' && <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />}
                     {c.status === 'fail' && <XCircle className="h-3.5 w-3.5 text-red-400" />}
                     {c.label}
                   </span>
-                  <span className="text-zinc-400 truncate max-w-[230px]">{c.detail}</span>
+                  <span className="text-zinc-400 text-right">{c.detail}</span>
                 </div>
               ))}
+              {validation.errors.length > 0 && (
+                <div className="mt-2 space-y-1.5 rounded-lg border border-red-500/40 bg-red-950/35 p-2.5 text-[11px] text-red-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-red-200">
+                      Blocking Errors ({validation.errors.length})
+                    </span>
+                    <button
+                      type="button"
+                      disabled={stage !== null}
+                      onClick={() => void handleRepairMissing()}
+                      className="rounded bg-amber-500 px-2.5 py-1 text-[10px] font-bold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                    >
+                      Repair Missing Files
+                    </button>
+                  </div>
+                  <ul className="space-y-1 text-[11px] text-red-100/95">
+                    {validation.errors.map((err, i) => (
+                      <li key={i}>• {err}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {validation.warnings.length > 0 && (
+                <ul className="mt-2 space-y-1 rounded-lg border border-amber-500/35 bg-amber-950/25 p-2.5 text-[11px] text-amber-100">
+                  {validation.warnings.map((w, i) => (
+                    <li key={i}>⚠ {w}</li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
         </div>

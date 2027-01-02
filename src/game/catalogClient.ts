@@ -117,8 +117,20 @@ function authHeaders(token: string | null, extra?: Record<string, string>): Reco
 }
 
 async function parseError(resp: Response, fallback: string): Promise<string> {
-  const data = await resp.json().catch(() => null);
-  return data && typeof data.error === 'string' ? data.error : fallback;
+  const rawText = await resp.text().catch(() => '');
+  if (rawText) {
+    try {
+      const data = JSON.parse(rawText) as { error?: unknown; message?: unknown };
+      if (typeof data.error === 'string' && data.error.trim()) return data.error.trim();
+      if (typeof data.message === 'string' && data.message.trim()) return data.message.trim();
+    } catch {
+      const stripped = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      if (stripped) {
+        return `HTTP ${resp.status}: ${stripped.slice(0, 140)}`;
+      }
+    }
+  }
+  return resp.status ? `${fallback} (HTTP ${resp.status})` : fallback;
 }
 
 export async function fetchPublicCatalog(): Promise<CatalogResponse> {
@@ -296,22 +308,61 @@ export interface BulkUploadCarMeta {
 export async function uploadBulkCarItem(
   token: string,
   blob: Blob,
-  meta: BulkUploadCarMeta
+  meta: BulkUploadCarMeta,
+  options?: { deferAutoSync?: boolean; retries?: number }
 ): Promise<{ ok: boolean; car: ServerCarItem; replaced?: boolean }> {
-  const encoded = encodeURIComponent(JSON.stringify(meta));
-  const resp = await fetch('/api/admin/cars/bulk-upload', {
-    method: 'POST',
-    headers: authHeaders(token, {
-      'Content-Type': 'application/octet-stream',
-      'x-car-meta': encoded,
-    }),
-    body: blob,
-  });
-  if (!resp.ok) {
-    const errText = await parseError(resp, 'Failed to upload bulk GLB car.');
-    throw new Error(errText);
+  const compactMeta: BulkUploadCarMeta = {
+    ...meta,
+    name: String(meta.name || 'Race Car').slice(0, 64),
+    category: String(meta.category || 'Supercars').slice(0, 32),
+    engineSpec: String(meta.engineSpec || 'V8 Twin-Turbo').slice(0, 48),
+  };
+  const encoded = encodeURIComponent(JSON.stringify(compactMeta));
+  const maxAttempts = Math.max(1, (options?.retries ?? 1) + 1);
+  let lastErr: Error = new Error('Failed to upload bulk GLB car.');
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 90_000);
+      let resp: Response;
+      try {
+        resp = await fetch('/api/admin/cars/bulk-upload', {
+          method: 'POST',
+          headers: authHeaders(token, {
+            'Content-Type': 'application/octet-stream',
+            'x-car-meta': encoded,
+            ...(options?.deferAutoSync ? { 'x-bulk-defer-sync': '1' } : {}),
+          }),
+          body: blob,
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!resp.ok) {
+        const errText = await parseError(resp, 'Failed to upload bulk GLB car.');
+        const transient = resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504;
+        if (transient && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 900 * attempt));
+          continue;
+        }
+        throw new Error(errText);
+      }
+      return (await resp.json()) as { ok: boolean; car: ServerCarItem; replaced?: boolean };
+    } catch (err) {
+      lastErr = err instanceof Error
+        ? (err.name === 'AbortError' ? new Error('Upload timed out (90s). Check file size or connection.') : err)
+        : new Error('Failed to upload bulk GLB car.');
+      if (attempt < maxAttempts && /timed out|network|fetch|502|503|504|429/i.test(lastErr.message)) {
+        await new Promise((r) => setTimeout(r, 900 * attempt));
+        continue;
+      }
+      throw lastErr;
+    }
   }
-  return (await resp.json()) as { ok: boolean; car: ServerCarItem; replaced?: boolean };
+  throw lastErr;
 }
 
 export async function importCarUrlToServer(
@@ -1216,6 +1267,36 @@ export async function triggerAdminStorageSync(token: string): Promise<{
   };
 }
 
+export async function repairMissingPublishAssets(
+  token: string,
+  unpublishMissing = true
+): Promise<{
+  ok: boolean;
+  restored: string[];
+  unpublished: string[];
+  stillMissing: Array<{ kind: string; id: string; name: string; fileName: string }>;
+  validation: PublishValidationResult;
+  publishStatus: PublishStatusSummary;
+}> {
+  const resp = await fetch('/api/admin/publish/repair-missing', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ unpublishMissing }),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp, 'Could not repair missing assets.'));
+  return (await resp.json()) as {
+    ok: boolean;
+    restored: string[];
+    unpublished: string[];
+    stillMissing: Array<{ kind: string; id: string; name: string; fileName: string }>;
+    validation: PublishValidationResult;
+    publishStatus: PublishStatusSummary;
+  };
+}
+
 export async function publishAdminGlobal(
   token: string,
   notes: string
@@ -1241,6 +1322,7 @@ export async function publishAdminGlobal(
     error?: string;
     ok?: boolean;
     verified?: boolean;
+    validation?: PublishValidationResult;
     publishedVersion?: PublishedVersionMeta;
     publishStatus?: PublishStatusSummary;
     versions?: PublishedVersionMeta[];
@@ -1249,7 +1331,10 @@ export async function publishAdminGlobal(
     syncStatus?: RepoStorageSyncStatus;
   };
   if (!resp.ok || !body.ok || !body.verified) {
-    throw new Error(body.error || 'Publish could not be verified on the server.');
+    const detailList = body.validation?.errors?.length
+      ? ` — ${body.validation.errors.slice(0, 3).join('; ')}`
+      : '';
+    throw new Error((body.error || 'Publish could not be verified on the server.') + (detailList && !body.error?.includes(body.validation?.errors?.[0] || '') ? detailList : ''));
   }
   return body as {
     ok: boolean;
